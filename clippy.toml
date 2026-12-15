@@ -1,0 +1,3 @@
+# unwrap/expect are fine in tests (Apollo ch. 4); warn everywhere else.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -1,0 +1,28 @@
+[package]
+name = "core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Package is `core` per the Phase 1 plan, but the lib target must not be
+# named `core`: it shadows std `core` in doctest/extern-prelude resolution.
+[lib]
+name = "ryza_core"
+
+[dependencies]
+shared = { path = "../shared" }
+# Unconditional (like avatar): NSH describe/host builds depend on this
+# crate with default features only, so a feature-gated registration
+# would compile out of `nsh check`.
+nsh-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

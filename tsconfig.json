@@ -1,0 +1,3 @@
+{
+  "extends": "./src/.nsh/tsconfig.json"
+}

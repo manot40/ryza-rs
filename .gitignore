@@ -1,0 +1,9 @@
+target/
+.nsh/
+dist/
+.assets/
+/Config.toml
+keys/*.secret
+*.rs.bk
+.superpowers
+.ryza-data/

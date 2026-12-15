@@ -1,0 +1,12 @@
+//! Asset lookup, lip-sync bus, and enums shared by `core`/`avatar`.
+//!
+//! Plain path dependency on purpose: only crates listed in `nsh.json`
+//! are exported to TSX — this one must not be.
+
+pub mod asset_store;
+pub mod lipsync_bus;
+pub mod types;
+
+pub use asset_store::{AssetError, AssetResult, AssetStore, FsAssetStore};
+pub use lipsync_bus::{Envelope, LipSyncBus};
+pub use types::{AtlasVariant, Attitude, Emotion, HOME_STAGE, StageId, TimeOfDay};

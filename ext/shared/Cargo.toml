@@ -1,0 +1,23 @@
+[package]
+name = "shared"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[features]
+# Reads bundled assets straight out of the release APK via AAssetManager.
+android-apk = ["dep:ndk-context"]
+
+[dependencies.ndk-context]
+version = "0.1"
+optional = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

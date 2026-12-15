@@ -1,0 +1,24 @@
+{
+  "name": "Ryza AI",
+  "id": "dev.manot40.ryzaai",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "src/App.tsx",
+  "appearance": "dark",
+  "theme": "theme.json",
+  "rust": ["ext/core", "ext/avatar"],
+  "window": {
+    "title": "Ryza AI",
+    "defaultSize": { "width": 540, "height": 960 },
+    "minSize": { "width": 390, "height": 640 }
+  },
+  "android": {
+    "targetSdk": 35,
+    "usesCleartextTraffic": true,
+    "allowBackup": false,
+    "permissions": ["INTERNET", "RECORD_AUDIO"]
+  },
+  "watch": {
+    "ignore": [".assets", "legacy", "dist"]
+  }
+}

@@ -1,0 +1,13 @@
+[package]
+name = "avatar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Dual Spine 4.2 + wgpu avatar"
+
+[dependencies]
+shared = { path = "../shared" }
+nsh-core.workspace = true
+
+[lints]
+workspace = true

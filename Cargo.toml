@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "xtask",
+    "ext/shared",
+    "ext/core",
+    "ext/avatar",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+toml = "0.9"
+nsh-core = "0.9"
+
+# Warnings are errors in CI via `cargo clippy --workspace --all-targets -- -D warnings`;
+# these lints make the common cases stick even when the flag is forgotten.
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = 10 }
+perf = { level = "deny", priority = 9 }
+redundant_clone = { level = "deny", priority = 8 }
+pedantic = { level = "warn", priority = 3 }
+unwrap_used = { level = "warn", priority = 2 }
+expect_used = { level = "warn", priority = 2 }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

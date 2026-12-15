@@ -15,12 +15,12 @@ is authoritative for planned deviations.
 
 | Path | What |
 |---|---|
-| `Cargo.toml` | Rust workspace root (`xtask`, `ext/ryza-shared`, `ext/ryza-core`, `ext/ryza-avatar`) |
+| `Cargo.toml` | Rust workspace root (`xtask`, `ext/shared`, `ext/core`, `ext/avatar`) |
 | `nsh.json` | Native Shell manifest (`id`, `entry`, `rust`, `window`, `android`, `theme`, `updater`, `watch`) |
 | `xtask/` | Pure-Rust tooling: `import-legacy`, `migrate-locales`, `push-assets-android`, `package` |
-| `ext/ryza-shared/` | Internal Rust path crate (not exported to TSX): `AssetStore`, `LipSyncBus`, shared domain enums |
-| `ext/ryza-core/` | `#[native_module("ryza-core")]`: atomic JSON state stores, AI streaming/parsers, TTS/STT, 4-bus `cpal`+`symphonia` audio |
-| `ext/ryza-avatar/` | `#[native_module("ryza-avatar")]` + `#[native_components(...)]`: `"ryza.avatarStage"`, dual `rusty_spine` 4.2, 2-pass `wgpu` + `rim.wgsl`, `FramePresenter`, `.crf` custom outfits |
+| `ext/shared/` | Internal Rust path crate (not exported to TSX): `AssetStore`, `LipSyncBus`, shared domain enums |
+| `ext/core/` | `#[native_module("core")]`: atomic JSON state stores, AI streaming/parsers, TTS/STT, 4-bus `cpal`+`symphonia` audio |
+| `ext/avatar/` | `#[native_module("avatar")]` + `#[native_components(...)]`: `"ryza.avatarStage"`, dual `rusty_spine` 4.2, 2-pass `wgpu` + `rim.wgsl`, `FramePresenter`, `.crf` custom outfits |
 | `src/` | NSH TSX UI (`App.tsx`, `state/`, `loop/`, `components/`, `views/`, `i18n/`) |
 | `locales/` | Committed `rust-i18n` YAML catalogs (`en.yml`, `id.yml`, `ja.yml`, `zh.yml`) auto-loaded by `nsh/i18n` |
 | `.assets/` | Git-ignored 633.5 MB raw Spine 4.2 rigs/scenes, `.m4a`/`.wav` audio, `.env.json` lip-sync, world maps, `_index/` |
@@ -28,18 +28,26 @@ is authoritative for planned deviations.
 | `.nsh/` | Auto-generated NSH types (`.nsh/types/`), runners, and build outputs (git-ignored) |
 | `.agents/skills/nsh/` | Local Native Shell skill & coding guides — read before editing NSH code or `nsh.json` |
 | `legacy/` | Symlink to `../ryza` (reference & one-time `xtask` import source; ignored by `nsh` watch) |
-| `docs/superpowers/` | Architecture spec (`specs/`), independent review (`reviews/`), and 5 phase plans (`plans/`) (local only; never commit) |
+| `docs/superpowers/` | Architecture spec (`specs/`), independent review (`reviews/`), and 5 phase plans (`plans/`) (never commit, it's not gitignored on-purpose) |
 
 ## Commands (run at repo root)
 
 ```
 cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings -D clippy::perf
+cargo clippy --workspace --all-targets --all-features --locked
 cargo test --workspace --no-fail-fast
 nsh check
 nsh dev
 nsh dev --target android
 ```
+
+Workspace lints in `Cargo.toml` are the enforcement floor (`clippy::all` +
+`clippy::perf` + `redundant_clone` = deny; `pedantic`/`unwrap_used` = warn
+advisory, with `allow-unwrap-in-tests` in `clippy.toml`). Do not add bare
+`-D warnings`: it would promote advisory pedantic findings (bounded casts,
+`# Errors` doc sections) to errors. Fix deny-level findings in code; for a
+justified pedantic exception use `#[expect(clippy::lint)]` with a reason
+comment, never a blanket `#[allow]`.
 
 - **One-time migration & dev asset sync:**
   - `cargo xtask import-legacy --from ./legacy` — copies `.assets/` (633.5 MB) and starter `Config.toml`.
@@ -47,7 +55,7 @@ nsh dev --target android
   - `cargo xtask push-assets-android` — one-time `adb push --sync` of `.assets/` to Android `filesDir/assets` (keeps dev APK ~15 MB).
 - **Release packaging (offline 633.5 MB assets):**
   - `cargo xtask package --target <windows|macos|linux|android>` — runs `nsh package`, then injects `.assets/**` (`ZIP Stored` 0% compression + `zipalign -p 4` + `apksigner` on Android; side-by-side `assets/` on Desktop).
-- **Asset-free tests & CI:** Unit/integration tests in `ryza-shared`, `ryza-core`, and `ryza-avatar` must use small tracked fixtures rather than assuming `.assets/` is present on disk; guard tests that require `.assets/` with an explicit check or `#[ignore]`.
+- **Asset-free tests & CI:** Unit/integration tests in `shared`, `core`, and `avatar` must use small tracked fixtures rather than assuming `.assets/` is present on disk; guard tests that require `.assets/` with an explicit check or `#[ignore]`.
 - **Dev provider seeding:** `Config.toml` is only read in debug builds (`#[cfg(debug_assertions)]`) to seed missing providers into `data_dir()/state/config.json`. It is never bundled in releases.
 - **Without `--no-fail-fast`**, cargo stops at the first failing test binary and hides later failures.
 
@@ -55,7 +63,10 @@ nsh dev --target android
 
 Compare against this list before blaming a change. Update it as phases land or issues are fixed.
 
-- **Pre-Phase 1 bootstrap:** Workspace crates (`Cargo.toml`, `xtask`, `ext/*`, `src/`, `nsh.json`) are not created yet; execute `docs/superpowers/plans/2026-12-15-phase-1-plan-workspace-core-state-i18n.md` first.
+- **Phase 1 landed (Rust side):** Workspace (`edition = 2024`, MSRV `rust-version = 1.100` in `[workspace.package]`), `xtask` (`import-legacy` already ran: 3,662 files / 664 MB into gitignored `.assets/` + starter `Config.toml`; `migrate-locales` generated committed `locales/{en,id,ja,zh}.yml` at 747 keys/locale with parity asserted), `shared`, `core` domain stores + atomic JSON + save bundle wired into the NSH export layer (all 11 stores load/persist under `data_dir()/state/*.json`, debug `Config.toml` seeding on init, `setUiLanguage` persists to `config.json`), minimal `src/App.tsx`/`src/i18n/index.ts`. `cargo test --workspace --no-fail-fast` passes (112 tests); `cargo check --all-features` passes against `nsh-core 0.9`; `nsh check` (CLI 0.9.0) passes — generated `.nsh/types/{core,avatar}.d.ts` + `translations.d.ts` live beside the entry (`src/.nsh/`; both `tsconfig.json` files extend `src/.nsh/tsconfig.json` so editors resolve `core` too), generic declarations at root `.nsh/` from a one-time `nsh init . --template ts`.
+- **NSH export layer is unconditional, not feature-gated:** `nsh check`/describe and host builds depend on app crates with default features only, so `#[cfg(feature = "nsh")]` registration compiles out and `nsh check` fails. `core` depends on `nsh-core` directly, like `avatar` (retarget the workspace dep if the CLI version changes — NSH requires all `nsh-*` crates from one version).
+- **Phase stubs, by design:** `ext/avatar` is an empty `#[native_module]` stub (Phase 3 fills it); `AndroidApkAssetStore` only exists behind `shared`'s `android-apk` feature (enabling it on Desktop warns `ndk-context` unused; JNI wiring is Phase 5); `cargo xtask package` errors with a Phase 5 message; `getGameContent` is the Phase 1 msgid lookup (typed category/id resolver is Phase 4).
+- **Advisory clippy:** ~80 `pedantic` warnings (bounded `as` casts in timestamp/math code, missing `# Errors` doc sections, `assert!(x.is_empty())`) are warn-only by policy; deny-level lints (`all`/`perf`/`redundant_clone`) must stay at zero.
 
 ## Architecture & domain facts that are easy to get wrong
 
@@ -76,19 +87,30 @@ Compare against this list before blaming a change. Update it as phases land or i
   - On **Android**, use `SurfaceView` with `setZOrderOnTop(false)` pinned full-screen behind NSH Views. On `surfaceDestroyed`, immediately drop `wgpu::Surface` and pause the ticker while keeping `wgpu::Device`, `wgpu::Queue`, textures, and Spine state alive; recreate `wgpu::Surface` on `surfaceCreated`.
 - **Spine 4.2 & `.assets/` semantics:**
   - Legacy renders **two** Spine 4.2 skeletons: `scene` (background stage providing `sceneCharaRootBone` & `sceneMidBone`) and `avatar` (character rig), both with `Skeleton.yDown = false` (Y-up).
-  - `.atlas` files omit `pma:true`, while PixiJS premultiplied straight-alpha PNGs on upload. `ext/ryza-avatar` **must premultiply RGB by A on CPU texture upload** and use premultiplied blend states, or dark edge fringes appear.
+  - `.atlas` files omit `pma:true`, while PixiJS premultiplied straight-alpha PNGs on upload. `ext/avatar` **must premultiply RGB by A on CPU texture upload** and use premultiplied blend states, or dark edge fringes appear.
   - `.crf` is **not** the bundled asset format — it is strictly user-imported custom costume ZIPs (deflate-raw, ≤ 64 MB, single-page `.atlas`/`.png` + Spine `4.2.*` `.skel` + `_gesture.json`) stored under `data_dir()/outfits/`.
   - `nsfw` mode swaps the live atlas texture variant (`<base>.png` ↔ `<base>nsfw.png`) in-place without rebuilding the skeleton, and injects `screenFact()` into the LLM prompt.
 - **Rim light (`rim.wgsl`) is a screen-space post-process:** Do not implement rim lighting as a per-mesh character shader. Use Pattern 1 2-pass Additive Overlay: Pass 1 MSAA `scene` + `avatar` → Pass 2 0.5× avatar silhouette into `rim_texture` → Pass 3 full-screen additive (`Src=One, Dst=One`) quad running standalone `rim.wgsl`.
 - **633.5 MB asset delivery (`AssetStore`):** Never embed game assets with `include_bytes!` or NSH's `assets!()`, and never unpack APK assets into `cache_dir()` on first boot. Dev uses `FsAssetStore` (`./.assets/` on Desktop, `filesDir/assets` on Android); release Android reads `assets/ryza/**` directly via `AAssetManager` (`ndk_context::android_context()`).
-- **Audio & `LipSyncBus`:** Custom 4-bus mixer (`BGM`, `Ambient`, `SFX`, `Voice`) on `cpal` + `symphonia` (`aac`, `isomp4`, `mp3`, `wav`, `vorbis`). Only the **Voice** bus RMS (plus `.env.json` recorded envelopes) writes to `ryza_shared::LipSyncBus` (`Arc<AtomicU32>`) so BGM/SFX never move the avatar's mouth. Request Android `RECORD_AUDIO` lazily via `nsh::permissions::request` on first voice activation.
+- **Audio & `LipSyncBus`:** Custom 4-bus mixer (`BGM`, `Ambient`, `SFX`, `Voice`) on `cpal` + `symphonia` (`aac`, `isomp4`, `mp3`, `wav`, `vorbis`). Only the **Voice** bus RMS (plus `.env.json` recorded envelopes) writes to `shared::LipSyncBus` (`Arc<AtomicU32>`) so BGM/SFX never move the avatar's mouth. Request Android `RECORD_AUDIO` lazily via `nsh::permissions::request` on first voice activation.
 - **State & stream protocol:** Persist state as atomic versioned JSON files under `data_dir()/state/*.json` (no SQLite, no legacy SvelteKit save-format compat). Expose state to TSX via Rust-owned `Signal<T>` / `Memo<T>` (never a manual `"state:patch"` JSON bus). LLM stream uses unified `<think>` + Line-1 `[emotion:... attitude:...]` + `<state>` JSON delta.
+
+## Rust conventions (best practices, tailored)
+
+Source: Apollo GraphQL Rust Best Practices Handbook. Non-negotiables for this repo:
+
+- **Borrow, don't clone:** parameters take `&str`/`&[T]`/`&T`; small `Copy` domain types (≤24 bytes, e.g. `TimeOfDay`, `AtlasVariant`, `BagSize`) pass by value. Clone only for ownership transfer, `Arc` sharing, or snapshots. No clones in loops — prefer `.iter()`/`.cloned()`/`.copied()` at the iterator end, and lazy `_else` combinators (`ok_or_else`, `unwrap_or_else`) over eager allocation.
+- **Errors:** libraries (`shared`, `core`, `avatar`) use `thiserror` enums per module (`AssetError`, `StorageError`, `BundleError`) and propagate with `?`; `anyhow` is **binaries only** (`xtask`). No `unwrap()`/`expect()` outside tests (enforced warn-level by clippy; tests may unwrap freely per `clippy.toml`). Public `Result` functions should carry a `# Errors` doc section.
+- **Dispatch:** static (generics) by default — the hot paths (render, audio callback, lip-sync) must stay monomorphized. `dyn Trait` trait objects only at asset/audio boundaries where heterogeneous impls genuinely coexist (`AssetStore` today); box at API boundaries, not internally.
+- **Tests:** descriptive sentence names (`roll_pending_keeps_one_turn_overlap`), one behavior per test, shared setup but inline action/assertion (DAMP over DRY). Tests must not require `.assets/` — use `tempfile` dirs and small inline fixtures; guard any future asset-dependent test with `#[ignore]` + reason. Prefer `assert_eq!` with the actual value in the message over bare `assert!`.
+- **Docs/comments:** `//` explains *why* (safety, legacy quirks with `legacy/` citations), `///` explains *what* for public API — and on NSH exports it literally becomes the TS type, so keep the first paragraph TS-facing and Rust-only notes under `# Rust`. No doc comments on `#[module]`/`#[class]` impl blocks (NSH rejects them). TODOs need a phase/issue reference, not bare `// TODO`.
+- **Pointers/threading:** `unsafe` is warn-level in workspace lints — Phase 3 `wgpu`/platform code that needs it must carry `// SAFETY:` comments and keep `unsafe` out of `core`/`shared` entirely. Types crossing threads (`LipSyncBus`, asset stores) must be `Send + Sync` by construction, not by `unsafe impl`.
 
 ## Performance habits
 
 - **Zero per-frame JS↔Native bridge crossings:** Never drive Spine bone transforms, gaze/blink interpolation, lip-sync RMS, or 60 Hz `VoiceToggle` mic meters through JS turns. Use `LipSyncBus` (`AtomicU32`) inside Rust and NSH `AnimatedRef` / `AnimatedValue` for 60 Hz UI meters.
-- **Render hot path & frame pacing (`ext/ryza-avatar`):** Avoid per-frame heap allocations in vertex/index batching and draw-order submission; reuse vertex/index staging buffers across frames. Always pace to VSync (`PresentMode::Fifo` / compositor frame clock) with configurable `maxFps` (`60 | 120 | native`, default `native` on Desktop and `60` on Android via `ANativeWindow_setFrameRate` on API 30+) — never run uncapped (`PresentMode::Immediate`). Keep all controllers strictly `dt`-independent (`dt.min(0.05)`, exponential decay `1.0 - (-dt / tau).exp()`, `VecDeque` for gaze history).
-- **Audio callback thread (`ext/ryza-core/src/audio/`):** Never allocate, lock a contended mutex, or do disk/network I/O inside the `cpal` output/input callback; communicate via lock-free ring buffers and atomics.
+- **Render hot path & frame pacing (`ext/avatar`):** Avoid per-frame heap allocations in vertex/index batching and draw-order submission; reuse vertex/index staging buffers across frames. Always pace to VSync (`PresentMode::Fifo` / compositor frame clock) with configurable `maxFps` (`60 | 120 | native`, default `native` on Desktop and `60` on Android via `ANativeWindow_setFrameRate` on API 30+) — never run uncapped (`PresentMode::Immediate`). Keep all controllers strictly `dt`-independent (`dt.min(0.05)`, exponential decay `1.0 - (-dt / tau).exp()`, `VecDeque` for gaze history).
+- **Audio callback thread (`ext/core/src/audio/`):** Never allocate, lock a contended mutex, or do disk/network I/O inside the `cpal` output/input callback; communicate via lock-free ring buffers and atomics.
 - **Android VRAM & RSS budget (`< 250 MB`):** Character atlases are `4096 × 2648..3148` (~44–52 MB RGBA8 each). On Android, enforce strict **single-outfit VRAM eviction** (unload outgoing atlas before uploading the next) and apply the optional **2048px cap** (in-pass 2×2 box downsample during CPU alpha-premultiply) on < 6 GB RAM devices.
 
 ## Rules
