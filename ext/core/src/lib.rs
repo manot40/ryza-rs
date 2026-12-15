@@ -6,10 +6,12 @@
 //! [`state`] stays runtime-free regardless.
 
 pub mod ai;
+pub mod audio;
 pub mod dev_config;
 pub mod nsh_exports;
 pub mod state;
 pub mod storage;
+pub mod tts;
 
 use nsh_core::prelude::*;
 
