@@ -438,12 +438,13 @@ fn strip_trailing_commas(raw: &str) -> String {
 }
 
 /// Parsed Line-1 screen tag.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct TagLine {
     emotion: Option<Emotion>,
     attitude: Option<Attitude>,
     stage: Option<String>,
     tod: Option<TimeOfDay>,
+    time_advance: Option<f64>,
     nsfw: Option<bool>,
     sleep: bool,
 }
@@ -460,6 +461,7 @@ impl TagLine {
             attitude: None,
             stage: None,
             tod: None,
+            time_advance: None,
             nsfw: None,
             sleep: false,
         };
@@ -481,7 +483,18 @@ impl TagLine {
                     "sleep" => parsed.sleep = true,
                     _ => parsed.stage = Some(value.to_owned()),
                 },
-                "tod" => parsed.tod = parse_tod(&lower),
+                "tod" => {
+                    if let Some(tod) = parse_tod(&lower) {
+                        parsed.tod = Some(tod);
+                    } else if let Some(hours) = parse_time_advance(&lower) {
+                        parsed.time_advance = Some(hours);
+                    }
+                }
+                "time_advance" => {
+                    if let Some(hours) = parse_time_advance(&lower) {
+                        parsed.time_advance = Some(hours);
+                    }
+                }
                 "undress" | "nsfw" => {
                     if let Some(flag) = bool_from_text(&lower) {
                         parsed.nsfw = Some(flag);
@@ -493,6 +506,20 @@ impl TagLine {
         }
         Some(parsed)
     }
+}
+
+/// Parses `+N`, `+N時間`, `+Nh`, or bare positive hour counts into `(0, 12]`.
+fn parse_time_advance(text: &str) -> Option<f64> {
+    let stripped = text
+        .trim()
+        .trim_start_matches('+')
+        .trim_end_matches("時間")
+        .trim_end_matches("hr")
+        .trim_end_matches("hrs")
+        .trim_end_matches('h')
+        .trim();
+    let hours: f64 = stripped.parse().ok()?;
+    (hours.is_finite() && hours > 0.0).then(|| hours.min(12.0))
 }
 
 fn bool_from_text(text: &str) -> Option<bool> {
@@ -625,8 +652,14 @@ impl StreamParser {
                 }
             }
         } else if !self.buf.is_empty() {
-            let text = std::mem::take(&mut self.buf);
-            self.emit_visible(&text, &mut events);
+            let mut text = std::mem::take(&mut self.buf);
+            let partial = partial_suffix_len(&text, &[OPEN_THINK, OPEN_STATE]);
+            if partial > 0 {
+                text.truncate(text.len() - partial);
+            }
+            if !text.is_empty() {
+                self.emit_visible(&text, &mut events);
+            }
         }
 
         self.flush_sentence(&mut events);
@@ -798,6 +831,7 @@ impl StreamParser {
                 .as_deref()
                 .and_then(|raw| resolve_stage(raw, world, sailed)),
             tod: tags.tod,
+            time_advance: tags.time_advance,
             nsfw: tags.nsfw,
             sleep: tags.sleep.then_some(true),
             ..StateDelta::default()
@@ -1155,5 +1189,26 @@ mod tests {
         .expect("delta");
         assert_eq!(delta.stamina_delta, Some(-2));
         assert_eq!(delta.memory_add, vec!["met Tao".to_owned()]);
+    }
+
+    #[test]
+    fn finish_drops_truncated_partial_open_tag_prefix() {
+        let mut parser = StreamParser::new();
+        let mut events = parser.push("[emotion:happy attitude:agree]\nHello there!<sta");
+        events.extend(parser.finish());
+        assert_eq!(text_of(&events), "Hello there!");
+        assert!(!parser.dialogue().contains("<sta"));
+    }
+
+    #[test]
+    fn line_one_tod_numeric_advance_emits_time_advance_delta() {
+        let mut parser = StreamParser::new();
+        let mut events = parser.push("[emotion:happy|attitude:agree|tod:+2時間]\nTime flew!");
+        events.extend(parser.finish());
+        let delta = events.iter().find_map(|ev| match ev {
+            StreamEvent::StateDelta(d) => Some(d),
+            _ => None,
+        });
+        assert_eq!(delta.and_then(|d| d.time_advance), Some(2.0));
     }
 }

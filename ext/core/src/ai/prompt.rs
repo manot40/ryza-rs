@@ -95,7 +95,7 @@ impl ScreenTags {
             self.stage
         );
         if self.llm_drives_clock {
-            write!(line, "|tod:{}", self.tod.code()).expect("write to string");
+            let _ = write!(line, "|tod:{}", self.tod.code());
         }
         line.push(']');
         line
@@ -140,6 +140,13 @@ impl<'a> PromptContext<'a> {
             nsfw: snapshot.nsfw.active,
             llm_drives_clock: snapshot.settings.app.time_mode == "flow",
         };
+        let llm_lang = snapshot.settings.llm.lang.trim();
+        let output_lang = if !llm_lang.is_empty() && !llm_lang.eq_ignore_ascii_case("auto") {
+            llm_lang
+        } else {
+            let app_lang = snapshot.settings.app.lang.trim();
+            if app_lang.is_empty() { "en" } else { app_lang }
+        };
         Self {
             settings: &snapshot.settings,
             game: &snapshot.game,
@@ -150,7 +157,7 @@ impl<'a> PromptContext<'a> {
             world: None,
             user_text,
             screen,
-            output_lang: "ja",
+            output_lang,
         }
     }
 
@@ -816,5 +823,23 @@ mod tests {
         assert_eq!(language_name("EN"), "English");
         assert_eq!(language_name("zh-tw"), "繁體中文");
         assert_eq!(language_name("unknown"), "English");
+    }
+
+    #[test]
+    fn from_snapshot_resolves_output_lang_from_llm_or_app_settings() {
+        let mut snap = SaveSnapshot::default();
+        snap.settings.llm.lang = "auto".to_owned();
+        snap.settings.app.lang = "en".to_owned();
+        let ctx = PromptContext::from_snapshot(&snap, "hi");
+        assert_eq!(ctx.output_lang, "en");
+
+        snap.settings.llm.lang = "ja".to_owned();
+        let ctx_explicit = PromptContext::from_snapshot(&snap, "hi");
+        assert_eq!(ctx_explicit.output_lang, "ja");
+
+        snap.settings.llm.lang = "auto".to_owned();
+        snap.settings.app.lang = String::new();
+        let ctx_fallback = PromptContext::from_snapshot(&snap, "hi");
+        assert_eq!(ctx_fallback.output_lang, "en");
     }
 }
