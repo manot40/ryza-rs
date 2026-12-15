@@ -5,6 +5,7 @@
 //! registration would vanish from `nsh check`. Pure domain logic in
 //! [`state`] stays runtime-free regardless.
 
+pub mod ai;
 pub mod dev_config;
 pub mod nsh_exports;
 pub mod state;

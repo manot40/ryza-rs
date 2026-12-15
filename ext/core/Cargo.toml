@@ -20,9 +20,15 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 toml.workspace = true
+# Minimal runtime for the translator's 20 s timeout; Task 2.2 expands this
+# for `reqwest` streaming. Kept narrow here so the dependency surface stays
+# small until the LLM client lands.
+tokio = { version = "1", features = ["rt", "time"] }
 
 [dev-dependencies]
 tempfile = "3"
+# `#[tokio::test]` macro support for async translator tests.
+tokio = { version = "1", features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true
