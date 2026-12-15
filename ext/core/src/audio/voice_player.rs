@@ -399,7 +399,8 @@ mod tests {
         assert_eq!(driver.sample_at(25), Some(0.4));
         assert_eq!(driver.sample_at(45), Some(0.8));
         assert_eq!(driver.sample_at(85), Some(0.2));
-        assert_eq!(driver.sample_at(200), Some(0.0));
+        // Past the envelope duration, sample_at returns None so live Voice RMS resumes.
+        assert_eq!(driver.sample_at(200), None);
         assert_eq!(bus.envelope_rms_at(0), Some(0.6));
         assert!(driver.effective_rms() > 0.0);
 

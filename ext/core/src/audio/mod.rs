@@ -1,5 +1,5 @@
 //! Cross-platform 4-bus audio mixer, decoder, voice player, mic capture,
-//! and the `RyzaAudio` NSH module.
+//! route/stage/SFX asset path resolution, and the `RyzaAudio` NSH module.
 
 pub mod capture;
 pub mod decoder;
@@ -10,9 +10,64 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use nsh_core::prelude::*;
-use shared::LipSyncBus;
+use shared::{LipSyncBus, TimeOfDay};
 
 use self::capture::MicLevelMeter;
+
+/// Ambient volume duck multiplier applied while on the world-map route
+/// (matching `legacy/src/lib/audio/sound.ts`).
+pub const WORLD_AMBIENT_DUCK: f32 = 0.35;
+
+/// High-level screen route driving BGM selection (`legacy/src/lib/audio/sound.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioRoute {
+    /// Title / landing screen (`bgm_opening.m4a`).
+    Title,
+    /// Active talk view (no BGM, ambient loop only).
+    Talk,
+    /// World map (`bgm_world_map.m4a`, ambient ducked to [`WORLD_AMBIENT_DUCK`]).
+    World,
+    /// Intro prologue (`bgm_opening.m4a`).
+    Prologue,
+}
+
+/// Resolves the relative `AssetStore` BGM path for `route` (`None` on `Talk`).
+#[must_use]
+pub fn bgm_asset_path(route: AudioRoute) -> Option<&'static str> {
+    match route {
+        AudioRoute::Title | AudioRoute::Prologue => Some("audio/bgm/bgm_opening.m4a"),
+        AudioRoute::World => Some("audio/bgm/bgm_world_map.m4a"),
+        AudioRoute::Talk => None,
+    }
+}
+
+/// Resolves the ambient loop `AssetStore` path for `stage_id` and `tod`
+/// (`audio/ambient/amb_{nnn}_{day|night}.m4a`), or `None` if `stage_id` lacks
+/// a numeric index.
+#[must_use]
+pub fn ambient_asset_path(stage_id: &str, tod: TimeOfDay) -> Option<String> {
+    let digits = stage_id
+        .split('_')
+        .rfind(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))?;
+    let num: u32 = digits.parse().ok()?;
+    let bucket = match tod {
+        TimeOfDay::Ngt => "night",
+        TimeOfDay::Mor | TimeOfDay::Aft | TimeOfDay::Eve => "day",
+    };
+    Some(format!("audio/ambient/amb_{num:03}_{bucket}.m4a"))
+}
+
+/// Resolves a named UI SFX clip (`quest_clear`, `skin_change`, `touch_start`)
+/// to its `AssetStore` relative path.
+#[must_use]
+pub fn sfx_asset_path(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "quest_clear" => Some("audio/se/se_quest_clear.m4a"),
+        "skin_change" => Some("audio/se/se_skin_change.m4a"),
+        "touch_start" => Some("audio/se/se_touch_start.m4a"),
+        _ => None,
+    }
+}
 
 /// Shared lock-free lip-sync bus driven strictly by the Voice bus.
 #[must_use]
@@ -61,5 +116,62 @@ impl RyzaAudio {
     /// Instantaneous Voice-bus lip-sync level (`0.0..=1.0`).
     pub fn lip_sync_level() -> f32 {
         shared_lip_sync_bus().effective_rms()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_bgm_and_sfx_paths_match_legacy_sound_catalog() {
+        assert_eq!(
+            bgm_asset_path(AudioRoute::Title),
+            Some("audio/bgm/bgm_opening.m4a")
+        );
+        assert_eq!(
+            bgm_asset_path(AudioRoute::Prologue),
+            Some("audio/bgm/bgm_opening.m4a")
+        );
+        assert_eq!(
+            bgm_asset_path(AudioRoute::World),
+            Some("audio/bgm/bgm_world_map.m4a")
+        );
+        assert_eq!(bgm_asset_path(AudioRoute::Talk), None);
+
+        assert_eq!(
+            sfx_asset_path("quest_clear"),
+            Some("audio/se/se_quest_clear.m4a")
+        );
+        assert_eq!(
+            sfx_asset_path("skin_change"),
+            Some("audio/se/se_skin_change.m4a")
+        );
+        assert_eq!(
+            sfx_asset_path("touch_start"),
+            Some("audio/se/se_touch_start.m4a")
+        );
+        assert_eq!(sfx_asset_path("unknown"), None);
+    }
+
+    #[test]
+    fn ambient_asset_path_maps_stage_and_day_night_buckets() {
+        assert_eq!(
+            ambient_asset_path("stage_01_001_01", TimeOfDay::Aft).as_deref(),
+            Some("audio/ambient/amb_001_day.m4a")
+        );
+        assert_eq!(
+            ambient_asset_path("stage_01_001_01", TimeOfDay::Ngt).as_deref(),
+            Some("audio/ambient/amb_001_night.m4a")
+        );
+        assert_eq!(ambient_asset_path("invalid", TimeOfDay::Mor), None);
+    }
+
+    #[test]
+    fn mic_capture_new_writes_into_shared_ryza_audio_meter() {
+        let capture = capture::MicCapture::new(shared_voice_speaking());
+        capture.meter().set_rms(0.42);
+        assert!((RyzaAudio::mic_level() - 0.42).abs() < 1e-6);
+        capture.meter().set_rms(0.0);
     }
 }

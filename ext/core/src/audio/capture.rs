@@ -929,11 +929,160 @@ pub struct MicCapture {
 
 type UtteranceSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 
+/// Echo-filter lookback window in ms (matching `legacy/src/lib/audio/echo.ts`).
+pub const ECHO_LOOKBACK_MS: u64 = 20_000;
+/// Maximum recent assistant speech characters kept for echo matching.
+pub const ECHO_LOOKBACK_CHARS: usize = 1200;
+/// Minimum normalized transcript length required before echo comparison.
+pub const ECHO_MIN_TRANSCRIPT_CHARS: usize = 6;
+/// Minimum normalized recent-speech window length for echo comparison.
+pub const ECHO_MIN_WINDOW_CHARS: usize = 10;
+/// Normalized LCS similarity threshold at or above which a transcript is treated as echo.
+pub const ECHO_SIMILARITY_THRESHOLD: f64 = 0.88;
+
+/// Transcript-similarity echo filter ported from `legacy/src/lib/audio/echo.ts`.
+///
+/// Tracks the last `ECHO_LOOKBACK_MS` of spoken assistant lines and rejects
+/// STT transcripts whose normalized LCS ratio against recent assistant speech
+/// reaches [`ECHO_SIMILARITY_THRESHOLD`].
+#[derive(Debug, Default)]
+pub struct EchoFilter {
+    recent: std::collections::VecDeque<(u64, String)>,
+}
+
+impl EchoFilter {
+    /// Creates an empty echo filter.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records an assistant utterance spoken at `now_ms`.
+    pub fn remember(&mut self, text: &str, now_ms: u64) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.recent.push_back((now_ms, trimmed.to_owned()));
+        let cutoff = now_ms.saturating_sub(ECHO_LOOKBACK_MS);
+        while matches!(self.recent.front(), Some((at, _)) if *at < cutoff) {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Returns `true` if `transcript` strongly matches assistant speech within
+    /// the last [`ECHO_LOOKBACK_MS`].
+    #[must_use]
+    pub fn looks_like_echo(&self, transcript: &str, now_ms: u64) -> bool {
+        let needle = normalize_echo_text(transcript);
+        if needle.len() < ECHO_MIN_TRANSCRIPT_CHARS {
+            return false;
+        }
+        let haystack = normalize_echo_text(&self.recent_text(now_ms));
+        if haystack.len() < ECHO_MIN_WINDOW_CHARS {
+            return false;
+        }
+        similar_echo(&needle, &haystack)
+    }
+
+    /// Clears all remembered assistant utterances.
+    pub fn reset(&mut self) {
+        self.recent.clear();
+    }
+
+    /// Number of remembered recent utterances.
+    #[must_use]
+    pub fn recent_count(&self) -> usize {
+        self.recent.len()
+    }
+
+    fn recent_text(&self, now_ms: u64) -> String {
+        let cutoff = now_ms.saturating_sub(ECHO_LOOKBACK_MS);
+        let mut parts: Vec<&str> = Vec::new();
+        let mut total_chars = 0usize;
+        for (at, text) in self.recent.iter().rev() {
+            if *at < cutoff {
+                break;
+            }
+            parts.push(text.as_str());
+            total_chars += text.chars().count() + 1;
+            if total_chars >= ECHO_LOOKBACK_CHARS {
+                break;
+            }
+        }
+        parts.reverse();
+        let joined = parts.join("\n");
+        let count = joined.chars().count();
+        if count > ECHO_LOOKBACK_CHARS {
+            joined.chars().skip(count - ECHO_LOOKBACK_CHARS).collect()
+        } else {
+            joined
+        }
+    }
+}
+
+/// Filters text to lowercase Unicode alphanumeric characters.
+#[must_use]
+pub fn normalize_echo_text(input: &str) -> Vec<char> {
+    input
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Computes `2 * LCS(a, b) / (a.len() + b.len())`.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "transcript lengths are at most ~1200 chars, exact in f64"
+)]
+pub fn lcs_ratio(a: &[char], b: &[char]) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let mut prev = vec![0u32; b.len() + 1];
+    let mut cur = vec![0u32; b.len() + 1];
+    for &ca in a {
+        for (j, &cb) in b.iter().enumerate() {
+            cur[j + 1] = if ca == cb {
+                prev[j] + 1
+            } else {
+                prev[j + 1].max(cur[j])
+            };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+        cur.fill(0);
+    }
+    (2.0 * f64::from(prev[b.len()])) / ((a.len() + b.len()) as f64)
+}
+
+fn similar_echo(needle: &[char], haystack: &[char]) -> bool {
+    if lcs_ratio(needle, haystack) >= ECHO_SIMILARITY_THRESHOLD {
+        return true;
+    }
+    let win = needle.len().max(ECHO_MIN_WINDOW_CHARS);
+    if haystack.len() <= win {
+        return false;
+    }
+    let step = (needle.len() / 4).max(1);
+    let mut start = 0usize;
+    while start + win <= haystack.len() {
+        if lcs_ratio(needle, &haystack[start..start + win]) >= ECHO_SIMILARITY_THRESHOLD {
+            return true;
+        }
+        start += step;
+    }
+    false
+}
+
 impl MicCapture {
-    /// Creates a controller using [`PlatformPermissionGate`].
+    /// Creates a controller using [`PlatformPermissionGate`] wired to the
+    /// shared [`RyzaAudio`](crate::audio::RyzaAudio) mic meter.
     #[must_use]
     pub fn new(voice_speaking: Arc<AtomicBool>) -> Self {
         Self::with_gate(Box::new(PlatformPermissionGate::new()), voice_speaking)
+            .with_shared_meter(crate::audio::shared_mic_meter().clone())
     }
 
     /// Creates a controller with a custom permission gate (tests or JNI bridge).
@@ -949,6 +1098,13 @@ impl MicCapture {
             worker: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Binds this capture controller to an explicit shared [`MicLevelMeter`].
+    #[must_use]
+    pub fn with_shared_meter(mut self, meter: MicLevelMeter) -> Self {
+        self.meter = meter;
+        self
     }
 
     /// Replaces the WAV utterance sink called from the capture worker.
@@ -1116,7 +1272,7 @@ where
                     let _ = producer.try_push(sum / scale);
                 }
             },
-            |_error| {},
+            |error| tracing::warn!(%error, "cpal input stream error"),
             None,
         )
         .map_err(|error| CaptureError::Device(error.to_string()))?;
@@ -1799,5 +1955,24 @@ mod tests {
             client.transcribe(&present_url, b"").await,
             Err(CaptureError::NoAudio)
         ));
+    }
+
+    #[test]
+    fn echo_filter_detects_recent_assistant_echo_and_expires_after_lookback() {
+        let mut filter = EchoFilter::new();
+        filter.remember(
+            "Welcome back to Kurken Island, let's gather some uni!",
+            1_000,
+        );
+        assert_eq!(filter.recent_count(), 1);
+        assert!(filter.looks_like_echo("Welcome back to Kurken Island", 5_000));
+        assert!(!filter.looks_like_echo("hi", 5_000)); // below MIN_TRANSCRIPT_CHARS
+        assert!(!filter.looks_like_echo("What should we synthesize today?", 5_000));
+        assert!(!filter.looks_like_echo(
+            "Welcome back to Kurken Island",
+            1_000 + ECHO_LOOKBACK_MS + 1
+        ));
+        filter.reset();
+        assert_eq!(filter.recent_count(), 0);
     }
 }

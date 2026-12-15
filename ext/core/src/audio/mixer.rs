@@ -835,17 +835,44 @@ impl AudioMixer {
             .map_err(|error| AudioMixerError::Device(error.to_string()))?;
         let format = supported.sample_format();
         let config: StreamConfig = supported.into();
-        Self::build(device, config, format)
+        let lipsync = (*crate::audio::shared_lip_sync_bus()).clone();
+        let speaking = crate::audio::shared_voice_speaking();
+        Self::build(device, config, format, lipsync, speaking)
+    }
+
+    /// Starts the mixer wired to explicit shared [`LipSyncBus`] and speaking flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioMixerError`] when no default output device exists or
+    /// stream creation fails.
+    pub fn start_with_shared(
+        lipsync: LipSyncBus,
+        voice_speaking: Arc<AtomicBool>,
+    ) -> AudioMixerResult<Self> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| AudioMixerError::Device("no default output device".to_owned()))?;
+        let supported = device
+            .default_output_config()
+            .map_err(|error| AudioMixerError::Device(error.to_string()))?;
+        let format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        Self::build(device, config, format, lipsync, voice_speaking)
     }
 
     fn build(
         device: cpal::Device,
         config: StreamConfig,
         format: SampleFormat,
+        lipsync: LipSyncBus,
+        voice_speaking: Arc<AtomicBool>,
     ) -> AudioMixerResult<Self> {
         let channels = config.channels;
         let sample_rate = config.sample_rate.0;
-        let (control, consumer, core) = create_mixer(sample_rate, channels);
+        let (control, consumer, core) =
+            create_mixer_with_shared(sample_rate, channels, lipsync, voice_speaking);
         let stream = match format {
             SampleFormat::F32 => build_stream::<f32>(&device, &config, core, consumer, channels),
             SampleFormat::F64 => build_stream::<f64>(&device, &config, core, consumer, channels),
@@ -969,13 +996,13 @@ impl AudioMixer {
     }
 }
 
-fn create_mixer(
+fn create_mixer_with_shared(
     sample_rate: u32,
     channels: u16,
+    lipsync: LipSyncBus,
+    voice_speaking: Arc<AtomicBool>,
 ) -> (Arc<MixerControl>, HeapCons<MixerCommand>, MixerCore) {
     let volumes = Arc::new(BusVolumes::new());
-    let lipsync = LipSyncBus::new();
-    let voice_speaking = Arc::new(AtomicBool::new(false));
     let ring = HeapRb::<MixerCommand>::new(COMMAND_CAPACITY);
     let (producer, consumer) = ring.split();
     let core = MixerCore::new(sample_rate, channels, lipsync.clone())
@@ -990,6 +1017,19 @@ fn create_mixer(
         channels: channels.max(1),
     });
     (control, consumer, core)
+}
+
+#[cfg(test)]
+fn create_mixer(
+    sample_rate: u32,
+    channels: u16,
+) -> (Arc<MixerControl>, HeapCons<MixerCommand>, MixerCore) {
+    create_mixer_with_shared(
+        sample_rate,
+        channels,
+        LipSyncBus::new(),
+        Arc::new(AtomicBool::new(false)),
+    )
 }
 
 fn build_stream<T>(

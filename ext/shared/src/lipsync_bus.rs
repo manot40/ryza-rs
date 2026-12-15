@@ -44,6 +44,12 @@ impl Envelope {
         self.samples.get(idx).copied().unwrap_or(0.0)
     }
 
+    /// Total envelope duration in milliseconds (`samples.len() * frame_ms`).
+    #[must_use]
+    pub fn duration_ms(&self) -> u64 {
+        (self.samples.len() as u64).saturating_mul(u64::from(self.frame_ms))
+    }
+
     /// True when there are no samples.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -124,14 +130,18 @@ impl LipSyncBus {
         *started = None;
     }
 
-    /// Envelope loudness at `elapsed_ms` offset if one is installed.
+    /// Envelope loudness at `elapsed_ms` offset if one is installed and has
+    /// not yet finished; returns `None` past `duration_ms()` so live Voice
+    /// RMS resumes automatically after a recorded clip ends.
     #[must_use]
     pub fn envelope_rms_at(&self, elapsed_ms: u64) -> Option<f32> {
         let slot = self
             .envelope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.as_ref().map(|env| env.sample_at(elapsed_ms))
+        slot.as_ref().and_then(|env| {
+            (!env.is_empty() && elapsed_ms < env.duration_ms()).then(|| env.sample_at(elapsed_ms))
+        })
     }
 
     /// Effective loudness for the mouth: live envelope (from its start)
@@ -162,6 +172,16 @@ mod tests {
         assert_eq!(bus.rms(), 1.0);
         bus.set_rms(-0.25);
         assert_eq!(bus.rms(), 0.0);
+    }
+
+    #[test]
+    fn envelope_expires_past_duration_and_falls_back_to_live_rms() {
+        let bus = LipSyncBus::new();
+        bus.set_rms(0.6);
+        bus.set_envelope(Envelope::new(20, vec![0.9, 0.4]));
+        assert_eq!(bus.envelope_rms_at(0), Some(0.9));
+        assert_eq!(bus.envelope_rms_at(20), Some(0.4));
+        assert_eq!(bus.envelope_rms_at(40), None);
     }
 
     #[test]

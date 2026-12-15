@@ -5,6 +5,9 @@
 //! concatenation. Entries live in `cache_dir()/voice/<digest>.audio`.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -154,9 +157,10 @@ impl VoiceCache {
         })?;
         let digest = key.digest_hex();
         let path = self.path_for_digest(&digest);
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .dir
-            .join(format!(".{digest}.tmp-{}", std::process::id()));
+            .join(format!(".{digest}.tmp-{}-{seq}", std::process::id()));
         let write_result = (|| -> std::io::Result<()> {
             std::fs::write(&tmp, audio)?;
             std::fs::rename(&tmp, &path)?;
