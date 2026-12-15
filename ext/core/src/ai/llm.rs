@@ -3,7 +3,7 @@
 //! Ports the transport half of `legacy/src/lib/api/{llm,streaming,http}.ts`
 //! to a native `reqwest` client: OpenAI-compatible SSE, Anthropic SSE,
 //! Gemini `streamGenerateContent` SSE, and Ollama NDJSON all funnel into
-//! Task 2.1's [`crate::ai::parsers::StreamParser`], so TSX receives the
+//! [`crate::ai::parsers::StreamParser`], so TSX receives the
 //! same incremental events (`ThinkingDelta`, `FirstLineTags`, `TextDelta`,
 //! `SentenceReady`, `StateDelta`) the legacy AI SDK pipeline produced.
 //! When a provider rejects streaming (HTTP 400/405/422) or answers with
@@ -210,7 +210,7 @@ impl JsStreamEvent {
         }
     }
 
-    /// Projects one Task 2.1 [`StreamEvent`] into its TS-facing shape by
+    /// Projects one [`StreamEvent`] into its TS-facing shape by
     /// moving owned fields instead of cloning on the per-token path.
     fn from_stream_event(turn_id: &str, event: StreamEvent) -> Self {
         match event {
@@ -329,8 +329,8 @@ fn state_delta_json(delta: &StateDelta) -> String {
 
 /// Chat-turn parameters as passed from TSX.
 ///
-/// The caller compiles `system_prompt` (Task 2.1's
-/// `PromptContext`/`compile_system_prompt`) and packs `history_json`;
+/// The caller compiles `system_prompt` via
+/// [`crate::ai::prompt::compile_system_prompt`] and packs `history_json`;
 /// this struct is the transport boundary only.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct JsChatRequest {

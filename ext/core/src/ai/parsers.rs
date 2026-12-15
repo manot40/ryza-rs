@@ -52,8 +52,8 @@ const QUEST_STEP_BOUND: u32 = 4;
 
 /// One parsed stream event.
 ///
-/// Kept as a flat tagged enum so Task 2.2 can project it into an NSH
-/// `#[derive(JsObject)]` struct with one `kind` field.
+/// Kept as a flat tagged enum so the streaming layer can project it into
+/// an NSH `#[derive(JsObject)]` struct with one `kind` field.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
     /// Hidden reasoning token chunk (never shown or spoken).

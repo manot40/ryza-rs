@@ -20,6 +20,7 @@ use nsh_core::prelude::*;
 fn native(registry: &mut Registry) {
     registry.module::<nsh_exports::RyzaCore>();
     registry.module::<ai::llm::RyzaAi>();
+    registry.module::<audio::RyzaAudio>();
 }
 
 use serde::{Deserialize, Serialize};

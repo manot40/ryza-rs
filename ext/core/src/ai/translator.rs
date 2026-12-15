@@ -1,9 +1,8 @@
 //! Translation service with a 128-entry LRU cache and timeout fallback.
 //!
 //! Ported from `legacy/src/lib/api/translator.ts`. The backend call is
-//! abstracted behind [`TranslationBackend`], so this module has no
-//! dependency on Task 2.2's `reqwest`/LLM client and stays fully
-//! unit-testable.
+//! abstracted behind [`TranslationBackend`], so this module stays
+//! decoupled from the HTTP transport and fully unit-testable.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -80,7 +79,7 @@ impl<'a> TranslationRequest<'a> {
 
 /// Async translation call abstraction.
 ///
-/// Implemented by Task 2.2's LLM client in production and by test doubles
+/// Implemented by the LLM client in production and by test doubles
 /// in unit tests. The `Send` bound keeps the future usable from a Tokio
 /// task; the returned box keeps the trait object-safe for `dyn`.
 pub trait TranslationBackend: Send + Sync {

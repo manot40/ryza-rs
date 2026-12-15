@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-# Package is `core` per the Phase 1 plan, but the lib target must not be
-# named `core`: it shadows std `core` in doctest/extern-prelude resolution.
+# Package is `core`, but the lib target must not be named `core` because
+# it shadows std `core` in doctest/extern-prelude resolution.
 [lib]
 name = "ryza_core"
 
@@ -20,14 +20,13 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 toml.workspace = true
-# Task 2.2 streaming LLM client: `reqwest` (rustls, no OpenSSL) over the
-# Tokio runtime, `tokio-util` cancellation tokens, `futures-util` stream
-# combinators for `Response::bytes_stream()`.
+# Streaming LLM/TTS/STT HTTP client (`reqwest` with rustls, no OpenSSL)
+# over Tokio, cancellation tokens, and byte-stream combinators.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "http2", "multipart"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "net", "macros"] }
 tokio-util = "0.7"
 futures-util = "0.3"
-# Wave 2.3-2.4 audio mixer, decoder, TTS cache, and lock-free mic ring buffer.
+# 4-bus audio mixer, symphonia decoder, SHA-256 TTS cache, and lock-free mic ring buffer.
 cpal = "0.15"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav", "ogg", "vorbis"] }
 sha2 = "0.10"

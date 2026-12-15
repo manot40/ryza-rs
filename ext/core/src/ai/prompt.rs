@@ -2,8 +2,8 @@
 //!
 //! Ports the pure assembly half of
 //! `legacy/src/lib/api/{prompt,prompt-context,npc-dialogue,tags}.ts`,
-//! but reads directly from the Phase 1 domain structs instead of
-//! Svelte stores. The scoped stage block deliberately lists only the
+//! but reads directly from the Rust domain structs in `crate::state`
+//! instead of Svelte stores. The scoped stage block deliberately lists only the
 //! current area plus [`HOME_STAGE`] instead of dumping every stage in
 //! the world (~75% token reduction).
 
