@@ -17,6 +17,7 @@ use nsh_core::prelude::*;
 #[native_module("core")]
 fn native(registry: &mut Registry) {
     registry.module::<nsh_exports::RyzaCore>();
+    registry.module::<ai::llm::RyzaAi>();
 }
 
 use serde::{Deserialize, Serialize};
