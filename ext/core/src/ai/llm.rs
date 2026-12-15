@@ -210,40 +210,41 @@ impl JsStreamEvent {
         }
     }
 
-    /// Projects one Task 2.1 [`StreamEvent`] into its TS-facing shape.
-    fn from_stream_event(turn_id: &str, event: &StreamEvent) -> Self {
+    /// Projects one Task 2.1 [`StreamEvent`] into its TS-facing shape by
+    /// moving owned fields instead of cloning on the per-token path.
+    fn from_stream_event(turn_id: &str, event: StreamEvent) -> Self {
         match event {
             StreamEvent::ThinkingDelta(text) => {
-                let mut event = Self::bare("thinking", turn_id);
-                event.text = Some(text.clone());
-                event
+                let mut out = Self::bare("thinking", turn_id);
+                out.text = Some(text);
+                out
             }
             StreamEvent::FirstLineTags { emotion, attitude } => {
-                let mut event = Self::bare("tags", turn_id);
-                event.emotion = Some(emotion.to_string());
-                event.attitude = Some(attitude.to_string());
-                event
+                let mut out = Self::bare("tags", turn_id);
+                out.emotion = Some(emotion.to_string());
+                out.attitude = Some(attitude.to_string());
+                out
             }
             StreamEvent::TextDelta(text) => {
-                let mut event = Self::bare("text", turn_id);
-                event.text = Some(text.clone());
-                event
+                let mut out = Self::bare("text", turn_id);
+                out.text = Some(text);
+                out
             }
             StreamEvent::SentenceReady {
                 index,
                 text,
                 emotion,
             } => {
-                let mut event = Self::bare("sentence", turn_id);
-                event.text = Some(text.clone());
-                event.emotion = Some(emotion.to_string());
-                event.sentence_index = Some(*index);
-                event
+                let mut out = Self::bare("sentence", turn_id);
+                out.text = Some(text);
+                out.emotion = Some(emotion.to_string());
+                out.sentence_index = Some(index);
+                out
             }
             StreamEvent::StateDelta(delta) => {
-                let mut event = Self::bare("state", turn_id);
-                event.state_json = Some(state_delta_json(delta));
-                event
+                let mut out = Self::bare("state", turn_id);
+                out.state_json = Some(state_delta_json(&delta));
+                out
             }
         }
     }
@@ -517,7 +518,10 @@ impl LlmClient {
     }
 
     /// Executes the streaming request (or its fallback) into `parser`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal turn helper threading parser, world, cancellation, and channel"
+    )]
     async fn run_turn(
         &self,
         request: &ChatRequest,
@@ -555,21 +559,33 @@ impl LlmClient {
             .map(ToOwned::to_owned)
             .unwrap_or_default();
         if request.kind != ProviderKind::Ollama && content_type.contains("application/json") {
-            // The endpoint ignored `stream: true`; treat the single JSON
-            // body as the (non-streaming) completion.
+            // The endpoint ignored `stream: true` (or Gemini returned a
+            // non-SSE JSON array stream): extract all text from the JSON body.
             let text = read_body_text(response, cancel).await?;
             let reply = extract_non_stream_text(request.kind, &text)?;
             feed_text(parser, tx, &request.turn_id, &reply, world, sailed).await;
             return Ok(());
         }
-        self.consume_stream(
-            response, request, parser, think_open, world, sailed, cancel, tx,
-        )
-        .await
+        let received_any = self
+            .consume_stream(
+                response, request, parser, think_open, world, sailed, cancel, tx,
+            )
+            .await?;
+        if !received_any {
+            // 200 stream yielded no parsable chunks (legacy `streaming.ts`
+            // `if (!fullText) return chat(...)` fallback parity).
+            let text = self.chat_once(request, cancel).await?;
+            feed_text(parser, tx, &request.turn_id, &text, world, sailed).await;
+        }
+        Ok(())
     }
 
-    /// Pumps a streaming response body line-by-line into the parser.
-    #[allow(clippy::too_many_arguments)]
+    /// Pumps a streaming response body line-by-line into the parser,
+    /// returning `true` if at least one text or thinking chunk was emitted.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal streaming loop threading parser, world, cancellation, and channel"
+    )]
     async fn consume_stream(
         &self,
         response: reqwest::Response,
@@ -580,10 +596,11 @@ impl LlmClient {
         sailed: bool,
         cancel: &CancellationToken,
         tx: &mpsc::Sender<JsStreamEvent>,
-    ) -> Result<(), LlmError> {
+    ) -> Result<bool, LlmError> {
         let mut stream = response.bytes_stream();
         let mut pending: Vec<u8> = Vec::new();
         let mut event_name = String::new();
+        let mut received_any = false;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -614,7 +631,9 @@ impl LlmClient {
                     .await?
                     {
                         LineOutcome::Continue => {}
-                        LineOutcome::Done => return Ok(()),
+                        LineOutcome::Emitted => received_any = true,
+                        LineOutcome::EmittedAndDone => return Ok(true),
+                        LineOutcome::Done => return Ok(received_any),
                     }
                 }
             }
@@ -635,10 +654,11 @@ impl LlmClient {
             )
             .await?
             {
+                LineOutcome::Emitted | LineOutcome::EmittedAndDone => received_any = true,
                 LineOutcome::Continue | LineOutcome::Done => {}
             }
         }
-        Ok(())
+        Ok(received_any)
     }
 
     /// Sends one JSON POST with the provider's auth headers.
@@ -684,8 +704,12 @@ enum StreamChunk {
 /// What one raw wire line produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineOutcome {
-    /// Keep reading.
+    /// Keep reading (no text chunk emitted on this line).
     Continue,
+    /// Emitted a text/thinking chunk; keep reading.
+    Emitted,
+    /// Emitted a text/thinking chunk and provider signalled completion.
+    EmittedAndDone,
     /// Provider signalled completion (`[DONE]`, Ollama `done: true`).
     Done,
 }
@@ -735,9 +759,10 @@ async fn feed_chunk(
     }
 }
 
-/// Sends parser events to `tx` projected as [`JsStreamEvent`]s.
+/// Sends parser events to `tx` projected as [`JsStreamEvent`]s without
+/// cloning per-token strings.
 async fn send_events(tx: &mpsc::Sender<JsStreamEvent>, turn_id: &str, events: Vec<StreamEvent>) {
-    for event in &events {
+    for event in events {
         let _ = tx
             .send(JsStreamEvent::from_stream_event(turn_id, event))
             .await;
@@ -754,7 +779,10 @@ async fn send_simple(tx: &mpsc::Sender<JsStreamEvent>, kind: &str, turn_id: &str
 }
 
 /// Processes one raw wire line (SSE framing or Ollama NDJSON).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal line parser threading provider, event name, parser, and channel"
+)]
 async fn process_line(
     kind: ProviderKind,
     turn_id: &str,
@@ -775,7 +803,11 @@ async fn process_line(
         return match extract_stream_chunk(kind, "", line)? {
             ExtractOutcome::Chunk(chunk) => {
                 feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::Continue)
+                Ok(LineOutcome::Emitted)
+            }
+            ExtractOutcome::ChunkAndDone(chunk) => {
+                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
+                Ok(LineOutcome::EmittedAndDone)
             }
             ExtractOutcome::Done => Ok(LineOutcome::Done),
             ExtractOutcome::None => Ok(LineOutcome::Continue),
@@ -794,7 +826,11 @@ async fn process_line(
         return match extract_stream_chunk(kind, event_name, payload)? {
             ExtractOutcome::Chunk(chunk) => {
                 feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::Continue)
+                Ok(LineOutcome::Emitted)
+            }
+            ExtractOutcome::ChunkAndDone(chunk) => {
+                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
+                Ok(LineOutcome::EmittedAndDone)
             }
             ExtractOutcome::Done => Ok(LineOutcome::Done),
             ExtractOutcome::None => Ok(LineOutcome::Continue),
@@ -808,6 +844,9 @@ async fn process_line(
 enum ExtractOutcome {
     /// A text/reasoning fragment.
     Chunk(StreamChunk),
+    /// A final text/reasoning fragment accompanied by a completion marker
+    /// (e.g. Ollama `done: true` with non-empty `message.content`).
+    ChunkAndDone(StreamChunk),
     /// The provider signalled the final payload (Ollama `done: true`
     /// after its content).
     Done,
@@ -884,7 +923,10 @@ fn build_body(request: &ChatRequest, streaming: bool) -> Value {
                 "model": request.model,
                 "messages": messages,
                 "stream": streaming,
-                "options": { "temperature": temperature },
+                "options": {
+                    "temperature": temperature,
+                    "num_predict": max_tokens,
+                },
             })
         }
     }
@@ -960,14 +1002,27 @@ fn extract_stream_chunk(
         ProviderKind::Gemini => gemini_text(&value).map(StreamChunk::Text),
         ProviderKind::Ollama => ollama_stream_chunk(&value),
     };
+    let ollama_done =
+        kind == ProviderKind::Ollama && value.get("done").and_then(Value::as_bool) == Some(true);
     Ok(match chunk {
-        Some(StreamChunk::Text(text)) if text.is_empty() => ExtractOutcome::None,
-        Some(StreamChunk::Thinking(text)) if text.is_empty() => ExtractOutcome::None,
+        Some(StreamChunk::Text(text)) if text.is_empty() => {
+            if ollama_done {
+                ExtractOutcome::Done
+            } else {
+                ExtractOutcome::None
+            }
+        }
+        Some(StreamChunk::Thinking(text)) if text.is_empty() => {
+            if ollama_done {
+                ExtractOutcome::Done
+            } else {
+                ExtractOutcome::None
+            }
+        }
+        Some(chunk) if ollama_done => ExtractOutcome::ChunkAndDone(chunk),
         Some(chunk) => ExtractOutcome::Chunk(chunk),
         None => {
-            if kind == ProviderKind::Ollama
-                && value.get("done").and_then(Value::as_bool) == Some(true)
-            {
+            if ollama_done {
                 ExtractOutcome::Done
             } else {
                 ExtractOutcome::None
@@ -1113,7 +1168,24 @@ fn extract_non_stream_text(kind: ProviderKind, body: &str) -> Result<String, Llm
                 text
             })
             .filter(|text| !text.is_empty()),
-        ProviderKind::Gemini => gemini_text(&value),
+        ProviderKind::Gemini => {
+            if let Some(items) = value.as_array() {
+                // Gemini `streamGenerateContent` without `alt=sse` returns a
+                // JSON array of candidate objects.
+                let mut combined = String::new();
+                for item in items {
+                    if let Some(message) = provider_error_message(item) {
+                        return Err(LlmError::InvalidResponse(message));
+                    }
+                    if let Some(fragment) = gemini_text(item) {
+                        combined.push_str(&fragment);
+                    }
+                }
+                (!combined.is_empty()).then_some(combined)
+            } else {
+                gemini_text(&value)
+            }
+        }
         ProviderKind::Ollama => value
             .get("message")
             .and_then(|message| message.get("content"))
@@ -1265,25 +1337,33 @@ fn remove_subscriber(id: u64) {
 
 /// Fans one event out to every subscriber, awaiting queue space
 /// (backpressure belongs to the background turn task, never the engine).
+/// Moves the event to the last subscriber so the common single-subscriber
+/// path performs zero event clones.
 async fn broadcast(event: JsStreamEvent) {
     let senders: Vec<mpsc::Sender<JsStreamEvent>> = lock_subscribers()
         .iter()
         .map(|(_, tx)| tx.clone())
         .collect();
-    for tx in &senders {
-        let _ = tx.send(event.clone()).await;
+    if let Some((last, rest)) = senders.split_last() {
+        for tx in rest {
+            let _ = tx.send(event.clone()).await;
+        }
+        let _ = last.send(event).await;
     }
 }
 
 /// Best-effort fan-out from synchronous contexts (errors detected before
-/// a turn task could spawn).
+/// a turn task could spawn). Moves the event to the last subscriber.
 fn broadcast_sync(event: JsStreamEvent) {
     let senders: Vec<mpsc::Sender<JsStreamEvent>> = lock_subscribers()
         .iter()
         .map(|(_, tx)| tx.clone())
         .collect();
-    for tx in &senders {
-        let _ = tx.try_send(event.clone());
+    if let Some((last, rest)) = senders.split_last() {
+        for tx in rest {
+            let _ = tx.try_send(event.clone());
+        }
+        let _ = last.try_send(event);
     }
 }
 
@@ -2082,5 +2162,54 @@ mod tests {
         let ping = extract_stream_chunk(ProviderKind::Anthropic, "ping", "{\"type\":\"ping\"}")
             .expect("extract");
         assert_eq!(ping, ExtractOutcome::None);
+
+        let ollama_chunk_done = extract_stream_chunk(
+            ProviderKind::Ollama,
+            "",
+            "{\"message\":{\"content\":\"final\"},\"done\":true}",
+        )
+        .expect("extract");
+        assert_eq!(
+            ollama_chunk_done,
+            ExtractOutcome::ChunkAndDone(StreamChunk::Text("final".to_owned()))
+        );
+    }
+
+    #[test]
+    fn gemini_non_sse_json_array_stream_extracts_all_candidates() {
+        let body = r#"[
+            {"candidates":[{"content":{"parts":[{"text":"[emotion:happy attitude:agree]\nHello "}]}}]},
+            {"candidates":[{"content":{"parts":[{"text":"Kurken!"}]}}]}
+        ]"#;
+        let text = extract_non_stream_text(ProviderKind::Gemini, body).expect("extract");
+        assert_eq!(text, "[emotion:happy attitude:agree]\nHello Kurken!");
+    }
+
+    #[tokio::test]
+    async fn empty_200_stream_falls_back_to_chat_once() {
+        let fallback_body = r#"{"choices":[{"message":{"content":"[emotion:happy attitude:agree]\nFallback ok!"}}]}"#;
+        let (base, requests, server) = start_mock_server(vec![
+            MockResponse::text_response(200, "text/event-stream", "data: [DONE]\n\n"),
+            MockResponse::text_response(200, "application/json", fallback_body),
+        ])
+        .await;
+
+        let client = test_client();
+        let mut req = request_for(ProviderKind::OpenAiCompatible, &base);
+        req.turn_id = "empty-stream-fallback".to_owned();
+        let (tx, mut rx) = mpsc::channel(32);
+        let cancel = CancellationToken::new();
+
+        client
+            .stream_turn(&req, None, false, &cancel, &tx)
+            .await
+            .expect("fallback succeeds");
+        let events = collect_until_done(&mut rx).await;
+        server.await.expect("server");
+        assert_eq!(joined_text(&events, "text"), "Fallback ok!");
+        assert_eq!(events.last().map(|ev| ev.kind.as_str()), Some("done"));
+        let recorded = requests.lock().expect("requests");
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[1].contains("\"stream\":false"), "{}", recorded[1]);
     }
 }
