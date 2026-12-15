@@ -2,9 +2,8 @@
 //!
 //! Ported from `legacy/src/lib/api/providers.ts` and
 //! `legacy/src/lib/api/model-detect.ts`, narrowed to the chat-LLM
-//! providers the native pipeline talks to directly (the legacy TTS/STT
-//! rows move to `ext/core/src/tts` and `audio/capture.rs` in Tasks 2.3
-//! and 2.4).
+//! providers the native pipeline talks to directly (TTS and STT endpoints
+//! live in `crate::tts` and `crate::audio::capture`).
 
 use serde::{Deserialize, Serialize};
 
