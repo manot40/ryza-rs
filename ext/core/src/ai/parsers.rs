@@ -648,7 +648,14 @@ impl StreamParser {
                 if let Some(tags) = TagLine::parse(&line) {
                     self.apply_tags(tags, world, sailed, &mut events);
                 } else {
-                    self.emit_visible(&line, &mut events);
+                    let mut text = line;
+                    let partial = partial_suffix_len(&text, &[OPEN_THINK, OPEN_STATE]);
+                    if partial > 0 {
+                        text.truncate(text.len() - partial);
+                    }
+                    if !text.is_empty() {
+                        self.emit_visible(&text, &mut events);
+                    }
                 }
             }
         } else if !self.buf.is_empty() {
@@ -1198,6 +1205,12 @@ mod tests {
         events.extend(parser.finish());
         assert_eq!(text_of(&events), "Hello there!");
         assert!(!parser.dialogue().contains("<sta"));
+
+        let mut leading = StreamParser::new();
+        let mut leading_events = leading.push("Hello<thi");
+        leading_events.extend(leading.finish());
+        assert_eq!(text_of(&leading_events), "Hello");
+        assert!(!leading.dialogue().contains("<thi"));
     }
 
     #[test]
