@@ -1,13 +1,13 @@
-// Placeholder entry point until the real shell is wired up.
-import { mount, Text, View } from "nsh";
+// Entry point: binds Rust-owned state, then mounts the adaptive shell.
+import { mount } from "nsh";
 import { Window } from "nsh/desktop";
+import { AppShell } from "./components/chrome/AppShell";
+import { bindCoreState } from "./state/app-state";
+import { toast } from "./state/toast";
 
 function App() {
-  return (
-    <View class="flex-1 items-center justify-center gap-4 bg-background">
-      <Text class="text-foreground">Ryza AI</Text>
-    </View>
-  );
+  bindCoreState().catch((error: unknown) => toast.error(String(error)));
+  return <AppShell />;
 }
 
 mount(() => <Window id="main">{App}</Window>);

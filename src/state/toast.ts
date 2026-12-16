@@ -1,0 +1,74 @@
+// Ephemeral toast queue (UI-only state: nothing here is persisted). The
+// lifecycle (enter, auto-hide, exit) is `nsh/base`'s `ToastManager`; `ToastHost`
+// renders `toastQueue()` in a `ToastStack`.
+import { signal, type Accessor } from "nsh";
+import { ToastManager, type ToastEntry } from "nsh/base";
+
+export interface ToastValue {
+  message: string;
+  isError: boolean;
+}
+
+const ERROR_MS = 4200;
+const INFO_MS = 2400;
+const TICK_MS = 100;
+
+const manager = new ToastManager();
+const entries = signal<ToastEntry[]>([]);
+const paused = signal(false);
+let ticker: ReturnType<typeof setInterval> | undefined;
+let nextId = 1;
+
+/** The mounted toasts, oldest first, with their lifecycle `status` (reactive). */
+export const toastQueue: Accessor<ToastEntry[]> = entries;
+
+/** What an entry shows. */
+export function toastValue(entry: ToastEntry): ToastValue {
+  const value = entry.value;
+  if (typeof value === "object" && value !== null && "message" in value && "isError" in value) {
+    return { message: String(value.message), isError: value.isError === true };
+  }
+  return { message: "", isError: false };
+}
+
+function sync(): void {
+  entries.set(manager.entries());
+  if (manager.isEmpty() && ticker !== undefined) {
+    clearInterval(ticker);
+    ticker = undefined;
+  }
+}
+
+function startTicker(): void {
+  if (ticker !== undefined) return;
+  ticker = setInterval(() => {
+    if (manager.advance(paused()).changed) sync();
+  }, TICK_MS);
+}
+
+export const toast = {
+  /** Shows `message`; it hides itself after a few seconds. Returns its id. */
+  show(message: string, isError = false): string {
+    const id = `toast-${nextId++}`;
+    manager.push(id, { message, isError } satisfies ToastValue, { timeout: isError ? ERROR_MS : INFO_MS });
+    sync();
+    startTicker();
+    return id;
+  },
+  /** Shows an error toast, which stays longer. */
+  error(message: string): string {
+    return toast.show(message, true);
+  },
+  /** Starts toast `id`'s exit (a no-op when it is gone). */
+  dismiss(id: string): void {
+    if (manager.dismiss(id)) sync();
+  },
+  /** Starts every toast's exit. */
+  clear(): void {
+    if (manager.dismissAll().length > 0) sync();
+  },
+  /** Holds auto-hide while the user hovers or touches the stack. */
+  setPaused(value: boolean): void {
+    paused.set(value);
+  },
+};
