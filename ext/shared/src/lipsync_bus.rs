@@ -57,6 +57,25 @@ impl Envelope {
     }
 }
 
+/// One lip-sync reading: which source currently drives the mouth, and its level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LipSyncLevel {
+    /// A recorded `.env.json` envelope is playing; amplitude in `0.0..=1.0`.
+    Envelope(f32),
+    /// Live Voice-bus RMS in `0.0..=1.0`.
+    Voice(f32),
+}
+
+impl LipSyncLevel {
+    /// The level regardless of source.
+    #[must_use]
+    pub fn value(self) -> f32 {
+        match self {
+            Self::Envelope(v) | Self::Voice(v) => v,
+        }
+    }
+}
+
 /// Process-wide loudness bus. Cheap to clone; all clones share the cell.
 ///
 /// The RMS path is a single atomic store/load (safe to call from the audio
@@ -144,20 +163,29 @@ impl LipSyncBus {
         })
     }
 
+    /// Current mouth driver: the live envelope (timed from its start) while a recorded clip
+    /// plays, otherwise live Voice RMS.
+    #[must_use]
+    pub fn read(&self) -> LipSyncLevel {
+        let started = *self
+            .envelope_started
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(started_at) = started
+            && let Some(value) = self.envelope_rms_at(
+                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            )
+        {
+            return LipSyncLevel::Envelope(value);
+        }
+        LipSyncLevel::Voice(self.rms())
+    }
+
     /// Effective loudness for the mouth: live envelope (from its start)
     /// wins over live RMS while a recorded clip plays.
     #[must_use]
     pub fn effective_rms(&self) -> f32 {
-        let started = self
-            .envelope_started
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(started_at) = *started
-            && let Some(value) = self.envelope_rms_at(started_at.elapsed().as_millis() as u64)
-        {
-            return value;
-        }
-        self.rms()
+        self.read().value()
     }
 }
 
@@ -207,6 +235,17 @@ mod tests {
         assert_eq!(env.sample_at(0), 0.2);
         assert_eq!(env.sample_at(150), 0.8);
         assert_eq!(env.sample_at(500), 0.0);
+    }
+
+    #[test]
+    fn read_reports_envelope_while_clip_plays_and_voice_otherwise() {
+        let bus = LipSyncBus::new();
+        bus.set_rms(0.3);
+        assert_eq!(bus.read(), LipSyncLevel::Voice(0.3));
+        bus.set_envelope(Envelope::new(60_000, vec![0.7]));
+        assert_eq!(bus.read(), LipSyncLevel::Envelope(0.7));
+        bus.clear_envelope();
+        assert_eq!(bus.read(), LipSyncLevel::Voice(0.3));
     }
 
     #[test]

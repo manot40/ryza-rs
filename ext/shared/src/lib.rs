@@ -8,5 +8,5 @@ pub mod lipsync_bus;
 pub mod types;
 
 pub use asset_store::{AssetError, AssetResult, AssetStore, FsAssetStore};
-pub use lipsync_bus::{Envelope, LipSyncBus};
+pub use lipsync_bus::{Envelope, LipSyncBus, LipSyncLevel};
 pub use types::{AtlasVariant, Attitude, Emotion, HOME_STAGE, StageId, TimeOfDay};
