@@ -120,8 +120,11 @@ impl LinuxStage {
             if let Some(frame) = exchange.take()
                 && let (Ok(width), Ok(height)) =
                     (i32::try_from(frame.width), i32::try_from(frame.height))
+                && width > 0
+                && height > 0
+                && let stride = frame.stride() as usize
+                && frame.pixels.len() >= (frame.height as usize).saturating_mul(stride)
             {
-                let stride = frame.stride() as usize;
                 // GDK textures own immutable bytes; the frame's buffer moves into one.
                 let bytes = glib::Bytes::from_owned(frame.pixels);
                 let texture = gdk::MemoryTexture::new(

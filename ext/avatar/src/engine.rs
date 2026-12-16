@@ -505,9 +505,10 @@ impl<S: RigSource> AvatarEngine<S> {
             self.apply_variant(props.atlas_variant);
         }
         let pose_changed = prev.is_none_or(|p| p.pose_type != props.pose_type);
-        if pose_changed && let Some(pose) = props.pose_type.as_deref() {
-            self.motion.set_pose_type(pose);
-            if !skin_changed {
+        if pose_changed || skin_changed {
+            self.motion
+                .set_pose_type(props.pose_type.as_deref().unwrap_or(""));
+            if pose_changed && !skin_changed {
                 self.reroll_idle();
             }
         }

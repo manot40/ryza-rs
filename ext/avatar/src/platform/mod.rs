@@ -858,12 +858,12 @@ impl<P: FramePresenter, S: RigSource, E: EventSink> StageLoop<P, S, E> {
         else {
             return;
         };
-        let raw_dt = self.pacer.begin_frame(Instant::now());
-        engine.step(raw_dt);
         let physical = size.physical();
         let Some(frame) = self.presenter.acquire(gpu, physical) else {
             return;
         };
+        let raw_dt = self.pacer.begin_frame(Instant::now());
+        engine.step(raw_dt);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {

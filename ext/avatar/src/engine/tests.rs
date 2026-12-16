@@ -185,6 +185,30 @@ fn skin_change_reloads_only_the_skin() {
 }
 
 #[test]
+fn pose_type_survives_skin_reload_and_clears_when_removed() {
+    let mut engine = engine();
+    let props = StageProps {
+        pose_type: Some("posetype_02".into()),
+        ..stage_props(None, Some("skin_x"))
+    };
+    engine.apply_props(&props);
+    assert_eq!(engine.motion.pose_type(), "posetype_02");
+
+    let swapped = StageProps {
+        skin_id: Some("skin_y".into()),
+        ..props
+    };
+    engine.apply_props(&swapped);
+    assert_eq!(engine.motion.pose_type(), "posetype_02");
+
+    engine.apply_props(&StageProps {
+        pose_type: None,
+        ..swapped
+    });
+    assert_eq!(engine.motion.pose_type(), "");
+}
+
+#[test]
 fn clearing_the_skin_unloads_without_a_request_and_is_ready() {
     let mut engine = engine();
     let props = stage_props(None, Some("skin_x"));

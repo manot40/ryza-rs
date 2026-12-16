@@ -190,6 +190,18 @@ impl NativeComponent for WindowsStage {
             right: size.0,
             bottom: size.1,
         };
+        {
+            let mut slot = self.bitmap.borrow_mut();
+            if let Some(cached) = slot.as_ref() {
+                #[expect(unsafe_code, reason = "Direct2D GetDevice COM call")]
+                // SAFETY: `dc` is a live Direct2D device context on the UI thread.
+                let same_device =
+                    unsafe { dc.GetDevice() }.is_ok_and(|device| cached.device == device);
+                if !same_device {
+                    *slot = None;
+                }
+            }
+        }
         let bitmap = self.bitmap.borrow();
         #[expect(unsafe_code, reason = "Direct2D COM calls")]
         // SAFETY: live context on the UI thread; `rect` is a local and `bitmap` was created
