@@ -1,12 +1,29 @@
-//! Avatar stage crate. Stub for now: an empty native module so the
-//! crate can be listed in `nsh.json` before the renderer exists —
-//! registration grows when the stage component lands, not before.
+//! Avatar stage crate: dual Spine 4.2 rigs, premultiplied texture upload, and `.crf` store.
 
 /// Registered component name ("ryza.avatarStage").
 pub const AVATAR_STAGE_NAME: &str = "ryza.avatarStage";
 
 /// Home stage id, re-exported for the stage loader.
 pub use shared::HOME_STAGE;
+
+pub mod crfstore;
+pub mod renderer;
+pub mod spine_rig;
+
+pub use crfstore::{
+    CrfError, CrfManifestEntry, CrfRecord, CrfStore, CrfValidation, MAX_CRF_BYTES, MAX_CRF_ENTRIES,
+    parse_crf_archive, png_size, safe_name, skeleton_version_ok, validate_crf,
+};
+pub use renderer::texture::{
+    ATLAS_TEXTURE_FORMAT, AtlasTextureSlot, AtlasTextureUploader, CpuTexture, TextureError,
+    apply_max_dim, atlas_bind_group_layout, atlas_sampler, decode_png_premultiplied,
+    decode_png_straight_rgba8, downsample_2x2_premultiplied, png_dimensions,
+    premultiply_rgba_in_place,
+};
+pub use spine_rig::{
+    DualRigStage, RigTexturePage, SCENE_CHARA_ROOT_BONE, SCENE_MID_BONE, SpineRig, SpineRigError,
+    VariantSwapResult,
+};
 
 use nsh_core::prelude::*;
 

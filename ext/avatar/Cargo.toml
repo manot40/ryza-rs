@@ -8,6 +8,27 @@ description = "Dual Spine 4.2 + wgpu avatar"
 [dependencies]
 shared = { path = "../shared" }
 nsh-core.workspace = true
+# 0.8.0 has a heap-buffer-overflow in weighted mesh parsing (_readVertices);
+# pin the upstream fix-heap-buffer-overflow commit (jabuwu/rusty_spine#44).
+rusty_spine = { git = "https://github.com/jabuwu/rusty_spine", rev = "1705542a1ebfb9eecb02c816a7b38ceb390d01cc", features = ["draw_functions"] }
+wgpu = "24.0"
+png = "0.17"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+bytemuck = { version = "1.19", features = ["derive"] }
+glam = "0.29"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# wgpu-hal 24 builds against gpu-allocator's windows 0.58 types, while cpal 0.15
+# pins windows 0.54. This explicit edge stops fresh resolution from unifying
+# gpu-allocator onto 0.54; Cargo keeps both windows versions side by side.
+[target.'cfg(windows)'.dependencies]
+windows = "0.58"
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true
