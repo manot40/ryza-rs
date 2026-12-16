@@ -545,6 +545,7 @@ pub fn max_bone_displacement(
 ) -> Option<f32> {
     let idle = data
         .find_animation("motion_A_001_idle")
+        .or_else(|| data.find_animation("motion_A_001"))
         .map(|a| a.name().to_owned())
         .or_else(|| data.animations().next().map(|a| a.name().to_owned()))?;
     let mut skeleton = Skeleton::new(Arc::clone(data));

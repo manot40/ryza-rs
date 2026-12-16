@@ -555,6 +555,9 @@ pub fn cover_for(skeleton: &mut Skeleton) -> Option<CoverRect> {
             let Ok(len) = usize::try_from(mesh.world_vertices_length()) else {
                 continue;
             };
+            if len < 6 {
+                continue;
+            }
             verts.clear();
             verts.resize(len, 0.0);
             // SAFETY: `mesh` is the attachment bound to `slot`; `verts` is sized to

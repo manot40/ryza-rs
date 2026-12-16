@@ -132,7 +132,7 @@ fn screen_blend_uses_one_minus_source_color() {
     );
     assert_eq!(
         (state.alpha.src_factor, state.alpha.dst_factor),
-        (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrc)
+        (wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha)
     );
 }
 

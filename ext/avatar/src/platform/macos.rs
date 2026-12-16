@@ -113,6 +113,13 @@ mod view {
                 self.report_size(self.frame().size);
             }
 
+            #[unsafe(method(viewDidChangeBackingProperties))]
+            fn did_change_backing_properties(&self) {
+                // SAFETY: NSView's own backing-property notification.
+                unsafe { msg_send![super(self), viewDidChangeBackingProperties] }
+                self.report_size(self.frame().size);
+            }
+
             #[unsafe(method(mouseDown:))]
             fn mouse_down(&self, event: &NSEvent) {
                 let (x, y) = self.location(event);

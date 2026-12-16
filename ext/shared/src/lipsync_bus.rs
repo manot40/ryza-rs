@@ -84,8 +84,7 @@ impl LipSyncLevel {
 #[derive(Debug, Clone)]
 pub struct LipSyncBus {
     rms_bits: Arc<AtomicU32>,
-    envelope: Arc<Mutex<Option<Envelope>>>,
-    envelope_started: Arc<Mutex<Option<Instant>>>,
+    envelope: Arc<Mutex<Option<(Envelope, Instant)>>>,
 }
 
 impl Default for LipSyncBus {
@@ -101,7 +100,6 @@ impl LipSyncBus {
         Self {
             rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             envelope: Arc::new(Mutex::new(None)),
-            envelope_started: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -130,18 +128,13 @@ impl LipSyncBus {
         f32::from_bits(self.rms_bits.load(Ordering::Relaxed))
     }
 
-    /// Installs a recorded-clip envelope and restarts its timeline.
+    /// Installs a recorded-clip envelope and restarts its timeline atomically.
     pub fn set_envelope(&self, envelope: Envelope) {
         let mut slot = self
             .envelope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *slot = Some(envelope);
-        let mut started = self
-            .envelope_started
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *started = Some(Instant::now());
+        *slot = Some((envelope, Instant::now()));
     }
 
     /// Drops any installed envelope.
@@ -151,11 +144,6 @@ impl LipSyncBus {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *slot = None;
-        let mut started = self
-            .envelope_started
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *started = None;
     }
 
     /// Envelope loudness at `elapsed_ms` offset if one is installed and has
@@ -167,7 +155,7 @@ impl LipSyncBus {
             .envelope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.as_ref().and_then(|env| {
+        slot.as_ref().and_then(|(env, _)| {
             (!env.is_empty() && elapsed_ms < env.duration_ms()).then(|| env.sample_at(elapsed_ms))
         })
     }
@@ -176,17 +164,17 @@ impl LipSyncBus {
     /// plays, otherwise live Voice RMS.
     #[must_use]
     pub fn read(&self) -> LipSyncLevel {
-        let started = *self
-            .envelope_started
+        let slot = self
+            .envelope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(started_at) = started
-            && let Some(value) = self.envelope_rms_at(
-                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-            )
-        {
-            return LipSyncLevel::Envelope(value);
+        if let Some((env, started_at)) = slot.as_ref() {
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if !env.is_empty() && elapsed_ms < env.duration_ms() {
+                return LipSyncLevel::Envelope(env.sample_at(elapsed_ms));
+            }
         }
+        drop(slot);
         LipSyncLevel::Voice(self.rms())
     }
 

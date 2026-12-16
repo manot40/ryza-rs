@@ -96,21 +96,21 @@ impl SpineBlendMode {
     #[must_use]
     pub const fn blend_state(self) -> wgpu::BlendState {
         use wgpu::BlendFactor as F;
-        let (src_color, dst) = match self {
-            Self::Normal => (F::One, F::OneMinusSrcAlpha),
-            Self::Additive => (F::One, F::One),
-            Self::Multiply => (F::Dst, F::OneMinusSrcAlpha),
-            Self::Screen => (F::One, F::OneMinusSrc),
+        let (src_color, dst_color, dst_alpha) = match self {
+            Self::Normal => (F::One, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
+            Self::Additive => (F::One, F::One, F::One),
+            Self::Multiply => (F::Dst, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
+            Self::Screen => (F::One, F::OneMinusSrc, F::OneMinusSrcAlpha),
         };
         wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: src_color,
-                dst_factor: dst,
+                dst_factor: dst_color,
                 operation: wgpu::BlendOperation::Add,
             },
             alpha: wgpu::BlendComponent {
                 src_factor: F::One,
-                dst_factor: dst,
+                dst_factor: dst_alpha,
                 operation: wgpu::BlendOperation::Add,
             },
         }

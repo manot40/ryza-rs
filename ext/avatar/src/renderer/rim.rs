@@ -54,19 +54,19 @@ impl RimUniforms {
     pub fn from_light(viewport_w: f32, viewport_h: f32, light: Option<&LightConfig>) -> Self {
         let direction = light
             .and_then(|l| l.direction)
-            .filter(|deg| !deg.is_nan())
+            .filter(|deg| deg.is_finite())
             .unwrap_or(DEFAULT_RIM_DIRECTION_DEG);
         let glow = light
             .and_then(|l| l.rim_glow_width)
-            .filter(|&w| w > 0.0)
+            .filter(|&w| w.is_finite() && w > 0.0)
             .unwrap_or(DEFAULT_RIM_GLOW_WIDTH);
         let power = light
             .and_then(|l| l.rim_glow_power)
-            .filter(|&p| p > 0.0)
+            .filter(|&p| p.is_finite() && p > 0.0)
             .unwrap_or(DEFAULT_RIM_GLOW_POWER);
         let mut opacity = light
             .and_then(|l| l.rim_opacity)
-            .filter(|&o| o >= 0.0)
+            .filter(|&o| o.is_finite() && o >= 0.0)
             .unwrap_or(DEFAULT_RIM_OPACITY);
         if light.is_some_and(|l| !l.rim_on()) {
             opacity = 0.0;
