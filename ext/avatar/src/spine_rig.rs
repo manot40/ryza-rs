@@ -419,6 +419,73 @@ impl SpineRig {
         self.controller.update(delta_seconds, physics);
     }
 
+    /// [`SpineRig::update`] with `before_world` run after the animation is applied and
+    /// before world transforms (legacy `beforeUpdateWorldTransforms`, used for gaze aim).
+    pub fn update_with(
+        &mut self,
+        delta_seconds: f32,
+        physics: Physics,
+        before_world: impl FnOnce(&mut Skeleton),
+    ) {
+        let controller = &mut self.controller;
+        controller.animation_state.update(delta_seconds);
+        controller.animation_state.apply(&mut controller.skeleton);
+        before_world(&mut controller.skeleton);
+        controller.skeleton.update(delta_seconds);
+        controller.skeleton.update_world_transform(physics);
+    }
+
+    /// The skeleton data hash, lower-cased (legacy `skelHash`, keys measured mix poses).
+    #[must_use]
+    pub fn skeleton_hash(&self) -> String {
+        self.skeleton_data.hash().to_lowercase()
+    }
+
+    /// Shared handle to the skeleton data (pose-distance measurement).
+    #[must_use]
+    pub fn skeleton_data_arc(&self) -> &Arc<SkeletonData> {
+        &self.skeleton_data
+    }
+
+    /// Name of the animation playing on `track`, if any.
+    #[must_use]
+    pub fn current_animation(&self, track: usize) -> Option<String> {
+        self.controller
+            .animation_state
+            .get_current(track)
+            .map(|entry| entry.animation().name().to_owned())
+    }
+
+    /// Loops the first animation whose name starts with `prefix` on `track` with additive
+    /// blending and a `mix` crossfade (legacy `playWind`: `mixBlend = MixBlend.add`).
+    /// Returns the animation name, or `None` when the rig has none.
+    pub fn play_additive_loop(&mut self, track: usize, prefix: &str, mix: f32) -> Option<String> {
+        let name = self
+            .skeleton_data
+            .animations()
+            .map(|a| a.name().to_owned())
+            .find(|n| n.starts_with(prefix))?;
+        let mut entry = self
+            .controller
+            .animation_state
+            .set_animation_by_name(track, &name, true)
+            .ok()?;
+        entry.set_mix_duration(mix);
+        // `rusty_spine` has no `mixBlend` setter; a replace-blended wind loop would
+        // overwrite the idle pose of the bones it keys instead of adding sway.
+        #[expect(
+            unsafe_code,
+            reason = "spine-c field write; rusty_spine exposes no mixBlend accessor"
+        )]
+        // SAFETY: `entry` was just returned by `setAnimation` on this live animation state,
+        // so its pointer is valid and uniquely borrowed for this statement; `mixBlend` is a
+        // plain enum field spine-c reads on the next `apply`.
+        unsafe {
+            (*entry.c_ptr()).mixBlend = rusty_spine::c::SP_MIX_BLEND_ADD;
+        }
+        Some(name)
+    }
+
     /// Swaps the active atlas texture in place without touching the skeleton or animation state.
     ///
     /// `Default` resolves the original `<base>.png` page; `Nsfw` resolves `<base>nsfw.png`

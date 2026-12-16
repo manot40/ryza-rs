@@ -329,6 +329,12 @@ impl GazeController {
         self.pointer = Pointer { x, y, on };
     }
 
+    /// The pointer last set with [`Self::set_pointer`].
+    #[must_use]
+    pub fn pointer(&self) -> Pointer {
+        self.pointer
+    }
+
     /// Parsed look-driver spec by id; parses `DriverDefs` once (legacy `driverSpec`).
     pub fn driver_spec(
         &mut self,

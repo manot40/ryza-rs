@@ -1,5 +1,11 @@
 //! Avatar stage crate: dual Spine 4.2 rigs, premultiplied texture upload, `.crf` store,
-//! procedural controllers, bounding-box hit-testing, and the multi-pass Spine + rim renderer.
+//! procedural controllers, bounding-box hit-testing, the multi-pass Spine + rim renderer,
+//! the platform-independent [`AvatarEngine`], and the `"ryza.avatarStage"` native component
+//! with its per-OS [`platform::FramePresenter`]s.
+
+// Proving `wgpu::Surface: Send` (Android/Vulkan `SurfaceMsg`) walks deeper than the default
+// 128 levels through `wgpu-core` hub types; newer compilers turn that overflow into an error.
+#![recursion_limit = "256"]
 
 /// Registered component name ("ryza.avatarStage").
 pub const AVATAR_STAGE_NAME: &str = "ryza.avatarStage";
@@ -9,7 +15,9 @@ pub use shared::HOME_STAGE;
 
 pub mod controllers;
 pub mod crfstore;
+pub mod engine;
 pub mod hit_test;
+pub mod platform;
 pub mod renderer;
 pub mod spine_rig;
 pub mod types;
@@ -18,7 +26,12 @@ pub use crfstore::{
     CrfError, CrfManifestEntry, CrfRecord, CrfStore, CrfValidation, MAX_CRF_BYTES, MAX_CRF_ENTRIES,
     parse_crf_archive, png_size, safe_name, skeleton_version_ok, validate_crf,
 };
+pub use engine::{AssetRigSource, AvatarEngine, EngineError, LoadedScene, RigSource};
 pub use hit_test::{HitGeometry, HitTester};
+pub use platform::{
+    EventSink, FramePacer, FramePresenter, PointerTracker, StageCommand, StageEvent, StageHandle,
+    StageMsg, StageProps,
+};
 pub use renderer::rim::{RIM_TEXTURE_FORMAT, RimPass, RimUniforms, rim_color_rgb, rim_target_size};
 pub use renderer::spine_pass::{
     BatchError, MeshInput, RigLayer, SpineBatch, SpineBatcher, SpineBlendMode, SpinePass,
@@ -40,16 +53,186 @@ pub use spine_rig::{
 };
 pub use types::{GestureData, HitZone, MaxFps};
 
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
 use nsh_core::prelude::*;
 
-/// Empty registration until the stage component exists to register.
-#[native_module("avatar")]
-fn native(_registry: &mut Registry) {}
+/// `data_dir()` as seen on the engine thread. Stage render threads cannot call
+/// `nsh_core::data_dir()` (it is engine-thread only), so registration and module calls
+/// remember it for them.
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn stage_name_matches_spec() {
-        assert_eq!(super::AVATAR_STAGE_NAME, "ryza.avatarStage");
+fn remember_data_dir() -> Option<PathBuf> {
+    match nsh_core::data_dir() {
+        Some(dir) => {
+            let _ = DATA_DIR.set(dir.clone());
+            Some(dir)
+        }
+        None => DATA_DIR.get().cloned(),
     }
 }
+
+/// The rig source a stage uses: the bundled pack under `assets` (or the discovered dev
+/// `.assets/`), plus imported outfits when the app's data dir is known.
+pub(crate) fn rig_source_at(assets: Option<&Path>, max_dim: Option<u32>) -> AssetRigSource {
+    let root = assets.map_or_else(shared::FsAssetStore::discover, Path::to_path_buf);
+    AssetRigSource::new(
+        Arc::new(shared::FsAssetStore::new(root)),
+        DATA_DIR.get().map(CrfStore::in_data_dir),
+        max_dim,
+    )
+}
+
+/// [`rig_source_at`] with the discovered asset root and no texture cap (Desktop).
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+pub(crate) fn default_rig_source() -> AssetRigSource {
+    rig_source_at(None, None)
+}
+
+/// A user-imported `.crf` outfit.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct CrfOutfit {
+    /// Outfit id, usable as the stage's `skinId`.
+    pub id: String,
+    /// Atlas base filename.
+    pub base: String,
+    /// Import time, milliseconds since the Unix epoch.
+    pub added_at: f64,
+}
+
+impl From<&CrfManifestEntry> for CrfOutfit {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "epoch milliseconds stay below 2^53 for millennia"
+    )]
+    fn from(entry: &CrfManifestEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            base: entry.base.clone(),
+            added_at: entry.added_at as f64,
+        }
+    }
+}
+
+/// Imports a `.crf` archive into `store`; returns the stored outfit.
+///
+/// # Errors
+///
+/// The validation or I/O error, as a message.
+pub fn import_crf_into(store: &CrfStore, archive: &[u8]) -> Result<CrfOutfit, String> {
+    let validation = store.import(archive).map_err(|e| e.to_string())?;
+    let entries = store.list().map_err(|e| e.to_string())?;
+    entries
+        .iter()
+        .find(|entry| entry.id == validation.id)
+        .map(CrfOutfit::from)
+        .ok_or_else(|| format!("outfit {:?} missing after import", validation.id))
+}
+
+/// Lists the outfits in `store`.
+///
+/// # Errors
+///
+/// The I/O error, as a message.
+pub fn list_crfs_in(store: &CrfStore) -> Result<Vec<CrfOutfit>, String> {
+    let entries = store.list().map_err(|e| e.to_string())?;
+    Ok(entries.iter().map(CrfOutfit::from).collect())
+}
+
+/// Deletes outfit `id` from `store`; `true` when it existed.
+///
+/// # Errors
+///
+/// The I/O error (or an invalid id), as a message.
+pub fn delete_crf_in(store: &CrfStore, id: &str) -> Result<bool, String> {
+    store.delete(id).map_err(|e| e.to_string())
+}
+
+fn crf_store() -> Result<CrfStore, String> {
+    remember_data_dir()
+        .map(CrfStore::in_data_dir)
+        .ok_or_else(|| "no app data directory".to_owned())
+}
+
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce(CrfStore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let store = crf_store()?;
+    blocking(move || f(store))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// The `RyzaAvatar` NSH module: user-imported `.crf` outfits for the avatar stage.
+#[module]
+pub struct RyzaAvatar;
+
+#[module]
+impl RyzaAvatar {
+    /// The native component name to pass to `nativeComponent` (`"ryza.avatarStage"`).
+    #[must_use]
+    pub fn stage_component_name() -> String {
+        AVATAR_STAGE_NAME.to_owned()
+    }
+
+    /// Validates and stores a `.crf` outfit archive (≤ 64 MB); resolves with the outfit.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with the validation or I/O error message.
+    pub async fn import_crf(archive: Vec<u8>) -> Result<CrfOutfit, String> {
+        run_blocking(move |store| import_crf_into(&store, &archive)).await
+    }
+
+    /// Lists imported outfits.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with the I/O error message.
+    pub async fn list_crfs() -> Result<Vec<CrfOutfit>, String> {
+        run_blocking(|store| list_crfs_in(&store)).await
+    }
+
+    /// Deletes an imported outfit; resolves `true` when it existed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with the I/O error (or invalid id) message.
+    pub async fn delete_crf(id: String) -> Result<bool, String> {
+        run_blocking(move |store| delete_crf_in(&store, &id)).await
+    }
+}
+
+#[native_module("avatar")]
+fn native(registry: &mut Registry) {
+    remember_data_dir();
+    registry.module::<RyzaAvatar>();
+}
+
+/// `"ryza.avatarStage"` on Windows: Direct2D `draw` of offscreen frames.
+#[native_components(windows)]
+fn components(components: &nsh_platform_windows::Components) {
+    platform::windows::register(components);
+}
+
+/// `"ryza.avatarStage"` on macOS: an `NSView` backed by a `CAMetalLayer` surface.
+#[native_components(macos)]
+fn components(components: &nsh_platform_macos::Components) {
+    platform::macos::register(components);
+}
+
+/// `"ryza.avatarStage"` on Linux: a `gtk4::Picture` showing offscreen frames.
+#[native_components(linux)]
+fn components(components: &nsh_platform_linux::Components) {
+    platform::linux::register(components);
+}
+
+/// `"ryza.avatarStage"` on Android: a `SurfaceView` behind NSH's views.
+#[native_components(android)]
+fn components(components: &nsh::Components) {
+    platform::android::register(components);
+}
+
+#[cfg(test)]
+mod tests;

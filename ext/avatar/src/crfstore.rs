@@ -802,7 +802,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CrfError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write as _;
 
     use super::*;
@@ -826,7 +826,7 @@ mod tests {
         bytes
     }
 
-    fn valid_crf_files(base: &str) -> BTreeMap<String, Vec<u8>> {
+    pub(crate) fn valid_crf_files(base: &str) -> BTreeMap<String, Vec<u8>> {
         let mut files = BTreeMap::new();
         files.insert(
             format!("{base}.atlas"),
@@ -863,7 +863,7 @@ mod tests {
         cursor.into_inner()
     }
 
-    fn zip_from_files(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    pub(crate) fn zip_from_files(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
         // Keep one extra non-asset entry to verify filtering before validation.
         let mut entry_refs: Vec<(&str, &[u8], bool)> = vec![("readme.txt", b"ignored", false)];
         for (index, (name, bytes)) in files.iter().enumerate() {

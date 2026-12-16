@@ -3,7 +3,7 @@
 //! never move the avatar's mouth.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// Recorded `.env.json` loudness envelope for a bundled voice clip.
@@ -105,6 +105,15 @@ impl LipSyncBus {
         }
     }
 
+    /// The app-wide bus: `core`'s Voice bus writes it and `avatar`'s lip-sync reads it.
+    ///
+    /// Lives here rather than in `core` so `avatar` shares it without depending on `core`.
+    #[must_use]
+    pub fn global() -> &'static Self {
+        static BUS: OnceLock<LipSyncBus> = OnceLock::new();
+        BUS.get_or_init(Self::new)
+    }
+
     /// Publishes Voice-bus RMS. NaN/inf become `0.0`; values clamp to `0..=1`.
     pub fn set_rms(&self, rms: f32) {
         let value = if rms.is_finite() {
@@ -192,6 +201,14 @@ impl LipSyncBus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_bus_clones_share_one_cell() {
+        let writer = LipSyncBus::global().clone();
+        writer.set_rms(0.25);
+        assert_eq!(LipSyncBus::global().rms(), 0.25);
+        writer.set_rms(0.0);
+    }
 
     #[test]
     fn set_rms_clamps_to_unit_range() {

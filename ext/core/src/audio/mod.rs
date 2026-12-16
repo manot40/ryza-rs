@@ -72,8 +72,10 @@ pub fn sfx_asset_path(name: &str) -> Option<&'static str> {
 /// Shared lock-free lip-sync bus driven strictly by the Voice bus.
 #[must_use]
 pub fn shared_lip_sync_bus() -> Arc<LipSyncBus> {
+    // Wraps `LipSyncBus::global()` so the avatar stage (which depends on `shared`, not
+    // `core`) reads the same cells the Voice bus writes.
     static BUS: OnceLock<Arc<LipSyncBus>> = OnceLock::new();
-    Arc::clone(BUS.get_or_init(|| Arc::new(LipSyncBus::new())))
+    Arc::clone(BUS.get_or_init(|| Arc::new(LipSyncBus::global().clone())))
 }
 
 /// Shared lock-free Voice-bus speaking flag read by mic echo suppression.
