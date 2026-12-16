@@ -11,6 +11,7 @@ pub mod dev_config;
 pub mod nsh_exports;
 pub mod state;
 pub mod storage;
+pub mod talk;
 pub mod tts;
 
 use nsh_core::prelude::*;
@@ -21,6 +22,7 @@ fn native(registry: &mut Registry) {
     registry.module::<nsh_exports::RyzaCore>();
     registry.module::<ai::llm::RyzaAi>();
     registry.module::<audio::RyzaAudio>();
+    registry.module::<talk::RyzaTalk>();
 }
 
 use serde::{Deserialize, Serialize};

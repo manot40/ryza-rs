@@ -1369,7 +1369,7 @@ fn broadcast_sync(event: JsStreamEvent) {
 
 /// The shared Tokio runtime streaming tasks run on. Lazily built on first
 /// turn so `nsh check` describe builds never spawn threads.
-fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
+pub(crate) fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -1393,7 +1393,7 @@ fn shared_client() -> Option<&'static LlmClient> {
 /// spawns the streaming task on the shared runtime, and forwards events
 /// to `on_stream` subscribers. Returns `false` (after broadcasting an
 /// `error` event) when the request cannot start.
-fn start_turn_inner(request: JsChatRequest) -> bool {
+pub(crate) fn start_turn_inner(request: JsChatRequest) -> bool {
     let turn_id = request.turn_id.trim().to_owned();
     if turn_id.is_empty() {
         return false;

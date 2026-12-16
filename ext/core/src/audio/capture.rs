@@ -696,24 +696,24 @@ fn bits_to_rms(bits: u32) -> f32 {
 /// Drives `target` from `level` at ~60 Hz on the NSH engine thread.
 ///
 /// `AnimatedRef` is `!Send`, so both the polling task and the returned
-/// [`Stop`] stay on the engine thread; the returned stop flag cancels the
-/// task and calls `target.stop()`.
+/// [`Stop`] stays on the engine thread; the returned stop flag cancels the
+/// task.
 #[must_use]
 pub fn bind_mic_level(target: AnimatedRef, level: Arc<AtomicU32>) -> Stop {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let task_stop = Arc::clone(&stop_flag);
-    let stop_target = target.clone();
     let task = spawn(async move {
         while !task_stop.load(Ordering::Relaxed) {
             target.set(bits_to_rms(level.load(Ordering::Relaxed)));
             timer(Duration::from_millis(16)).await;
         }
-        target.stop();
     });
+    // `AnimatedRef::stop` touches the reactive graph and panics when the JS
+    // cleanup runs outside the engine's reactive runtime; cancelling the task
+    // is enough to end the updates.
     Stop::new(move || {
         stop_flag.store(true, Ordering::Relaxed);
         task.cancel();
-        stop_target.stop();
     })
 }
 

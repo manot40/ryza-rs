@@ -1,0 +1,869 @@
+//! Talk-turn bridge for the TSX `TalkLoop` (`src/loop/talk-loop.ts`).
+//!
+//! The streaming transport lives in [`crate::ai::llm`]; this module owns
+//! what surrounds one chat turn on the Rust side so that TSX never sees
+//! provider secrets and never patches state JSON by hand:
+//!
+//! - [`RyzaTalk::begin_turn`] checks stamina/credentials, compiles the
+//!   system prompt from the live stores and starts the LLM stream.
+//! - [`RyzaTalk::apply_state`] applies a validated `<state>` delta to the
+//!   game/quest/settings/nsfw stores, persists them and republishes their
+//!   `Signal<T>` snapshots.
+//! - [`RyzaTalk::finish_turn`] records the exchange in session history and
+//!   working memory, spends the turn's stamina and advances `talk` quests
+//!   (`legacy/src/lib/talk-loop.svelte.ts`, `TalkLoopController.say`).
+//! - [`RyzaTalk::speak_sentence`] synthesizes each sentence as soon as the
+//!   parser emits it and plays it on the Voice bus in order, so audio
+//!   overlaps the TSX typewriter instead of waiting for the full reply.
+//!
+//! The pure parts ([`build_chat_request`], [`apply_state_delta`],
+//! [`record_turn`], [`run_speech`]) take plain stores and trait objects so
+//! they are unit-testable without an engine, audio device, or network.
+
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use nsh_core::prelude::*;
+use serde_json::Value;
+use shared::{Attitude, Emotion, StageId, TimeOfDay};
+use thiserror::Error;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::SaveSnapshot;
+use crate::ai::llm::{ChatMessage, JsChatRequest, shared_runtime, start_turn_inner};
+use crate::ai::parsers::StateDelta;
+use crate::ai::prompt::{PromptContext, ScreenTags, compile_system_prompt};
+use crate::ai::providers::ProviderKind;
+use crate::audio::decoder::decode_bytes;
+use crate::audio::mixer::{AudioMixer, Clip};
+use crate::audio::voice_player::{PlaybackFx, VoiceSink};
+use crate::nsh_exports::{
+    MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
+    publish_derived, snapshot_all, store,
+};
+use crate::state::config::Settings;
+use crate::state::game::GameState;
+use crate::state::memory::{MemoryState, Role, fallback_summary};
+use crate::state::misc::NsfwState;
+use crate::state::quests::QuestState;
+use crate::state::session::SessionState;
+use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
+use crate::tts::cache::VoiceCache;
+use crate::tts::{HttpTtsBackend, SentenceTtsQueue, TtsBackend, TtsSentence};
+
+/// Why a turn could not start or a talk op failed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TalkError {
+    /// The user message is empty after trimming.
+    #[error("message is empty")]
+    EmptyText,
+    /// The turn id is empty after trimming.
+    #[error("turn id is empty")]
+    EmptyTurnId,
+    /// The configured provider needs an API key and none is set.
+    #[error("no-key")]
+    NoApiKey,
+    /// Not enough stamina for the turn's cost.
+    #[error("no-stamina")]
+    NoStamina,
+    /// The `<state>` payload had nothing valid to apply.
+    #[error("invalid state delta")]
+    InvalidState,
+    /// A history entry id is unknown.
+    #[error("unknown history entry {0:?}")]
+    UnknownEntry(String),
+    /// A store could not be written.
+    #[error("storage: {0}")]
+    Storage(String),
+}
+
+impl From<TalkError> for String {
+    fn from(error: TalkError) -> Self {
+        error.to_string()
+    }
+}
+
+// --- Pure turn logic -------------------------------------------------------
+
+/// The stores one chat turn reads and mutates.
+#[derive(Debug, Clone, Default)]
+pub struct TurnStores {
+    /// Settings (stage/tod/mode, provider config, cheat flag).
+    pub settings: Settings,
+    /// Game progress and bags.
+    pub game: GameState,
+    /// Quest progress.
+    pub quests: QuestState,
+    /// Working memory.
+    pub memory: MemoryState,
+    /// Chat history.
+    pub session: SessionState,
+    /// Alternate-texture toggle.
+    pub nsfw: NsfwState,
+}
+
+/// Which [`TurnStores`] members an op changed (each is persisted and
+/// republished only when set).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one independent dirty flag per persisted store, not a state machine"
+)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Changed {
+    /// `config.json`.
+    pub settings: bool,
+    /// `game.json`.
+    pub game: bool,
+    /// `quests.json`.
+    pub quests: bool,
+    /// `memory.json`.
+    pub memory: bool,
+    /// `session.json`.
+    pub session: bool,
+    /// `nsfw.json`.
+    pub nsfw: bool,
+}
+
+/// Stamina cost of one turn under the current mode/style/cheat settings.
+#[must_use]
+pub fn turn_cost(settings: &Settings) -> u32 {
+    GameState::turn_cost(
+        Some(settings.state.mode.as_str()),
+        Some(settings.state.style.as_str()),
+        settings.app.cheat,
+    )
+}
+
+/// Builds the transport request for one turn from the live stores: the
+/// compiled system prompt, prompt history (working memory when enabled,
+/// else the last `history_turns` exchanges of session history), and the
+/// provider settings. Secrets stay inside this request on the Rust side.
+///
+/// # Errors
+///
+/// [`TalkError::EmptyTurnId`]/[`TalkError::EmptyText`] for blank input,
+/// [`TalkError::NoApiKey`] when the detected provider needs a key and none
+/// is configured, and [`TalkError::NoStamina`] when the turn is
+/// unaffordable.
+pub fn build_chat_request(
+    snapshot: &SaveSnapshot,
+    world: Option<&WorldData>,
+    turn_id: &str,
+    user_text: &str,
+) -> Result<JsChatRequest, TalkError> {
+    let turn_id = turn_id.trim();
+    if turn_id.is_empty() {
+        return Err(TalkError::EmptyTurnId);
+    }
+    let user_text = user_text.trim();
+    if user_text.is_empty() {
+        return Err(TalkError::EmptyText);
+    }
+    let settings = &snapshot.settings;
+    let llm = &settings.llm;
+    let kind = ProviderKind::detect(&llm.base_url, &llm.model);
+    if kind.requires_api_key() && llm.api_key.trim().is_empty() {
+        return Err(TalkError::NoApiKey);
+    }
+    let cost = turn_cost(settings);
+    if !snapshot.game.can_act(cost, settings.app.cheat) {
+        return Err(TalkError::NoStamina);
+    }
+
+    let mut ctx = PromptContext::from_snapshot(snapshot, user_text);
+    if let Some(world) = world {
+        ctx = ctx.with_world(world);
+    }
+    let system_prompt = compile_system_prompt(&ctx);
+    let tag_line = ctx.screen.tag_line();
+
+    let keep = usize::try_from(llm.history_turns.max(1)).unwrap_or(usize::MAX) * 2;
+    let history: Vec<ChatMessage> = if settings.memory.enabled {
+        let lines = snapshot.memory.to_chat_history(&tag_line);
+        let skip = lines.len().saturating_sub(keep);
+        lines
+            .iter()
+            .skip(skip)
+            .map(|(role, content)| ChatMessage::new(role_name(*role), content))
+            .collect()
+    } else {
+        let lines = &snapshot.session.history;
+        let skip = lines.len().saturating_sub(keep);
+        lines
+            .iter()
+            .skip(skip)
+            .map(|entry| ChatMessage::new(&entry.role, &entry.text))
+            .collect()
+    };
+    let history_json = if history.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&history).map_err(|error| TalkError::Storage(error.to_string()))?
+    };
+
+    Ok(JsChatRequest {
+        turn_id: turn_id.to_owned(),
+        provider: String::new(),
+        base_url: llm.base_url.trim().to_owned(),
+        api_key: llm.api_key.trim().to_owned(),
+        model: llm.model.trim().to_owned(),
+        system_prompt,
+        user_text: user_text.to_owned(),
+        history_json,
+        temperature: llm.temperature,
+        max_tokens: llm.max_tokens,
+    })
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+/// What a `<state>` delta did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StateOutcome {
+    /// Applied-change tags (`exp+5`, `inventory_added:apple`, `quest`, `stage`, ...),
+    /// shown by the chat as reward badges.
+    pub applied: Vec<String>,
+    /// Stores that changed.
+    pub changed: Changed,
+}
+
+/// Applies one `<state>` JSON delta (as emitted on `state` stream events)
+/// to `stores`.
+///
+/// Game fields go through [`GameState::apply_delta`], `quest` through
+/// [`QuestState::apply_delta`], `stage`/`tod`/`sleep` move the scene clock
+/// in settings (in flow mode `time_advance`/`tod` also advance `game_hour`
+/// and re-anchor the clock), and `nsfw` toggles the alternate texture when
+/// opted in.
+///
+/// # Errors
+///
+/// [`TalkError::InvalidState`] when the payload does not parse or holds
+/// nothing valid.
+pub fn apply_state_delta(
+    stores: &mut TurnStores,
+    raw: &str,
+    world: Option<&WorldData>,
+    at_ms: i64,
+) -> Result<StateOutcome, TalkError> {
+    // Re-validate with the same parser that produced the event: the bridge
+    // must not trust a payload just because it came through TSX.
+    let delta = StateDelta::parse(raw, world, stores.game.sailed).ok_or(TalkError::InvalidState)?;
+    let value: Value = serde_json::from_str(raw).map_err(|_| TalkError::InvalidState)?;
+    let mut outcome = StateOutcome::default();
+    let cheat = stores.settings.app.cheat;
+
+    let game_tags = stores.game.apply_delta(&value, cheat, at_ms);
+    if game_tags.iter().any(|tag| tag != "quest") {
+        outcome.changed.game = true;
+    }
+    outcome
+        .applied
+        .extend(game_tags.into_iter().filter(|tag| tag != "quest"));
+
+    if let Some(quest) = value.get("quest") {
+        stores.quests.apply_delta(quest);
+        outcome.changed.quests = true;
+        outcome.applied.push("quest".to_owned());
+    }
+    if let Some(stage) = delta.stage.as_deref().filter(|stage| !stage.is_empty())
+        && stores.settings.state.stage != stage
+    {
+        stage.clone_into(&mut stores.settings.state.stage);
+        outcome.changed.settings = true;
+        outcome.applied.push("stage".to_owned());
+    }
+    if llm_drives_clock(&stores.settings.app.time_mode)
+        && (delta.tod.is_some() || delta.time_advance.is_some())
+    {
+        let mut hour = flow_hour(
+            stores.settings.state.game_hour,
+            stores.settings.state.game_clock_at,
+            at_ms,
+            stores.settings.app.flow_speed,
+        );
+        if let Some(advance) = delta.time_advance {
+            hour = (((hour + advance) % 24.0) + 24.0) % 24.0;
+        } else if let Some(tod) = delta.tod
+            && tod.code() != stores.settings.state.tod
+        {
+            hour = tod.start_hour();
+        }
+        stores.settings.state.game_hour = hour;
+        stores.settings.state.game_clock_at = at_ms;
+        outcome.changed.settings = true;
+        let next = TimeOfDay::from_hour(hour);
+        if stores.settings.state.tod != next.code() {
+            next.code().clone_into(&mut stores.settings.state.tod);
+            outcome.applied.push("tod".to_owned());
+        } else if delta.time_advance.is_some() {
+            outcome.applied.push("time".to_owned());
+        }
+    } else if let Some(tod) = delta.tod {
+        let code = tod.code();
+        if stores.settings.state.tod != code {
+            code.clone_into(&mut stores.settings.state.tod);
+            outcome.changed.settings = true;
+            outcome.applied.push("tod".to_owned());
+        }
+    }
+    if delta.sleep == Some(true) {
+        stores.game.refill();
+        stores.settings.state.day = stores.settings.state.day.saturating_add(1);
+        TimeOfDay::Mor
+            .code()
+            .clone_into(&mut stores.settings.state.tod);
+        outcome.changed.game = true;
+        outcome.changed.settings = true;
+        outcome.applied.push("sleep".to_owned());
+    }
+    if let Some(on) = delta.nsfw
+        && stores.nsfw.enabled
+        && stores.nsfw.active != on
+    {
+        stores.nsfw.apply(on);
+        outcome.changed.nsfw = true;
+        outcome.applied.push("nsfw".to_owned());
+    }
+    Ok(outcome)
+}
+
+/// One finished (or interrupted) exchange, as reported by TSX.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct JsTurnRecord {
+    /// The player's message.
+    pub user_text: String,
+    /// Ryza's full reply text (empty when the turn failed or was cancelled before any text).
+    pub reply_text: String,
+    /// Line-1 emotion tag of the reply (empty when none arrived).
+    pub emotion: String,
+    /// Line-1 attitude tag of the reply (empty when none arrived).
+    pub attitude: String,
+    /// The turn completed (`done`); `false` for `error`/`cancelled`, which keep only the player's line.
+    pub completed: bool,
+    /// A `<state>` delta of this turn already reported quest progress.
+    pub quest_reported: bool,
+}
+
+/// Ids of the history entries [`record_turn`] appended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, JsObject)]
+pub struct JsTurnIds {
+    /// The player's entry id.
+    pub user_id: String,
+    /// Ryza's entry id (empty when the turn did not complete with text).
+    pub reply_id: String,
+}
+
+/// Records one exchange: the player's line always; on a completed turn
+/// also Ryza's reply, the working-memory pair (tagged with the reply's
+/// screen tags, then rolled/capped), the stamina cost, and `talk` quest
+/// progress unless the turn's `<state>` already reported quest progress.
+pub fn record_turn(
+    stores: &mut TurnStores,
+    record: &JsTurnRecord,
+    at_ms: i64,
+) -> (JsTurnIds, Changed) {
+    let mut changed = Changed::default();
+    let mut ids = JsTurnIds::default();
+    let user_text = record.user_text.trim();
+    if !user_text.is_empty() {
+        ids.user_id = stores.session.push_history("user", user_text, at_ms, None);
+        changed.session = true;
+    }
+    let reply = record.reply_text.trim();
+    if !record.completed || reply.is_empty() {
+        return (ids, changed);
+    }
+    ids.reply_id = stores.session.push_history("assistant", reply, at_ms, None);
+    changed.session = true;
+
+    let settings = &stores.settings;
+    let tags = ScreenTags {
+        emotion: Emotion::parse(&record.emotion),
+        attitude: Attitude::parse(&record.attitude),
+        stage: StageId::parse(&settings.state.stage),
+        tod: TimeOfDay::parse(&settings.state.tod),
+        nsfw: stores.nsfw.active,
+        llm_drives_clock: settings.app.time_mode == "flow",
+    };
+    let tag_line = tags.tag_line();
+    stores
+        .memory
+        .ingest(user_text, reply, Some(tag_line.as_str()), at_ms);
+    let memory_cfg = &settings.memory;
+    stores
+        .memory
+        .maybe_roll_pending(fallback_summary, memory_cfg.turns_per_session, at_ms);
+    stores
+        .memory
+        .enforce_caps(memory_cfg.session_cap, memory_cfg.summary_cap);
+    changed.memory = true;
+
+    let cost = turn_cost(settings);
+    let cheat = settings.app.cheat;
+    if cost > 0 && !cheat {
+        stores.game.spend(cost, cheat);
+        changed.game = true;
+    }
+    if !record.quest_reported {
+        // A no-op unless the current chain quest is a `talk` quest; the
+        // legacy loop advanced it only when `<state>` did not report quests.
+        stores.quests.progress_event("talk");
+        changed.quests = true;
+    }
+    (ids, changed)
+}
+
+// --- Engine-side store plumbing ---------------------------------------------
+
+/// Copies the turn's stores out of the live signals.
+fn live_stores() -> TurnStores {
+    TurnStores {
+        settings: global::<Settings>().with(Clone::clone),
+        game: global::<GameState>().with(Clone::clone),
+        quests: global::<QuestState>().with(Clone::clone),
+        memory: global::<MemoryState>().with(Clone::clone),
+        session: global::<SessionState>().with(Clone::clone),
+        nsfw: global::<NsfwState>().with(|nsfw| *nsfw),
+    }
+}
+
+/// Persists every changed store, then commits them to the live signals and
+/// republishes their snapshots (plus the derived shell/game/config ones).
+/// Every write happens before any signal changes, so a failed write leaves
+/// the UI showing the last persisted state.
+fn commit(stores: TurnStores, changed: Changed) -> Result<(), TalkError> {
+    let store = store();
+    let save =
+        |name: &str, ok: bool, write: &dyn Fn() -> Result<(), crate::storage::StorageError>| {
+            if ok {
+                write().map_err(|error| {
+                    tracing::error!(store = name, %error, "talk state failed to persist");
+                    TalkError::Storage(error.to_string())
+                })
+            } else {
+                Ok(())
+            }
+        };
+    save("config", changed.settings, &|| {
+        store.save("config", &stores.settings)
+    })?;
+    save("game", changed.game, &|| store.save("game", &stores.game))?;
+    save("quests", changed.quests, &|| {
+        store.save("quests", &stores.quests)
+    })?;
+    save("memory", changed.memory, &|| {
+        store.save("memory", &stores.memory)
+    })?;
+    save("session", changed.session, &|| {
+        store.save("session", &stores.session)
+    })?;
+    save("nsfw", changed.nsfw, &|| store.save("nsfw", &stores.nsfw))?;
+
+    let TurnStores {
+        settings,
+        game,
+        quests,
+        memory,
+        session,
+        nsfw,
+    } = stores;
+    if changed.quests {
+        global::<QuestSnapshot>().set(QuestSnapshot::from(&quests));
+        global::<QuestState>().set(quests);
+    }
+    if changed.memory {
+        global::<MemorySnapshot>().set(MemorySnapshot::from(&memory));
+        global::<MemoryState>().set(memory);
+    }
+    if changed.session {
+        global::<SessionSnapshot>().set(SessionSnapshot::from(&session));
+        global::<SessionState>().set(session);
+    }
+    if changed.nsfw {
+        global::<NsfwSnapshot>().set(NsfwSnapshot::from(&nsfw));
+        global::<NsfwState>().set(nsfw);
+    }
+    if changed.game {
+        global::<GameState>().set(game);
+    }
+    if changed.settings {
+        global::<Settings>().set(settings);
+    }
+    if changed.game || changed.settings || changed.nsfw {
+        publish_derived();
+    }
+    Ok(())
+}
+
+/// World hierarchy + NPC placement for prompt scoping and stage validation,
+/// read once; `None` when the assets are not on disk (tests, CI).
+fn world_data() -> Option<&'static WorldData> {
+    static WORLD: OnceLock<Option<WorldData>> = OnceLock::new();
+    WORLD
+        .get_or_init(|| {
+            let root = shared::FsAssetStore::discover();
+            let hierarchy =
+                std::fs::read_to_string(root.join("_index/world_hierarchy.json")).ok()?;
+            let placement = std::fs::read_to_string(root.join("_index/npc_placement.json"))
+                .unwrap_or_else(|_| r#"{"npcs":[]}"#.to_owned());
+            WorldData::from_json(&hierarchy, &placement).ok()
+        })
+        .as_ref()
+}
+
+// --- Sentence speech --------------------------------------------------------
+
+/// Voice output for synthesized sentences: decoded at `sample_rate`, shaped
+/// by `fx`, sent to `sink`.
+#[derive(Clone)]
+pub struct SpeechOutput {
+    /// Voice-bus sink (the mixer in the app, a recorder in tests).
+    pub sink: Arc<dyn VoiceSink>,
+    /// Decode target rate (the mixer's output rate).
+    pub sample_rate: u32,
+    /// Mode playback modifiers.
+    pub fx: PlaybackFx,
+}
+
+/// Settings snapshot one turn's speech synthesizes with.
+#[derive(Debug, Clone)]
+pub struct SpeechSettings {
+    /// TTS provider settings.
+    pub tts: crate::state::config::TtsConfig,
+    /// Speech language code.
+    pub lang: String,
+    /// Conversation mode.
+    pub mode: String,
+}
+
+/// Synthesizes sentences from `sentences` in arrival order and plays each
+/// on the Voice bus after the previous one finished.
+///
+/// Synthesis runs one sentence ahead of playback (a 2-slot hand-off), so
+/// sentence `N+1` is fetched while `N` plays. `cancel` stops both stages
+/// and silences the Voice bus. A sentence whose synthesis or decode fails
+/// is skipped (logged) so one bad clip never mutes the rest of the reply.
+pub async fn run_speech(
+    queue: SentenceTtsQueue,
+    settings: SpeechSettings,
+    mut sentences: mpsc::UnboundedReceiver<TtsSentence>,
+    output: SpeechOutput,
+    cancel: CancellationToken,
+) {
+    let (ready_tx, mut ready_rx) = mpsc::channel::<Vec<u8>>(2);
+    let synth_cancel = cancel.clone();
+    let synth = async move {
+        loop {
+            let sentence = tokio::select! {
+                () = synth_cancel.cancelled() => return,
+                next = sentences.recv() => match next {
+                    Some(sentence) => sentence,
+                    None => return,
+                },
+            };
+            let result = tokio::select! {
+                () = synth_cancel.cancelled() => return,
+                result = queue.synthesize_sentence(&settings.tts, &settings.lang, &settings.mode, &sentence) => result,
+            };
+            match result {
+                Ok(clip) => {
+                    if ready_tx.send(clip.audio).await.is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, index = sentence.index, "sentence synthesis failed");
+                }
+            }
+        }
+    };
+    let play_cancel = cancel.clone();
+    let play = async move {
+        while let Some(audio) = tokio::select! {
+            () = play_cancel.cancelled() => None,
+            next = ready_rx.recv() => next,
+        } {
+            let clip = match decode_bytes(&audio, None, output.sample_rate) {
+                Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
+                Err(error) => {
+                    tracing::warn!(%error, "synthesized sentence failed to decode");
+                    continue;
+                }
+            };
+            let wait = Duration::from_millis(clip.duration_ms());
+            if let Err(error) = output.sink.play_voice(clip) {
+                tracing::warn!(%error, "voice bus rejected sentence");
+                continue;
+            }
+            tokio::select! {
+                () = play_cancel.cancelled() => break,
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
+        if play_cancel.is_cancelled() {
+            output.sink.stop_voice();
+        }
+    };
+    tokio::join!(synth, play);
+}
+
+fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
+    if (fx.gain - 1.0).abs() > f32::EPSILON {
+        clip = clip.with_gain(fx.gain);
+    }
+    if (fx.rate - 1.0).abs() > f32::EPSILON {
+        clip = clip.with_rate(fx.rate);
+    }
+    clip
+}
+
+/// The speech pipeline of the turn currently speaking.
+struct ActiveSpeech {
+    turn_id: String,
+    sentences: mpsc::UnboundedSender<TtsSentence>,
+    cancel: CancellationToken,
+}
+
+static ACTIVE_SPEECH: Mutex<Option<ActiveSpeech>> = Mutex::new(None);
+
+fn lock_speech() -> std::sync::MutexGuard<'static, Option<ActiveSpeech>> {
+    match ACTIVE_SPEECH.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Cancels the active speech pipeline (if any) and silences the Voice bus.
+fn stop_active_speech() {
+    if let Some(active) = lock_speech().take() {
+        active.cancel.cancel();
+    }
+}
+
+thread_local! {
+    // `cpal::Stream` is not `Send`, so the mixer lives on the engine thread
+    // that created it; speech tasks only hold its `Send + Sync` control.
+    static MIXER: RefCell<Option<AudioMixer>> = const { RefCell::new(None) };
+}
+
+/// The Voice-bus output, opening the default device on first use.
+fn voice_output(mode: &str) -> Option<SpeechOutput> {
+    MIXER.with(|cell| {
+        let mut mixer = cell.borrow_mut();
+        if mixer.is_none() {
+            match AudioMixer::start() {
+                Ok(started) => *mixer = Some(started),
+                Err(error) => {
+                    tracing::warn!(%error, "audio output unavailable; speech disabled");
+                    return None;
+                }
+            }
+        }
+        let control = mixer.as_ref()?.control();
+        let sample_rate = control.sample_rate();
+        Some(SpeechOutput {
+            sink: control,
+            sample_rate,
+            fx: PlaybackFx::for_mode(mode),
+        })
+    })
+}
+
+/// The shared synthesis queue (HTTP backend + disk cache under the app data dir).
+fn tts_queue() -> Option<SentenceTtsQueue> {
+    static QUEUE: OnceLock<Option<SentenceTtsQueue>> = OnceLock::new();
+    QUEUE
+        .get_or_init(|| {
+            let backend: Arc<dyn TtsBackend> = Arc::new(HttpTtsBackend::new().ok()?);
+            let mut queue = SentenceTtsQueue::new(backend).with_assets(Arc::new(
+                shared::FsAssetStore::new(shared::FsAssetStore::discover()),
+            ));
+            if let Some(dir) = nsh_core::data_dir() {
+                queue = queue.with_cache(Arc::new(VoiceCache::new(dir.join("tts-cache"))));
+            }
+            Some(queue)
+        })
+        .clone()
+}
+
+/// Speech language: the voice locale, else the reply language, else `ja`.
+fn speech_lang(settings: &Settings) -> String {
+    let voice = settings.voice.lang.trim();
+    if !voice.is_empty() && !voice.eq_ignore_ascii_case("auto") {
+        return voice.to_owned();
+    }
+    let llm = settings.llm.lang.trim();
+    if !llm.is_empty() && !llm.eq_ignore_ascii_case("auto") {
+        return llm.to_owned();
+    }
+    let app = settings.app.lang.trim();
+    if app.is_empty() {
+        "ja".to_owned()
+    } else {
+        app.to_owned()
+    }
+}
+
+/// Queues `sentence` on the pipeline of `turn_id`, starting a new pipeline
+/// (and cancelling the previous turn's) when the turn changed. Returns
+/// `false` when voice is off or no output/runtime is available.
+fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
+    let settings = global::<Settings>().with(Clone::clone);
+    if !settings.app.voice || sentence.text.trim().is_empty() {
+        return false;
+    }
+    let mut active = lock_speech();
+    if let Some(current) = active.as_ref()
+        && current.turn_id == turn_id
+        && !current.cancel.is_cancelled()
+    {
+        return current.sentences.send(sentence).is_ok();
+    }
+    if let Some(previous) = active.take() {
+        previous.cancel.cancel();
+    }
+    let (Some(runtime), Some(queue), Some(output)) = (
+        shared_runtime(),
+        tts_queue(),
+        voice_output(&settings.state.mode),
+    ) else {
+        return false;
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let speech = SpeechSettings {
+        lang: speech_lang(&settings),
+        mode: settings.state.mode.clone(),
+        tts: settings.tts,
+    };
+    runtime.spawn(run_speech(queue, speech, rx, output, cancel.clone()));
+    let accepted = tx.send(sentence).is_ok();
+    *active = Some(ActiveSpeech {
+        turn_id: turn_id.to_owned(),
+        sentences: tx,
+        cancel,
+    });
+    accepted
+}
+
+// --- NSH module ---------------------------------------------------------------
+
+/// Chat-turn operations behind the talk view: start a turn, apply its `<state>` delta, record it in history, and speak its sentences.
+#[module]
+pub struct RyzaTalk;
+
+#[module]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "NSH module exports take owned JS values"
+)]
+impl RyzaTalk {
+    /// Starts the chat turn `turn_id` for `user_text`. Rust compiles the system prompt and history from the live stores and keeps the provider settings (API keys never reach TSX). The turn's events then arrive on `RyzaAi.onStream`. Resolves `true` once the stream started.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `no-key` when the provider needs an API key and none is
+    /// configured, `no-stamina` when the turn is unaffordable, or a message
+    /// for an empty turn id or message.
+    pub fn begin_turn(
+        turn_id: String,
+        user_text: String,
+        _cx: &mut ModuleCx,
+    ) -> Result<bool, String> {
+        ensure_initialized();
+        let snapshot = snapshot_all();
+        let request = build_chat_request(&snapshot, world_data(), &turn_id, &user_text)?;
+        stop_active_speech();
+        Ok(start_turn_inner(request))
+    }
+
+    /// Applies a `<state>` JSON delta (a `state` event's `stateJson`) to the game, quest, scene and nsfw state, persists it, and republishes their signals. Resolves with the applied-change tags (`exp+5`, `inventory_added:apple`, `quest`, `stage`, ...).
+    ///
+    /// # Errors
+    ///
+    /// Rejects when the payload holds nothing valid or a store cannot be
+    /// written (the live state is then unchanged).
+    pub fn apply_state(state_json: String, _cx: &mut ModuleCx) -> Result<Vec<String>, String> {
+        ensure_initialized();
+        let mut stores = live_stores();
+        let outcome = apply_state_delta(&mut stores, &state_json, world_data(), now_ms())?;
+        commit(stores, outcome.changed)?;
+        Ok(outcome.applied)
+    }
+
+    /// Records a finished turn: the player's line always; on a completed turn also Ryza's reply, the working-memory pair, the stamina cost, and `talk` quest progress. Persists and republishes the session, memory, game and quest signals. Resolves with the new history entry ids.
+    ///
+    /// # Errors
+    ///
+    /// Rejects when a store cannot be written (the live state is then
+    /// unchanged).
+    pub fn finish_turn(record: JsTurnRecord, _cx: &mut ModuleCx) -> Result<JsTurnIds, String> {
+        ensure_initialized();
+        let mut stores = live_stores();
+        let (ids, changed) = record_turn(&mut stores, &record, now_ms());
+        commit(stores, changed)?;
+        Ok(ids)
+    }
+
+    /// Flips the favorite mark of history entry `entry_id`, persists it, and resolves with the new mark.
+    ///
+    /// # Errors
+    ///
+    /// Rejects on an unknown id or when `session.json` cannot be written.
+    pub fn toggle_favorite(entry_id: String, _cx: &mut ModuleCx) -> Result<bool, String> {
+        ensure_initialized();
+        let mut stores = live_stores();
+        let favorite = stores
+            .session
+            .toggle_favorite(&entry_id)
+            .ok_or_else(|| TalkError::UnknownEntry(entry_id.clone()))?;
+        commit(
+            stores,
+            Changed {
+                session: true,
+                ..Changed::default()
+            },
+        )?;
+        Ok(favorite)
+    }
+
+    /// Speaks sentence `index` of turn `turn_id` on the Voice bus: synthesis starts at once and playback follows the turn's earlier sentences in order. Resolves `false` when voice replies are off or no audio output is available.
+    pub fn speak_sentence(
+        turn_id: String,
+        index: u32,
+        text: String,
+        emotion: String,
+        _cx: &mut ModuleCx,
+    ) -> bool {
+        ensure_initialized();
+        let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
+        enqueue_sentence(&turn_id, TtsSentence::new(index, text, emotion))
+    }
+
+    /// Speaks `text` again (a chat bubble's replay button), interrupting whatever is speaking. Resolves `false` when voice replies are off or no audio output is available.
+    pub fn replay_line(text: String, emotion: String, _cx: &mut ModuleCx) -> bool {
+        ensure_initialized();
+        stop_active_speech();
+        let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
+        enqueue_sentence(
+            &format!("replay-{}", now_ms()),
+            TtsSentence::new(0, text, emotion),
+        )
+    }
+
+    /// Stops speech and silences the Voice bus (an aborted turn, a new message).
+    pub fn stop_speech() {
+        stop_active_speech();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -713,7 +713,7 @@ fn canonical_stage_name(hierarchy: &WorldHierarchy, stage_id: &str) -> Option<St
 
 /// Recomputes the snapshots derived from several stores (shell, game, config)
 /// and publishes them.
-fn publish_derived() {
+pub(crate) fn publish_derived() {
     let settings = global::<Settings>().with(|value| value.clone());
     let location = world_hierarchy()
         .and_then(|hierarchy| stage_location(hierarchy, &settings.state.stage))
@@ -777,7 +777,7 @@ fn publish_snapshot(snapshot: &SaveSnapshot) {
     publish_derived();
 }
 
-fn snapshot_all() -> SaveSnapshot {
+pub(crate) fn snapshot_all() -> SaveSnapshot {
     SaveSnapshot {
         settings: global::<Settings>().with(|value| value.clone()),
         game: global::<GameState>().with(|value| value.clone()),
@@ -796,7 +796,7 @@ fn snapshot_all() -> SaveSnapshot {
 /// App state store: NSH `data_dir()/state` in the running app, the dev
 /// fallback dir when no native directory is configured (describe
 /// builds, tests) so behavior never depends on the engine thread.
-fn store() -> JsonStore {
+pub(crate) fn store() -> JsonStore {
     JsonStore::new(
         nsh_core::data_dir()
             .map(|dir| dir.join("state"))
@@ -857,7 +857,7 @@ fn load_snapshot(store: &JsonStore) -> SaveSnapshot {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
@@ -875,7 +875,7 @@ struct StoresLoaded(bool);
 /// One-time startup per runtime: load persisted stores into the signals, then
 /// let the debug-only seeder fill missing provider settings from
 /// `./Config.toml` (persisting them when it seeded anything).
-fn ensure_initialized() {
+pub(crate) fn ensure_initialized() {
     let loaded = global::<StoresLoaded>();
     if loaded.with(|flag| flag.0) {
         return;

@@ -3,6 +3,7 @@
 
 pub mod capture;
 pub mod decoder;
+pub mod listen;
 pub mod mixer;
 pub mod voice_player;
 
@@ -118,6 +119,35 @@ impl RyzaAudio {
     /// Instantaneous Voice-bus lip-sync level (`0.0..=1.0`).
     pub fn lip_sync_level() -> f32 {
         shared_lip_sync_bus().effective_rms()
+    }
+
+    /// Opens the microphone (asking for permission on first use) and starts transcribing utterances with the configured speech-to-text endpoint; transcripts arrive on `RyzaAudio.onTranscript`. A no-op while already listening.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `no-stt` when no speech-to-text endpoint is configured,
+    /// `mic-denied` when microphone access is refused, or
+    /// `mic-unavailable: ...` when no input device can be opened.
+    pub fn start_listening(_cx: &mut ModuleCx) -> Result<(), String> {
+        crate::nsh_exports::ensure_initialized();
+        let settings = global::<crate::state::config::Settings>().with(Clone::clone);
+        listen::start_listening(&settings).map_err(|error| error.to_string())
+    }
+
+    /// Closes the microphone (a no-op while idle).
+    pub fn stop_listening() {
+        listen::stop_listening();
+    }
+
+    /// Whether the microphone is open.
+    #[must_use]
+    pub fn is_listening() -> bool {
+        listen::is_listening()
+    }
+
+    /// Subscribes to speech-to-text transcripts of the player's utterances. Returns a function that stops listening for them; it also runs when the subscribing component unmounts.
+    pub fn on_transcript(#[args(text)] cb: Callback<String>, _cx: &mut ModuleCx) -> Stop {
+        listen::on_transcript(cb)
     }
 }
 

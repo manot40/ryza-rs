@@ -7,8 +7,11 @@ import { t } from "../i18n";
 import { NAV } from "../components/shell/nav";
 import type { AppView } from "../state/app-state";
 import { Icon } from "../ui";
+import { TalkView } from "./TalkView";
 
-const registered: Partial<Record<AppView, () => JSX.Element>> = {};
+const registered: Partial<Record<AppView, () => JSX.Element>> = {
+  talk: () => <TalkView />,
+};
 
 /** Plugs the real component of `view` in place of its placeholder. */
 export function registerView(view: AppView, component: () => JSX.Element): void {
