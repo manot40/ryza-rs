@@ -16,19 +16,42 @@ use serde::de::DeserializeOwned;
 use shared::TimeOfDay;
 
 use crate::dev_config;
-use crate::state::alarm::AlarmState;
+use crate::state::alarm::{AlarmItem, AlarmState};
 use crate::state::config::Settings;
-use crate::state::game::GameState;
-use crate::state::longmem::LongMemState;
-use crate::state::memory::MemoryState;
-use crate::state::misc::{DailyState, NsfwState, OnboardingState, WelcomeState};
+use crate::state::game::{BagSize, GameState, ItemStack};
+use crate::state::longmem::{EntryStatus, LongMemEntry, LongMemState};
+use crate::state::memory::{MemoryCard, MemoryState};
+use crate::state::misc::{DailyState, NsfwState, OnboardingStage, OnboardingState, WelcomeState};
 use crate::state::quests::QuestState;
-use crate::state::session::SessionState;
+use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::WorldHierarchy;
 use crate::storage::JsonStore;
 use crate::{RyzaSaveBundle, SaveSnapshot};
 
+/// One inventory stack.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct ItemStackSnapshot {
+    /// Item id.
+    pub id: String,
+    /// Stack size.
+    pub count: u32,
+}
+
+impl From<&ItemStack> for ItemStackSnapshot {
+    fn from(stack: &ItemStack) -> Self {
+        Self {
+            id: stack.id.clone(),
+            count: stack.count,
+        }
+    }
+}
+
 /// Snapshot of game state exposed to TSX as a signal.
+///
+/// # Rust
+///
+/// Built by [`GameSnapshot::from_parts`] from [`GameState`] plus the resolved
+/// [`StageLocation`]; republished with the shell snapshot on every mutation.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct GameSnapshot {
     /// Current stamina.
@@ -39,19 +62,67 @@ pub struct GameSnapshot {
     pub money: i64,
     /// Current level.
     pub level: u32,
+    /// Total accumulated exp.
+    pub exp_total: u32,
     /// Has sailed off Kurken Island.
     pub sailed: bool,
+    /// Player bag tier (`small`, `normal`, `large`, `huge`).
+    pub bag_you: String,
+    /// Ryza bag tier.
+    pub bag_ryza: String,
+    /// Player inventory stacks.
+    pub inventory: Vec<ItemStackSnapshot>,
+    /// Ryza inventory stacks.
+    pub ryza_inventory: Vec<ItemStackSnapshot>,
+    /// NPC ids Ryza has met.
+    pub met_charas: Vec<String>,
+    /// Current stage id (`stage_01_001_04`).
+    pub stage: String,
+    /// Localized display name of the current stage (empty when unknown).
+    pub stage_name: String,
+    /// World field id containing the current stage (empty when unknown).
+    pub field_id: String,
+    /// World area id containing the current stage (empty when unknown).
+    pub area_id: String,
 }
 
-impl From<&GameState> for GameSnapshot {
-    fn from(game: &GameState) -> Self {
+impl GameSnapshot {
+    /// Builds the snapshot from the game store, the current stage id and its
+    /// resolved location.
+    #[must_use]
+    pub(crate) fn from_parts(
+        game: &GameState,
+        stage: &str,
+        stage_name: &str,
+        location: &StageLocation,
+    ) -> Self {
         Self {
             stamina: game.stamina,
             max_stamina: game.max_stamina(),
             money: game.money,
             level: game.level(),
+            exp_total: game.exp_total,
             sailed: game.sailed,
+            bag_you: bag_code(game.bag_you).to_owned(),
+            bag_ryza: bag_code(game.bag_ryza).to_owned(),
+            inventory: game.inventory.iter().map(Into::into).collect(),
+            ryza_inventory: game.ryza_inventory.iter().map(Into::into).collect(),
+            met_charas: game.met_charas.clone(),
+            stage: stage.to_owned(),
+            stage_name: stage_name.to_owned(),
+            field_id: location.field_id.clone(),
+            area_id: location.area_id.clone(),
         }
+    }
+}
+
+/// Lower-case wire code of a bag tier.
+fn bag_code(size: BagSize) -> &'static str {
+    match size {
+        BagSize::Small => "small",
+        BagSize::Normal => "normal",
+        BagSize::Large => "large",
+        BagSize::Huge => "huge",
     }
 }
 
@@ -144,6 +215,455 @@ impl ShellSnapshot {
     }
 }
 
+/// Settings the UI reads and edits, minus provider secrets (API keys and
+/// endpoints never cross into TSX).
+///
+/// # Rust
+///
+/// Built by [`ConfigSnapshot::from`] from [`Settings`]; republished with the shell snapshot.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct ConfigSnapshot {
+    /// UI language (`en`, `id`, `ja`, `zh`).
+    pub lang: String,
+    /// Voice replies on/off.
+    pub voice: bool,
+    /// Master volume.
+    pub volume: f64,
+    /// Typewriter speed (characters per tick).
+    pub text_speed: u32,
+    /// Vibration on supported devices.
+    pub vibration: bool,
+    /// Fullscreen presentation.
+    pub fullscreen: bool,
+    /// Rim-light post-process on/off.
+    pub rim: bool,
+    /// User opted in to the alternate atlas textures.
+    pub nsfw_enabled: bool,
+    /// Show the speech bubble overlay.
+    pub show_bubble: bool,
+    /// STT mode (`off`, ...).
+    pub stt: String,
+    /// Send the STT result automatically.
+    pub auto_send: bool,
+    /// Delay before auto-send, milliseconds.
+    pub auto_send_delay: u32,
+    /// NPC guest frequency.
+    pub npc_frequency: String,
+    /// Allow interrupting speech (barge-in).
+    pub barge_in: bool,
+    /// Show the original-language text.
+    pub show_original: bool,
+    /// Quick-actions panel collapsed.
+    pub quick_collapsed: bool,
+    /// Clock mode (`real`, `flow`, `manual`).
+    pub time_mode: String,
+    /// Flow-clock speed multiplier.
+    pub flow_speed: f64,
+    /// Cheat mode (unlimited stamina/money).
+    pub cheat: bool,
+    /// BGM bus volume.
+    pub bgm_volume: f64,
+    /// Ambient bus volume.
+    pub ambient_volume: f64,
+    /// Voice bus volume.
+    pub voice_volume: f64,
+    /// Sound-effects bus volume.
+    pub se_volume: f64,
+    /// Player display name.
+    pub player_name: String,
+    /// How Ryza addresses the player.
+    pub call_me: String,
+    /// Presentation style (`voice`, `text`, ...).
+    pub style: String,
+    /// Welcome-mission day counter.
+    pub welcome_day: u32,
+    /// Onboarding finished.
+    pub onboarding_done: bool,
+}
+
+impl From<&Settings> for ConfigSnapshot {
+    fn from(settings: &Settings) -> Self {
+        let app = &settings.app;
+        Self {
+            lang: app.lang.clone(),
+            voice: app.voice,
+            volume: f64::from(app.volume),
+            text_speed: app.text_speed,
+            vibration: app.vibration,
+            fullscreen: app.fullscreen,
+            rim: app.rim,
+            nsfw_enabled: app.nsfw_enabled,
+            show_bubble: app.show_bubble,
+            stt: app.stt.clone(),
+            auto_send: app.auto_send,
+            auto_send_delay: app.auto_send_delay,
+            npc_frequency: app.npc_frequency.clone(),
+            barge_in: app.barge_in,
+            show_original: app.show_original,
+            quick_collapsed: app.quick_collapsed,
+            time_mode: app.time_mode.clone(),
+            flow_speed: app.flow_speed,
+            cheat: app.cheat,
+            bgm_volume: f64::from(settings.audio.bgm),
+            ambient_volume: f64::from(settings.audio.ambient),
+            voice_volume: f64::from(settings.audio.voice),
+            se_volume: f64::from(settings.audio.se),
+            player_name: settings.profile.name.clone(),
+            call_me: settings.chara.call_me.clone(),
+            style: settings.state.style.clone(),
+            welcome_day: settings.state.welcome_day,
+            onboarding_done: settings.state.onboarding_done,
+        }
+    }
+}
+
+/// Quest progress exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct QuestSnapshot {
+    /// Current chain quest number; `9` means the chain is finished.
+    pub chain_no: u32,
+    /// Progress on the current chain quest.
+    pub step: u32,
+    /// Pool index of the active side quest, if any.
+    pub side_index: Option<u32>,
+    /// Progress on the active side quest (`0` without one).
+    pub side_step: u32,
+}
+
+impl From<&QuestState> for QuestSnapshot {
+    fn from(quests: &QuestState) -> Self {
+        Self {
+            chain_no: quests.chain_no,
+            step: quests.step,
+            side_index: quests.side.and_then(|(index, _)| u32::try_from(index).ok()),
+            side_step: quests.side.map_or(0, |(_, step)| step),
+        }
+    }
+}
+
+/// One working-memory card (a session roll-up or a summary).
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MemoryCardSnapshot {
+    /// Card id.
+    pub id: String,
+    /// Card text.
+    pub text: String,
+    /// Creation time, epoch milliseconds.
+    pub at_ms: i64,
+    /// Number of turns or cards rolled into it.
+    pub n: u32,
+}
+
+impl From<&MemoryCard> for MemoryCardSnapshot {
+    fn from(card: &MemoryCard) -> Self {
+        Self {
+            id: card.id.clone(),
+            text: card.text.clone(),
+            at_ms: card.at_ms,
+            n: card.n,
+        }
+    }
+}
+
+/// Working memory exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct MemorySnapshot {
+    /// Turns not yet rolled into a card.
+    pub pending_count: u32,
+    /// Session roll-up cards, oldest first.
+    pub sessions: Vec<MemoryCardSnapshot>,
+    /// Summary cards, oldest first.
+    pub summaries: Vec<MemoryCardSnapshot>,
+}
+
+impl From<&MemoryState> for MemorySnapshot {
+    fn from(memory: &MemoryState) -> Self {
+        Self {
+            pending_count: count_u32(memory.pending.len()),
+            sessions: memory.sessions.iter().map(Into::into).collect(),
+            summaries: memory.summaries.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// One long-term memory entry.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LongMemEntrySnapshot {
+    /// Entry id.
+    pub id: String,
+    /// Entry date.
+    pub date: String,
+    /// Category label.
+    pub category: String,
+    /// Importance score.
+    pub importance: u32,
+    /// One-line summary.
+    pub summary: String,
+    /// Retired entries are pruned first (`active` or `retired`).
+    pub status: String,
+    /// Search keywords.
+    pub keywords: Vec<String>,
+}
+
+impl From<&LongMemEntry> for LongMemEntrySnapshot {
+    fn from(entry: &LongMemEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            date: entry.date.clone(),
+            category: entry.category.clone(),
+            importance: entry.importance,
+            summary: entry.summary.clone(),
+            status: match entry.status {
+                EntryStatus::Active => "active",
+                EntryStatus::Retired => "retired",
+            }
+            .to_owned(),
+            keywords: entry.keywords.clone(),
+        }
+    }
+}
+
+/// Long-term memory exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct LongMemSnapshot {
+    /// Last update timestamp text.
+    pub updated_at: String,
+    /// Rolling digest of old entries.
+    pub digest: String,
+    /// Episodic entries.
+    pub entries: Vec<LongMemEntrySnapshot>,
+    /// Turns waiting to be distilled into entries.
+    pub pending_count: u32,
+}
+
+impl From<&LongMemState> for LongMemSnapshot {
+    fn from(longmem: &LongMemState) -> Self {
+        Self {
+            updated_at: longmem.updated_at.clone(),
+            digest: longmem.digest.clone(),
+            entries: longmem.entries.iter().map(Into::into).collect(),
+            pending_count: count_u32(longmem.pending.len()),
+        }
+    }
+}
+
+/// One chat-history line.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct HistoryEntrySnapshot {
+    /// Entry id.
+    pub id: String,
+    /// `user` or `assistant`.
+    pub role: String,
+    /// Message text.
+    pub text: String,
+    /// Timestamp, epoch milliseconds.
+    pub at_ms: i64,
+    /// Cached voice-line key, when one was synthesized.
+    pub voice_key: Option<String>,
+    /// Marked as a favorite.
+    pub favorite: bool,
+}
+
+impl From<&HistoryEntry> for HistoryEntrySnapshot {
+    fn from(entry: &HistoryEntry) -> Self {
+        Self {
+            id: entry.id.clone(),
+            role: entry.role.clone(),
+            text: entry.text.clone(),
+            at_ms: entry.at_ms,
+            voice_key: entry.voice_key.clone(),
+            favorite: entry.favorite,
+        }
+    }
+}
+
+/// One save slot (without its embedded state copy).
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct SaveSlotSnapshot {
+    /// Slot index.
+    pub index: u32,
+    /// The slot holds a save.
+    pub filled: bool,
+    /// Save time, epoch milliseconds (`0` when empty).
+    pub at_ms: i64,
+    /// In-game day of the save (`0` when empty).
+    pub day: u32,
+    /// Slot label (empty when empty).
+    pub label: String,
+}
+
+/// Session state exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct SessionSnapshot {
+    /// Chat history, oldest first.
+    pub history: Vec<HistoryEntrySnapshot>,
+    /// Save slots in order.
+    pub slots: Vec<SaveSlotSnapshot>,
+}
+
+impl From<&SessionState> for SessionSnapshot {
+    fn from(session: &SessionState) -> Self {
+        Self {
+            history: session.history.iter().map(Into::into).collect(),
+            slots: session
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(index, slot)| SaveSlotSnapshot {
+                    index: count_u32(index),
+                    filled: slot.is_some(),
+                    at_ms: slot.as_ref().map_or(0, |save| save.at_ms),
+                    day: slot.as_ref().map_or(0, |save| save.day),
+                    label: slot
+                        .as_ref()
+                        .map_or_else(String::new, |save| save.label.clone()),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One alarm.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct AlarmItemSnapshot {
+    /// Alarm id.
+    pub id: String,
+    /// Fire time `HH:MM` (24h).
+    pub time: String,
+    /// Enabled flag.
+    pub enabled: bool,
+    /// Weekdays it fires on (`0` = Sunday); empty means daily.
+    pub days: Vec<u32>,
+    /// Snooze length in minutes.
+    pub snooze_min: Option<u32>,
+    /// Playback volume override.
+    pub volume: Option<f64>,
+    /// Vibrate on fire.
+    pub vibrate: bool,
+    /// Alarm type (`goodMorning`, `playWithMe`, ...).
+    pub alarm_type: String,
+    /// Voice style.
+    pub style: Option<String>,
+}
+
+impl From<&AlarmItem> for AlarmItemSnapshot {
+    fn from(item: &AlarmItem) -> Self {
+        Self {
+            id: item.id.clone(),
+            time: item.time.clone(),
+            enabled: item.enabled,
+            days: item.days.iter().copied().map(u32::from).collect(),
+            snooze_min: item.snooze_min,
+            volume: item.volume.map(f64::from),
+            vibrate: item.vibrate,
+            alarm_type: item.alarm_type.clone(),
+            style: item.style.clone(),
+        }
+    }
+}
+
+/// Alarm list exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct AlarmSnapshot {
+    /// Alarms in creation order.
+    pub items: Vec<AlarmItemSnapshot>,
+}
+
+impl From<&AlarmState> for AlarmSnapshot {
+    fn from(alarms: &AlarmState) -> Self {
+        Self {
+            items: alarms.items.iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Daily-login state exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct DailySnapshot {
+    /// Last claimed date (`YYYY-M-D`), empty when never claimed.
+    pub last_date: String,
+    /// Consecutive-day streak.
+    pub streak: u32,
+    /// Claimed reward indices this streak (`0..=6`).
+    pub claimed_days: Vec<u32>,
+}
+
+impl From<&DailyState> for DailySnapshot {
+    fn from(daily: &DailyState) -> Self {
+        Self {
+            last_date: daily.last_date.clone(),
+            streak: daily.streak,
+            claimed_days: daily.claimed_days.iter().copied().map(u32::from).collect(),
+        }
+    }
+}
+
+/// Welcome-mission state exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct WelcomeSnapshot {
+    /// Welcome-day counter (groups open at day 0/3/5).
+    pub day: u32,
+    /// Ids of the claimed groups.
+    pub claimed: Vec<String>,
+    /// Ids of the reached milestones.
+    pub milestones: Vec<String>,
+}
+
+impl From<&WelcomeState> for WelcomeSnapshot {
+    fn from(welcome: &WelcomeState) -> Self {
+        let set_ids = |map: &std::collections::BTreeMap<String, bool>| {
+            map.iter()
+                .filter(|(_, set)| **set)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        Self {
+            day: welcome.day,
+            claimed: set_ids(&welcome.claimed),
+            milestones: set_ids(&welcome.milestones),
+        }
+    }
+}
+
+/// Onboarding progress exposed to TSX as a signal.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct OnboardingSnapshot {
+    /// Flow stage (`title`, `questions`, `prologue`, `tutorial`, `done`).
+    pub stage: String,
+    /// Index into the 9 questions.
+    pub question_index: u32,
+    /// Prologue slide index.
+    pub prologue_index: u32,
+    /// Tutorial line index.
+    pub tutorial_index: u32,
+    /// Finished or skipped.
+    pub done: bool,
+}
+
+impl From<&OnboardingState> for OnboardingSnapshot {
+    fn from(onboarding: &OnboardingState) -> Self {
+        Self {
+            stage: match onboarding.stage {
+                OnboardingStage::Title => "title",
+                OnboardingStage::Questions => "questions",
+                OnboardingStage::Prologue => "prologue",
+                OnboardingStage::Tutorial => "tutorial",
+                OnboardingStage::Done => "done",
+            }
+            .to_owned(),
+            question_index: count_u32(onboarding.question_index),
+            prologue_index: onboarding.prologue_index,
+            tutorial_index: count_u32(onboarding.tutorial_index),
+            done: onboarding.done,
+        }
+    }
+}
+
+/// Collection length or index as a JS-safe `u32` (saturating).
+fn count_u32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
 /// Parsed `_index/world_hierarchy.json`, read once (it only changes when
 /// assets are re-imported); `None` when the asset is missing.
 fn world_hierarchy() -> Option<&'static WorldHierarchy> {
@@ -158,40 +678,77 @@ fn world_hierarchy() -> Option<&'static WorldHierarchy> {
         .as_ref()
 }
 
-/// Canonical (Japanese) stage name for `stage_id`, if the world index knows it.
-fn canonical_stage_name(hierarchy: &WorldHierarchy, stage_id: &str) -> Option<String> {
-    hierarchy
-        .areas
-        .iter()
-        .flat_map(|area| &area.fields)
-        .flat_map(|field| &field.stages)
-        .find(|stage| stage.id == stage_id)
-        .map(|stage| stage.name.clone())
+/// Where a stage sits in the world index.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StageLocation {
+    /// Containing area id.
+    area_id: String,
+    /// Containing field id.
+    field_id: String,
+    /// Canonical (Japanese) stage name.
+    name: String,
 }
 
-/// Recomputes [`ShellSnapshot`] from the live stores and publishes it.
-fn publish_shell() {
+/// Locates `stage_id` in the world index.
+fn stage_location(hierarchy: &WorldHierarchy, stage_id: &str) -> Option<StageLocation> {
+    hierarchy.areas.iter().find_map(|area| {
+        area.fields.iter().find_map(|field| {
+            field
+                .stages
+                .iter()
+                .find(|stage| stage.id == stage_id)
+                .map(|stage| StageLocation {
+                    area_id: area.id.clone(),
+                    field_id: field.id.clone(),
+                    name: stage.name.clone(),
+                })
+        })
+    })
+}
+
+/// Canonical (Japanese) stage name for `stage_id`, if the world index knows it.
+fn canonical_stage_name(hierarchy: &WorldHierarchy, stage_id: &str) -> Option<String> {
+    stage_location(hierarchy, stage_id).map(|location| location.name)
+}
+
+/// Recomputes the snapshots derived from several stores (shell, game, config)
+/// and publishes them.
+fn publish_derived() {
     let settings = global::<Settings>().with(|value| value.clone());
-    let stage_name = world_hierarchy()
-        .and_then(|hierarchy| canonical_stage_name(hierarchy, &settings.state.stage))
-        .map(|name| localized_game_content(&settings.app.lang, &name))
+    let location = world_hierarchy()
+        .and_then(|hierarchy| stage_location(hierarchy, &settings.state.stage))
         .unwrap_or_default();
-    let snapshot = global::<GameState>().with(|game| {
+    let stage_name = if location.name.is_empty() {
+        String::new()
+    } else {
+        localized_stage_name(
+            game_content_catalog().as_ref(),
+            &settings.app.lang,
+            &location.name,
+        )
+    };
+    let game = global::<GameState>()
+        .with(|game| GameSnapshot::from_parts(game, &settings.state.stage, &stage_name, &location));
+    let shell = global::<GameState>().with(|game| {
         global::<NsfwState>()
             .with(|nsfw| ShellSnapshot::from_parts(&settings, game, nsfw, stage_name))
     });
-    global::<ShellSnapshot>().set(snapshot);
+    global::<GameSnapshot>().set(game);
+    global::<ShellSnapshot>().set(shell);
+    global::<ConfigSnapshot>().set(ConfigSnapshot::from(&settings));
 }
 
-/// Applies `edit` to the settings, persists `config.json`, and republishes
-/// the shell snapshot.
+/// Applies `edit` to a copy of the settings, persists `config.json`, and only
+/// then commits the copy to the live signal and republishes the derived
+/// snapshots, so a failed write leaves memory and disk unchanged.
 fn update_settings(edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
-    global::<Settings>().update(edit);
-    let settings = global::<Settings>().with(|value| value.clone());
+    let mut next = global::<Settings>().with(|value| value.clone());
+    edit(&mut next);
     store()
-        .save("config", &settings)
+        .save("config", &next)
         .map_err(|error| error.to_string())?;
-    publish_shell();
+    global::<Settings>().set(next);
+    publish_derived();
     Ok(())
 }
 
@@ -207,10 +764,17 @@ fn publish_snapshot(snapshot: &SaveSnapshot) {
     global::<WelcomeState>().set(snapshot.welcome.clone());
     global::<OnboardingState>().set(snapshot.onboarding.clone());
     global::<NsfwState>().set(snapshot.nsfw);
-    global::<GameSnapshot>().set(GameSnapshot::from(&snapshot.game));
+    global::<QuestSnapshot>().set(QuestSnapshot::from(&snapshot.quests));
+    global::<MemorySnapshot>().set(MemorySnapshot::from(&snapshot.memory));
+    global::<LongMemSnapshot>().set(LongMemSnapshot::from(&snapshot.longmem));
+    global::<SessionSnapshot>().set(SessionSnapshot::from(&snapshot.session));
+    global::<AlarmSnapshot>().set(AlarmSnapshot::from(&snapshot.alarms));
+    global::<DailySnapshot>().set(DailySnapshot::from(&snapshot.daily));
+    global::<WelcomeSnapshot>().set(WelcomeSnapshot::from(&snapshot.welcome));
+    global::<OnboardingSnapshot>().set(OnboardingSnapshot::from(&snapshot.onboarding));
     global::<NsfwSnapshot>().set(NsfwSnapshot::from(&snapshot.nsfw));
     global::<String>().set(snapshot.settings.app.lang.clone());
-    publish_shell();
+    publish_derived();
 }
 
 fn snapshot_all() -> SaveSnapshot {
@@ -354,6 +918,96 @@ impl RyzaCore {
         global::<GameSnapshot>()
     }
 
+    /// Settings accessor (UI, audio and gameplay preferences; no provider secrets).
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn config_state(_cx: &mut ModuleCx) -> Signal<ConfigSnapshot> {
+        ensure_initialized();
+        global::<ConfigSnapshot>()
+    }
+
+    /// Quest progress accessor.
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn quests_state(_cx: &mut ModuleCx) -> Signal<QuestSnapshot> {
+        ensure_initialized();
+        global::<QuestSnapshot>()
+    }
+
+    /// Working-memory accessor (pending turn count and roll-up cards).
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn memory_state(_cx: &mut ModuleCx) -> Signal<MemorySnapshot> {
+        ensure_initialized();
+        global::<MemorySnapshot>()
+    }
+
+    /// Long-term memory accessor (episodic entries and digest).
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn longmem_state(_cx: &mut ModuleCx) -> Signal<LongMemSnapshot> {
+        ensure_initialized();
+        global::<LongMemSnapshot>()
+    }
+
+    /// Session accessor (chat history and save slots).
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn session_state(_cx: &mut ModuleCx) -> Signal<SessionSnapshot> {
+        ensure_initialized();
+        global::<SessionSnapshot>()
+    }
+
+    /// Alarm list accessor.
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn alarm_state(_cx: &mut ModuleCx) -> Signal<AlarmSnapshot> {
+        ensure_initialized();
+        global::<AlarmSnapshot>()
+    }
+
+    /// Daily-login accessor.
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn daily_state(_cx: &mut ModuleCx) -> Signal<DailySnapshot> {
+        ensure_initialized();
+        global::<DailySnapshot>()
+    }
+
+    /// Welcome-mission accessor.
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn welcome_state(_cx: &mut ModuleCx) -> Signal<WelcomeSnapshot> {
+        ensure_initialized();
+        global::<WelcomeSnapshot>()
+    }
+
+    /// Onboarding-progress accessor.
+    ///
+    /// # Rust
+    ///
+    /// Taking `cx` makes this an op returning a Promise of the accessor.
+    pub fn onboarding_state(_cx: &mut ModuleCx) -> Signal<OnboardingSnapshot> {
+        ensure_initialized();
+        global::<OnboardingSnapshot>()
+    }
+
     /// Shell state accessor (stamina, gold, stage, time of day, outfit, ...);
     /// updates whenever a store it summarizes changes.
     ///
@@ -367,6 +1021,11 @@ impl RyzaCore {
 
     /// Sets the time of day (`mor`, `aft`, `eve`, `ngt`; anything else
     /// becomes `aft`), persists it, and republishes the shell snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with the storage error when `config.json` cannot be written;
+    /// the live state is then unchanged.
     pub fn set_time_of_day(tod: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
         let code = TimeOfDay::parse(&tod).code().to_owned();
@@ -376,6 +1035,11 @@ impl RyzaCore {
     /// Moves to the stage `stage_id`, persists it, and republishes the shell
     /// snapshot. Rejects an empty id, or an unknown one when the world index
     /// is available.
+    ///
+    /// # Errors
+    ///
+    /// Rejects on an empty or unknown id, or when `config.json` cannot be
+    /// written (the live state is then unchanged).
     pub fn set_stage(stage_id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
         let stage = stage_id.trim().to_owned();
@@ -392,6 +1056,11 @@ impl RyzaCore {
 
     /// Equips the outfit `skin_id`, persists it, and republishes the shell
     /// snapshot. Rejects an empty id.
+    ///
+    /// # Errors
+    ///
+    /// Rejects on an empty id, or when `config.json` cannot be written (the
+    /// live state is then unchanged).
     pub fn set_skin(skin_id: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
         let skin = skin_id.trim().to_owned();
@@ -415,17 +1084,15 @@ impl RyzaCore {
         global::<GameState>().update(|game| {
             let _ = game.spend(cost, cheat);
         });
-        let snapshot = global::<GameState>().with(|game| {
+        global::<GameState>().with(|game| {
             // Logged, not propagated: a failed write must not fail the
             // gameplay op the player just performed.
             if let Err(error) = store().save("game", game) {
                 tracing::error!(%error, "game state failed to persist");
             }
-            GameSnapshot::from(game)
         });
-        global::<GameSnapshot>().set(snapshot.clone());
-        publish_shell();
-        snapshot
+        publish_derived();
+        global::<GameSnapshot>().with(Clone::clone)
     }
 
     /// Sets the nsfw opt-in flag, persists, and republishes the snapshot.
@@ -439,10 +1106,14 @@ impl RyzaCore {
             NsfwSnapshot::from(nsfw)
         });
         global::<NsfwSnapshot>().set(snapshot);
-        publish_shell();
+        publish_derived();
     }
 
     /// Exports the current saves as a bundle JSON string.
+    ///
+    /// # Errors
+    ///
+    /// Rejects when the bundle cannot be serialized.
     pub fn save_bundle_json(_cx: &mut ModuleCx) -> Result<String, String> {
         ensure_initialized();
         RyzaSaveBundle::new(snapshot_all(), now_ms())
@@ -459,17 +1130,15 @@ impl RyzaCore {
     /// Sets the UI language, persisting it to `config.json`; TSX should
     /// also call `setLocale` from `nsh/i18n` so catalogs switch (see
     /// `src/i18n/index.ts`).
+    ///
+    /// # Errors
+    ///
+    /// Rejects when `config.json` cannot be written; the live state is then
+    /// unchanged.
     pub fn set_ui_language(lang: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
-        global::<Settings>().update(|settings| {
-            settings.app.lang.clone_from(&lang);
-        });
-        let settings = global::<Settings>().with(|settings| settings.clone());
-        store()
-            .save("config", &settings)
-            .map_err(|error| error.to_string())?;
+        update_settings(|settings| settings.app.lang.clone_from(&lang))?;
         global::<String>().set(lang);
-        publish_shell();
         Ok(())
     }
 
@@ -484,6 +1153,10 @@ impl RyzaCore {
 
     /// Loads a bundle JSON string into the live signals and persists
     /// every store.
+    ///
+    /// # Errors
+    ///
+    /// Rejects when the bundle does not parse or a store cannot be written.
     pub fn load_bundle_json(json: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
         let bundle = RyzaSaveBundle::from_json_string(&json).map_err(|error| error.to_string())?;
@@ -492,21 +1165,51 @@ impl RyzaCore {
     }
 }
 
+/// `msgid` translated into `lang` by `catalog` (`{lang: {msgid: text}}`).
+fn catalog_lookup(catalog: Option<&serde_json::Value>, lang: &str, msgid: &str) -> Option<String> {
+    catalog?
+        .get(lang)?
+        .get(msgid)?
+        .as_str()
+        .map(ToOwned::to_owned)
+}
+
 /// Localized game-content string for `msgid`: `locale`, then English, then
 /// the source text itself.
 fn localized_game_content(locale: &str, msgid: &str) -> String {
-    let catalog = game_content_catalog();
-    let lookup = |lang: &str| {
-        catalog
-            .as_ref()
-            .and_then(|value| value.get(lang))
-            .and_then(|per_locale| per_locale.get(msgid))
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    lookup(locale)
-        .or_else(|| lookup("en"))
+    localize_msgid(game_content_catalog().as_ref(), locale, msgid)
+}
+
+fn localize_msgid(catalog: Option<&serde_json::Value>, locale: &str, msgid: &str) -> String {
+    catalog_lookup(catalog, locale, msgid)
+        .or_else(|| catalog_lookup(catalog, "en", msgid))
         .unwrap_or_else(|| msgid.to_owned())
+}
+
+/// Localized display name of a stage given its canonical (Japanese) name.
+///
+/// The world index names stages in Japanese while `game-content.json` is keyed
+/// by English msgid, so the canonical name is mapped back to its msgid through
+/// the `ja` entries first. Stages without a catalog entry keep the canonical
+/// name.
+fn localized_stage_name(
+    catalog: Option<&serde_json::Value>,
+    locale: &str,
+    canonical: &str,
+) -> String {
+    let msgid = catalog
+        .and_then(|value| value.get("ja"))
+        .and_then(serde_json::Value::as_object)
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|(_, text)| text.as_str() == Some(canonical))
+                .map(|(msgid, _)| msgid.as_str())
+        });
+    msgid.map_or_else(
+        || canonical.to_owned(),
+        |msgid| localize_msgid(catalog, locale, msgid),
+    )
 }
 
 /// Parsed `game-content.json`, read once: the file only changes when
@@ -594,6 +1297,139 @@ mod tests {
             Some("Two")
         );
         assert_eq!(canonical_stage_name(&hierarchy, "missing"), None);
+    }
+
+    #[test]
+    fn stage_location_reports_area_field_and_canonical_name() {
+        let hierarchy: WorldHierarchy = serde_json::from_str(
+            r#"{"areas":[{"id":"a1","name":"A","fields":[{"id":"f1","name":"F","stages":[{"id":"s1","name":"One"}]},{"id":"f2","name":"G","stages":[{"id":"s2","name":"Two"}]}]}]}"#,
+        )
+        .expect("world json");
+        assert_eq!(
+            stage_location(&hierarchy, "s2"),
+            Some(StageLocation {
+                area_id: "a1".to_owned(),
+                field_id: "f2".to_owned(),
+                name: "Two".to_owned(),
+            })
+        );
+        assert_eq!(stage_location(&hierarchy, "nope"), None);
+    }
+
+    fn stage_catalog() -> serde_json::Value {
+        serde_json::json!({
+            "en": {"Ryza’s Home": "Ryza’s Home"},
+            "id": {"Ryza’s Home": "Rumah Ryza"},
+            "ja": {"Ryza’s Home": "ライザの家", "Goat Pasture": "ヤギの放牧地"},
+            "zh": {"Ryza’s Home": "莱莎的家"}
+        })
+    }
+
+    #[test]
+    fn stage_name_localizes_the_japanese_canonical_name_per_locale() {
+        let catalog = stage_catalog();
+        for (locale, expected) in [
+            ("en", "Ryza’s Home"),
+            ("id", "Rumah Ryza"),
+            ("zh", "莱莎的家"),
+            ("ja", "ライザの家"),
+        ] {
+            assert_eq!(
+                localized_stage_name(Some(&catalog), locale, "ライザの家"),
+                expected,
+                "locale {locale}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_name_falls_back_to_english_then_canonical() {
+        let catalog = stage_catalog();
+        assert_eq!(
+            localized_stage_name(Some(&catalog), "zh", "ヤギの放牧地"),
+            "Goat Pasture",
+            "msgid known only in ja falls back to the English source text"
+        );
+        assert_eq!(
+            localized_stage_name(Some(&catalog), "en", "魔石の灯台"),
+            "魔石の灯台",
+            "unmapped stage keeps the canonical name"
+        );
+        assert_eq!(
+            localized_stage_name(None, "en", "ライザの家"),
+            "ライザの家",
+            "missing catalog keeps the canonical name"
+        );
+    }
+
+    #[test]
+    fn domain_snapshots_mirror_their_stores() {
+        let quests = QuestState {
+            chain_no: 3,
+            step: 2,
+            side: Some((4, 1)),
+            ..QuestState::default()
+        };
+        let quest_snapshot = QuestSnapshot::from(&quests);
+        assert_eq!(quest_snapshot.side_index, Some(4), "side quest pool index");
+        assert_eq!(quest_snapshot.side_step, 1, "side quest step");
+
+        let mut welcome = WelcomeState::default();
+        welcome.claimed.insert("a".to_owned(), true);
+        welcome.claimed.insert("b".to_owned(), false);
+        assert_eq!(
+            WelcomeSnapshot::from(&welcome).claimed,
+            vec!["a".to_owned()],
+            "only claimed groups are listed"
+        );
+
+        let session = SessionState::default();
+        let session_snapshot = SessionSnapshot::from(&session);
+        assert_eq!(session_snapshot.slots.len(), 3, "three save slots");
+        assert!(
+            session_snapshot.slots.iter().all(|slot| !slot.filled),
+            "fresh slots are empty"
+        );
+
+        let daily = DailyState {
+            streak: 5,
+            claimed_days: vec![0, 1],
+            ..DailyState::default()
+        };
+        assert_eq!(DailySnapshot::from(&daily).claimed_days, vec![0, 1]);
+
+        let onboarding = OnboardingState::default();
+        assert_eq!(OnboardingSnapshot::from(&onboarding).stage, "title");
+    }
+
+    #[test]
+    fn config_snapshot_omits_provider_secrets_and_mirrors_settings() {
+        let mut settings = Settings::default();
+        settings.app.lang = "id".to_owned();
+        settings.llm.api_key = "sk-secret".to_owned();
+        settings.profile.name = "Kai".to_owned();
+        let snapshot = ConfigSnapshot::from(&settings);
+        assert_eq!(snapshot.lang, "id", "language");
+        assert_eq!(snapshot.player_name, "Kai", "profile name");
+        assert!(
+            !format!("{snapshot:?}").contains("sk-secret"),
+            "api keys never reach the snapshot"
+        );
+    }
+
+    #[test]
+    fn game_snapshot_carries_inventory_bag_and_location() {
+        let game = GameState::default();
+        let location = StageLocation {
+            area_id: "area_01".to_owned(),
+            field_id: "field_001".to_owned(),
+            name: "ライザの家".to_owned(),
+        };
+        let snapshot = GameSnapshot::from_parts(&game, "stage_01_001_04", "Ryza’s Home", &location);
+        assert_eq!(snapshot.stage_name, "Ryza’s Home", "localized stage name");
+        assert_eq!(snapshot.area_id, "area_01", "area id");
+        assert_eq!(snapshot.bag_you, "normal", "default bag tier");
+        assert_eq!(snapshot.inventory.len(), game.inventory.len(), "inventory");
     }
 
     #[test]

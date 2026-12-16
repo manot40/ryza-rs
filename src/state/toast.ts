@@ -63,6 +63,17 @@ export const toast = {
   dismiss(id: string): void {
     if (manager.dismiss(id)) sync();
   },
+  /** Starts the exit of the newest toast still showing (a no-op when none is). */
+  dismissNewest(): void {
+    const mounted = manager.entries();
+    for (let index = mounted.length - 1; index >= 0; index--) {
+      const entry = mounted[index];
+      if (entry && manager.dismiss(entry.id)) {
+        sync();
+        return;
+      }
+    }
+  },
   /** Starts every toast's exit. */
   clear(): void {
     if (manager.dismissAll().length > 0) sync();

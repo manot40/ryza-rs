@@ -17,7 +17,7 @@ export function ToastHost() {
         placement="topCenter"
         class="w-full max-w-sm"
         onExpandedChange={({ expanded }) => toast.setPaused(expanded)}
-        onCancel={() => toast.clear()}
+        onCancel={() => toast.dismissNewest()}
       >
         <Each of={toastQueue()} key={(entry) => entry.id}>
           {(entry) => (

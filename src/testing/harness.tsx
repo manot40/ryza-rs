@@ -9,9 +9,15 @@ import { confirmDialog } from "../state/confirm";
 import { stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
+import { RyzaCore } from "core";
 
 function Harness() {
   const answer = signal("none");
+  const savedLang = signal("none");
+  // Persists a language in Rust only (no `setLocale`), as a previous run would have.
+  const saveLang = (lang: string) => {
+    void RyzaCore.setUiLanguage(lang).then(() => savedLang.set(lang));
+  };
   bindCoreState().catch((error: unknown) => toast.error(String(error)));
   return (
     <View class="flex-1">
@@ -20,6 +26,15 @@ function Harness() {
         <Text testID="stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
         </Text>
+        <Text testID="saved-lang" class="text-xs text-foreground">
+          saved-lang:{savedLang()}
+        </Text>
+        <Button variant="outline" size="sm" testID="probe-lang-id" onPress={() => saveLang("id")}>
+          <Text class="text-xs">Save id</Text>
+        </Button>
+        <Button variant="outline" size="sm" testID="probe-lang-en" onPress={() => saveLang("en")}>
+          <Text class="text-xs">Save en</Text>
+        </Button>
         <Text testID="confirm-answer" class="text-xs text-foreground">
           answer:{answer()}
         </Text>

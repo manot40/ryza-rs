@@ -17,7 +17,7 @@ export function TopBar(props: { compact: boolean }) {
   return (
     <View
       testID="top-bar"
-      class="h-14 flex-row items-center gap-2 px-2.5 pt-[env(safe-area-inset-top)]"
+      class="min-h-14 flex-row items-center gap-2 px-2.5 pt-[env(safe-area-inset-top)]"
       style={{ pointerEvents: "box-none" }}
     >
       <If when={props.compact}>

@@ -104,3 +104,20 @@ test("confirmDialog.ask resolves true on confirm and false on cancel", async () 
   await app.press("id:confirm-cancel");
   await app.waitFor("text:answer:no");
 });
+
+test("the persisted UI language is applied when the app starts", async () => {
+  const previous = await open("./harness.tsx", { width: 1280, height: 800, platform: "windows" });
+  await previous.waitFor("text:Character");
+  await previous.press("id:probe-lang-id");
+  await previous.waitFor("text:saved-lang:id");
+
+  const restarted = await open("./harness.tsx", { width: 1280, height: 800, platform: "windows" });
+  try {
+    await restarted.waitFor("text:Karakter", { timeout: 8000 });
+    expect(restarted.shows("text:Character")).toBe(false);
+  } finally {
+    // The language is persisted state: put it back for the other tests.
+    await restarted.press("id:probe-lang-en");
+    await restarted.waitFor("text:saved-lang:en");
+  }
+});
