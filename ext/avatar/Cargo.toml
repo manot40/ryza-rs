@@ -23,6 +23,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+# Already in the graph via wgpu-core; validates WGSL without a GPU adapter.
+naga = { version = "24", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

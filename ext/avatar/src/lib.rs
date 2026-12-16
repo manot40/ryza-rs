@@ -1,5 +1,5 @@
 //! Avatar stage crate: dual Spine 4.2 rigs, premultiplied texture upload, `.crf` store,
-//! procedural controllers, and bounding-box hit-testing.
+//! procedural controllers, bounding-box hit-testing, and the multi-pass Spine + rim renderer.
 
 /// Registered component name ("ryza.avatarStage").
 pub const AVATAR_STAGE_NAME: &str = "ryza.avatarStage";
@@ -19,11 +19,20 @@ pub use crfstore::{
     parse_crf_archive, png_size, safe_name, skeleton_version_ok, validate_crf,
 };
 pub use hit_test::{HitGeometry, HitTester};
+pub use renderer::rim::{RIM_TEXTURE_FORMAT, RimPass, RimUniforms, rim_color_rgb, rim_target_size};
+pub use renderer::spine_pass::{
+    BatchError, MeshInput, RigLayer, SpineBatch, SpineBatcher, SpineBlendMode, SpinePass,
+    SpineVertex, view_projection, view_projection_for,
+};
 pub use renderer::texture::{
     ATLAS_TEXTURE_FORMAT, AtlasTextureSlot, AtlasTextureUploader, CpuTexture, TextureError,
     apply_max_dim, atlas_bind_group_layout, atlas_sampler, decode_png_premultiplied,
     decode_png_straight_rgba8, downsample_2x2_premultiplied, png_dimensions,
     premultiply_rgba_in_place,
+};
+pub use renderer::{
+    AvatarRenderer, FrameParams, FrameReport, GpuContext, RendererConfig, RendererError,
+    SCENE_BACKGROUND_RGB, SCENE_CLEAR_COLOR,
 };
 pub use spine_rig::{
     DualRigStage, RigTexturePage, SCENE_CHARA_ROOT_BONE, SCENE_MID_BONE, SpineRig, SpineRigError,

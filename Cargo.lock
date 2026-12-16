@@ -140,6 +140,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "naga",
  "nsh-core",
  "png",
  "rusty_spine",
