@@ -870,7 +870,7 @@ impl AudioMixer {
         voice_speaking: Arc<AtomicBool>,
     ) -> AudioMixerResult<Self> {
         let channels = config.channels;
-        let sample_rate = config.sample_rate.0;
+        let sample_rate = config.sample_rate;
         let (control, consumer, core) =
             create_mixer_with_shared(sample_rate, channels, lipsync, voice_speaking);
         let stream = match format {
@@ -1046,7 +1046,7 @@ where
     let mut scratch = vec![0.0_f32; SCRATCH_FRAMES * channel_count];
     let stream = device
         .build_output_stream(
-            config,
+            *config,
             move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
                 while let Some(command) = consumer.try_pop() {
                     apply_command(&mut core, command);

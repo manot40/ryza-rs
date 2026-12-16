@@ -1189,7 +1189,7 @@ impl MicCapture {
             .map_err(|error| CaptureError::Device(error.to_string()))?;
         let sample_format = supported.sample_format();
         let config = supported.config();
-        let sample_rate = config.sample_rate.0;
+        let sample_rate = config.sample_rate;
         let channels = usize::from(config.channels);
         let ring_capacity = (usize::try_from(sample_rate).unwrap_or(48_000) / 2).max(4096);
         let ring = HeapRb::<f32>::new(ring_capacity);
@@ -1261,7 +1261,7 @@ where
     let scale = channels as f32;
     let stream = device
         .build_input_stream(
-            config,
+            *config,
             move |data: &[T], _info: &cpal::InputCallbackInfo| {
                 for frame in data.chunks_exact(channels) {
                     let mut sum = 0.0_f32;

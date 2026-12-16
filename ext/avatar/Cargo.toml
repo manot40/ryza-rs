@@ -21,12 +21,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# wgpu-hal 24 builds against gpu-allocator's windows 0.58 types, while cpal 0.15
-# pins windows 0.54. This explicit edge stops fresh resolution from unifying
-# gpu-allocator onto 0.54; Cargo keeps both windows versions side by side.
-[target.'cfg(windows)'.dependencies]
-windows = "0.58"
-
 [dev-dependencies]
 tempfile = "3"
 
