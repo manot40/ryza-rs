@@ -4,8 +4,19 @@
 // `pointerEvents: "box-none"`: children take presses, empty space passes taps and
 // drags through to the stage's own hit-testing.
 import { platform, View, windowSize } from "nsh";
+import { BackHandler } from "nsh/mobile";
 import { AvatarStage } from "../AvatarStage";
-import { activeView, shell, timeOfDayCode } from "../../state/app-state";
+import {
+  activeOverlay,
+  activeSheet,
+  activeView,
+  closeOverlay,
+  closeSheet,
+  drawerOpen,
+  setView,
+  shell,
+  timeOfDayCode,
+} from "../../state/app-state";
 import { stage } from "../../state/stage-handle";
 import { renderView } from "../../views/registry";
 import { ConfirmHost } from "./ConfirmHost";
@@ -23,6 +34,27 @@ const PASS_THROUGH = { pointerEvents: "box-none" } as const;
 
 export function AppShell() {
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
+
+  // Android hardware/gesture back: unwind transient UI before leaving the app.
+  BackHandler.on("press", () => {
+    if (activeOverlay()) {
+      closeOverlay();
+      return true;
+    }
+    if (activeSheet()) {
+      closeSheet();
+      return true;
+    }
+    if (drawerOpen()) {
+      drawerOpen.set(false);
+      return true;
+    }
+    if (activeView() !== "talk") {
+      setView("talk");
+      return true;
+    }
+    return false;
+  });
   return (
     <View testID="app-shell" class="flex-1 bg-background">
       <AvatarStage
@@ -55,7 +87,9 @@ export function AppShell() {
           </If>
         </View>
       </View>
-      <Drawer />
+      <If when={!wide()}>
+        <Drawer />
+      </If>
       <QuickSheetHost />
       <ToastHost />
       <ConfirmHost />

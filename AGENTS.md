@@ -21,7 +21,7 @@ is authoritative for planned deviations.
 | `ext/shared/` | Internal Rust path crate (not exported to TSX): `AssetStore`, `LipSyncBus`, shared domain enums |
 | `ext/core/` | `#[native_module("core")]`: atomic JSON state stores, AI streaming/parsers, TTS/STT, 4-bus `cpal`+`symphonia` audio |
 | `ext/avatar/` | `#[native_module("avatar")]` + `#[native_components(...)]`: `"ryza.avatarStage"`, dual `rusty_spine` 4.2, 2-pass `wgpu` + `rim.wgsl`, `FramePresenter`, `.crf` custom outfits |
-| `src/` | NSH TSX UI (`App.tsx`, `ui/` styled controls over `nsh/base`, `state/` ephemeral UI signals, `components/` (`AvatarStage`, `chrome/` shell), `views/` route registry, `testing/` headless shell harness + tests, `i18n/`; `loop/` arrives in Task 4.2) |
+| `src/` | NSH TSX UI (`App.tsx`, `ui/` styled controls over `nsh/base`, `state/` ephemeral UI signals, `components/` (`AvatarStage`, `shell/`), `views/` route registry, `testing/` headless shell harness + tests, `i18n/`; `loop/` arrives in Task 4.2) |
 | `locales/` | Committed `rust-i18n` YAML catalogs (`en.yml`, `id.yml`, `ja.yml`, `zh.yml`) auto-loaded by `nsh/i18n` |
 | `.assets/` | Git-ignored 633.5 MB raw Spine 4.2 rigs/scenes, `.m4a`/`.wav` audio, `.env.json` lip-sync, world maps, `_index/` |
 | `Config.toml` | Git-ignored dev-only provider presets (read only under `#[cfg(debug_assertions)]`) |

@@ -3,7 +3,7 @@
 // Opened by `shell.test.tsx`; never imported by the app.
 import { signal, Text, View, mount } from "nsh";
 import { Window } from "nsh/desktop";
-import { AppShell } from "../components/chrome/AppShell";
+import { AppShell } from "../components/shell/AppShell";
 import { bindCoreState } from "../state/app-state";
 import { confirmDialog } from "../state/confirm";
 import { stageMounts } from "../state/stage-handle";

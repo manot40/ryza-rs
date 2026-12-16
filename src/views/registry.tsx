@@ -4,7 +4,7 @@
 import type { JSX } from "nsh";
 import { Text, View } from "nsh";
 import { t } from "../i18n";
-import { NAV } from "../components/chrome/nav";
+import { NAV } from "../components/shell/nav";
 import type { AppView } from "../state/app-state";
 import { Icon } from "../ui";
 
