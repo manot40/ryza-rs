@@ -199,10 +199,10 @@ pub fn safe_name(path: &str) -> Result<String, CrfError> {
         reason,
     })?;
     let name = path.rsplit('/').next().unwrap_or(path);
-    if name.is_empty() {
+    if name.is_empty() || name == "." {
         return Err(CrfError::InvalidEntryName {
             name: path.to_owned(),
-            reason: "empty filename",
+            reason: "empty or dot filename",
         });
     }
     Ok(name.to_owned())
@@ -228,16 +228,7 @@ pub fn skeleton_version_ok(bytes: &[u8]) -> bool {
 /// Reads PNG width and height from the IHDR chunk.
 #[must_use]
 pub fn png_size(png_bytes: &[u8]) -> Option<(u32, u32)> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if png_bytes.len() < 24
-        || png_bytes.get(..8) != Some(SIGNATURE.as_slice())
-        || png_bytes.get(12..16) != Some(b"IHDR".as_slice())
-    {
-        return None;
-    }
-    let width = u32::from_be_bytes(png_bytes.get(16..20)?.try_into().ok()?);
-    let height = u32::from_be_bytes(png_bytes.get(20..24)?.try_into().ok()?);
-    Some((width, height))
+    crate::renderer::texture::png_dimensions(png_bytes)
 }
 
 /// Validates a file map extracted from a `.crf` archive (legacy `validateCrf`).
@@ -708,9 +699,10 @@ fn strip_extension<'a>(name: &'a str, ext: &str) -> Option<&'a str> {
 }
 
 fn is_asset_name(name: &str) -> bool {
-    ["atlas", "png", "skel", "json"]
-        .iter()
-        .any(|ext| has_extension(name, ext))
+    !name.eq_ignore_ascii_case(MANIFEST_FILE)
+        && ["atlas", "png", "skel", "json"]
+            .iter()
+            .any(|ext| has_extension(name, ext))
 }
 
 fn parse_atlas_size(text: &str) -> Option<(u32, u32)> {

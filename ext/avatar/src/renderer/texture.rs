@@ -10,7 +10,12 @@ use png::{BitDepth, ColorType, Transformations};
 use thiserror::Error;
 
 /// GPU texture format shared by every premultiplied atlas page.
-pub const ATLAS_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+///
+/// Uses linear-sampling `Rgba8Unorm` (not `Rgba8UnormSrgb`) because
+/// [`premultiply_rgba_in_place`] premultiplies sRGB bytes directly to match legacy `PixiJS`;
+/// hardware sRGB decode would turn `(c * a)` into `c^2.2 * a^2.2` and darken semi-transparent
+/// fringes.
+pub const ATLAS_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Errors from decoding, premultiplying, downsampling, or uploading PNG textures.
 #[derive(Debug, Error)]
