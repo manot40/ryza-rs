@@ -29,7 +29,7 @@ use serde_json::Value;
 use super::offscreen::{CpuFrame, FrameExchange, OffscreenPresenter};
 use super::{EventSink, PointerInput, StageEvent, StageHandle, StageMsg, StageProps, StageSize};
 use crate::AVATAR_STAGE_NAME;
-use crate::renderer::{SCENE_CLEAR_COLOR, create_instance};
+use crate::renderer::{SCENE_CLEAR_COLOR, shared_instance};
 
 /// Registers `"ryza.avatarStage"` on an NSH Windows view.
 pub fn register(components: &Components) {
@@ -69,7 +69,7 @@ impl WindowsStage {
         let presenter_exchange = Arc::clone(&exchange);
         let redraw = cx.clone();
         let handle = StageHandle::spawn(
-            create_instance(),
+            shared_instance(),
             move || {
                 let presenter =
                     OffscreenPresenter::new(presenter_exchange, move || redraw.redraw());

@@ -22,7 +22,7 @@ mod tests;
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, Wake, Waker};
 
 use glam::Mat4;
@@ -95,14 +95,24 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Creates a `wgpu` instance restricted to [`RENDER_BACKENDS`].
+/// The process-wide `wgpu` instance, restricted to [`RENDER_BACKENDS`].
+///
+/// Every stage (and every GPU test) clones this one instance instead of creating its
+/// own. The Vulkan loader is not safe against one thread creating or destroying a
+/// `VkInstance` while another calls `vkSetDebugUtilsObjectNameEXT` (which `wgpu-hal`
+/// does for every labelled object in debug builds): parallel `renderer::tests`
+/// segfaulted inside `libvulkan.so` (loader 1.4.341) that way. One instance that lives
+/// for the whole process removes the race and the per-stage instance setup.
 #[must_use]
-pub fn create_instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: RENDER_BACKENDS,
-        flags: wgpu::InstanceFlags::from_build_config().with_env(),
-        backend_options: wgpu::BackendOptions::default(),
-    })
+pub fn shared_instance() -> wgpu::Instance {
+    static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
+        wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: RENDER_BACKENDS,
+            flags: wgpu::InstanceFlags::from_build_config().with_env(),
+            backend_options: wgpu::BackendOptions::default(),
+        })
+    });
+    INSTANCE.clone()
 }
 
 /// Chooses the Pass 1 sample count for a format.
@@ -189,7 +199,7 @@ impl GpuContext {
     ///
     /// See [`GpuContext::new_blocking`].
     pub fn new_headless() -> Result<Self, RendererError> {
-        Self::new_blocking(create_instance(), None)
+        Self::new_blocking(shared_instance(), None)
     }
 
     /// The Pass 1 sample count this device supports for `format`, honouring `requested`

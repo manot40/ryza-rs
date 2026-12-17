@@ -803,7 +803,7 @@ fn render_thread_reports_ready_renders_frames_and_rejects_bad_commands() {
     let presenter_exchange = Arc::clone(&exchange);
     let (frame_tx, frame_rx) = mpsc::channel();
     let handle = StageHandle::spawn(
-        crate::renderer::create_instance(),
+        crate::renderer::shared_instance(),
         move || {
             let presenter = OffscreenPresenter::new(presenter_exchange, move || {
                 let _ = frame_tx.send(());

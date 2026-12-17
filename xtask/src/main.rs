@@ -4,6 +4,7 @@
 //! `thiserror`, and this crate is never a library dependency.
 
 mod android_dev;
+mod check_nsh;
 mod import_legacy;
 mod migrate_locales;
 mod package;
@@ -14,7 +15,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 
 fn usage() -> &'static str {
-    "usage:\n  cargo xtask import-legacy --from <legacy-dir> [--assets <dir>] [--force]\n  cargo xtask migrate-locales --from <legacy-dir> [--out <locales-dir>] [--game-content-out <path>]\n  cargo xtask push-assets-android [--assets <dir>] [--package <android-id>]\n  cargo xtask package --target <windows|macos|linux|android>"
+    "usage:\n  cargo xtask import-legacy --from <legacy-dir> [--assets <dir>] [--force]\n  cargo xtask migrate-locales --from <legacy-dir> [--out <locales-dir>] [--game-content-out <path>]\n  cargo xtask push-assets-android [--assets <dir>] [--package <android-id>]\n  cargo xtask package --target <windows|macos|linux|android>\n  cargo xtask check-nsh"
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -59,6 +60,7 @@ fn run() -> Result<()> {
             android_dev::run(&assets, &package)
         }
         "package" => package::run(&args),
+        "check-nsh" => check_nsh::run(),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())

@@ -9,7 +9,7 @@
   "rust": ["ext/core", "ext/avatar"],
   "window": {
     "title": "Ryza AI",
-    "defaultSize": { "width": 540, "height": 960 },
+    "defaultSize": { "width": 468, "height": 768 },
     "minSize": { "width": 390, "height": 640 }
   },
   "android": {

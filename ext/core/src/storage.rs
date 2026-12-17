@@ -129,10 +129,10 @@ impl JsonStore {
         // Best-effort directory fsync so the rename itself survives a crash
         // (unsupported on some platforms; the file data is already synced).
         #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            if let Ok(dir_file) = std::fs::File::open(parent) {
-                let _ = dir_file.sync_all();
-            }
+        if let Some(parent) = path.parent()
+            && let Ok(dir_file) = std::fs::File::open(parent)
+        {
+            let _ = dir_file.sync_all();
         }
         Ok(())
     }

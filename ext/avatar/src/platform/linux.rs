@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::offscreen::{FrameExchange, OffscreenPresenter};
 use super::{EventSink, PointerInput, StageEvent, StageHandle, StageMsg, StageProps, StageSize};
 use crate::AVATAR_STAGE_NAME;
-use crate::renderer::create_instance;
+use crate::renderer::shared_instance;
 
 /// Registers `"ryza.avatarStage"` on an NSH Linux view.
 pub fn register(components: &Components) {
@@ -70,7 +70,7 @@ impl LinuxStage {
         let exchange = FrameExchange::new();
         let presenter_exchange = Arc::clone(&exchange);
         let spawned = StageHandle::spawn(
-            create_instance(),
+            shared_instance(),
             move || {
                 // GTK polls on its frame clock; nothing to wake.
                 let presenter = OffscreenPresenter::new(presenter_exchange, || {});

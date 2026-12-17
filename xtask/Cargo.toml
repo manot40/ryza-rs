@@ -3,7 +3,7 @@ name = "xtask"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "ryza-rs pure-Rust tooling: import-legacy, migrate-locales, push-assets-android, package"
+description = "ryza-rs pure-Rust tooling: import-legacy, migrate-locales, push-assets-android, package, check-nsh"
 
 [dependencies]
 anyhow = "1.0"

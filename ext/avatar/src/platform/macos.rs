@@ -23,7 +23,7 @@ use wgpu::rwh::{AppKitDisplayHandle, AppKitWindowHandle, RawDisplayHandle, RawWi
 use super::surface::{SurfaceMsg, SurfacePresenter};
 use super::{EventSink, PointerInput, StageEvent, StageHandle, StageMsg, StageProps, StageSize};
 use crate::AVATAR_STAGE_NAME;
-use crate::renderer::create_instance;
+use crate::renderer::shared_instance;
 
 /// Registers `"ryza.avatarStage"` on an NSH macOS view.
 pub fn register(components: &Components) {
@@ -197,7 +197,7 @@ impl MacStage {
         let view: Retained<StageView> =
             unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
 
-        let instance = create_instance();
+        let instance = shared_instance();
         let surface = Self::surface(&instance, &view);
         if let Err(err) = &surface {
             ContextSink(cx.clone()).emit(&StageEvent::Error {

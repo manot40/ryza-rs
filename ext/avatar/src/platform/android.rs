@@ -32,7 +32,7 @@ use wgpu::rwh::{AndroidDisplayHandle, AndroidNdkWindowHandle, RawDisplayHandle, 
 use super::surface::{SurfaceMsg, SurfacePresenter};
 use super::{EventSink, PointerInput, StageEvent, StageHandle, StageMsg, StageProps, StageSize};
 use crate::AVATAR_STAGE_NAME;
-use crate::renderer::create_instance;
+use crate::renderer::shared_instance;
 use crate::types::MaxFps;
 
 /// Longest `surfaceDestroyed` waits for the render thread to drop the surface.
@@ -272,7 +272,7 @@ struct AndroidStage {
 
 impl AndroidStage {
     fn new(cx: &ComponentContext) -> JniResult<Self> {
-        let instance = create_instance();
+        let instance = shared_instance();
         let context = cx.android_context().clone();
         let (view, shared, callbacks, assets) = cx.with_env(|env| {
             let density = env

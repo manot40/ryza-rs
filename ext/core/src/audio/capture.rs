@@ -160,7 +160,7 @@ impl MicPermissionGate for PlatformPermissionGate {
 
 /// Android JNI permission bridge placeholder.
 ///
-/// The NSH 0.9 runtime does not expose a generic runtime permission API, so
+/// The NSH 0.10 runtime does not expose a generic runtime permission API, so
 /// this module isolates the two `ActivityCompat` JNI hooks
 /// (`checkSelfPermission` / `requestPermissions`). The settings
 /// fallback is wired through `nsh_core::mobile::open_app_settings`.
