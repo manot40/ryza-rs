@@ -8,7 +8,9 @@
 pub mod ai;
 pub mod audio;
 pub mod dev_config;
+pub mod journal;
 pub mod nsh_exports;
+pub mod rpg;
 pub mod state;
 pub mod storage;
 pub mod talk;
@@ -23,6 +25,9 @@ fn native(registry: &mut Registry) {
     registry.module::<ai::llm::RyzaAi>();
     registry.module::<audio::RyzaAudio>();
     registry.module::<talk::RyzaTalk>();
+    registry.module::<rpg::RyzaRpg>();
+    registry.module::<journal::RyzaJournal>();
+    registry.fake("ryza-audio", std::sync::Arc::new(audio::HeadlessAudio));
 }
 
 use serde::{Deserialize, Serialize};

@@ -36,7 +36,7 @@ use crate::ai::parsers::StateDelta;
 use crate::ai::prompt::{PromptContext, ScreenTags, compile_system_prompt};
 use crate::ai::providers::ProviderKind;
 use crate::audio::decoder::decode_bytes;
-use crate::audio::mixer::{AudioMixer, Clip};
+use crate::audio::mixer::{AudioMixer, Clip, MixerControl};
 use crate::audio::voice_player::{PlaybackFx, VoiceSink};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
@@ -440,8 +440,16 @@ pub fn record_turn(
         // A no-op unless the current chain quest is a `talk` quest; the
         // legacy loop advanced it only when `<state>` did not report quests.
         stores.quests.progress_event("talk");
+        stores.quests.progress_side("talk");
         changed.quests = true;
     }
+    // Welcome missions count completed conversations.
+    *stores
+        .game
+        .welcome_activity
+        .entry("talk".to_owned())
+        .or_insert(0) += 1;
+    changed.game = true;
     (ids, changed)
 }
 
@@ -529,7 +537,7 @@ fn commit(stores: TurnStores, changed: Changed) -> Result<(), TalkError> {
 
 /// World hierarchy + NPC placement for prompt scoping and stage validation,
 /// read once; `None` when the assets are not on disk (tests, CI).
-fn world_data() -> Option<&'static WorldData> {
+pub(crate) fn world_data() -> Option<&'static WorldData> {
     static WORLD: OnceLock<Option<WorldData>> = OnceLock::new();
     WORLD
         .get_or_init(|| {
@@ -689,8 +697,13 @@ thread_local! {
     static MIXER: RefCell<Option<AudioMixer>> = const { RefCell::new(None) };
 }
 
-/// The Voice-bus output, opening the default device on first use.
-fn voice_output(mode: &str) -> Option<SpeechOutput> {
+/// The mixer's `Send + Sync` control, opening the default output device on
+/// first use; `None` when no audio output is available, or under the
+/// headless driver ([`crate::audio::HeadlessAudio`]).
+pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
+    if crate::audio::headless() {
+        return None;
+    }
     MIXER.with(|cell| {
         let mut mixer = cell.borrow_mut();
         if mixer.is_none() {
@@ -702,14 +715,25 @@ fn voice_output(mode: &str) -> Option<SpeechOutput> {
                 }
             }
         }
-        let control = mixer.as_ref()?.control();
-        let sample_rate = control.sample_rate();
-        Some(SpeechOutput {
-            sink: control,
-            sample_rate,
-            fx: PlaybackFx::for_mode(mode),
-        })
+        mixer.as_ref().map(AudioMixer::control)
     })
+}
+
+/// The Voice-bus output, opening the default device on first use.
+fn voice_output(mode: &str) -> Option<SpeechOutput> {
+    let control = mixer_control()?;
+    let sample_rate = control.sample_rate();
+    Some(SpeechOutput {
+        sink: control,
+        sample_rate,
+        fx: PlaybackFx::for_mode(mode),
+    })
+}
+
+/// Silences the talk speech pipeline (if any) before another Voice-bus clip
+/// plays (a celebration line).
+pub(crate) fn interrupt_speech() {
+    stop_active_speech();
 }
 
 /// The shared synthesis queue (HTTP backend + disk cache under the app data dir).
@@ -857,6 +881,15 @@ impl RyzaTalk {
         let mut stores = live_stores();
         let (ids, changed) = record_turn(&mut stores, &record, now_ms());
         commit(stores, changed)?;
+        if !ids.reply_id.is_empty()
+            && !global::<crate::state::misc::WelcomeState>()
+                .with(|welcome| welcome.milestones.get("talk").copied().unwrap_or(false))
+        {
+            crate::nsh_exports::transact(|stores| {
+                stores.welcome.mark_milestone("talk");
+                Ok(())
+            })?;
+        }
         Ok(ids)
     }
 

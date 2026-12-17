@@ -5,6 +5,8 @@
 // drags through to the stage's own hit-testing.
 import { platform, View, windowSize } from "nsh";
 import { BackHandler } from "nsh/mobile";
+import { RyzaRpg } from "core";
+import { announceVariantMiss } from "../../views/CharaView";
 import { AvatarStage } from "../AvatarStage";
 import {
   activeOverlay,
@@ -61,7 +63,7 @@ export function AppShell() {
         testID="avatar-stage"
         class="absolute inset-0"
         ref={stage.attach}
-        skinId={shell().skin || undefined}
+        skinId={shell().stageSkin || shell().skin || undefined}
         sceneKey={shell().stage || undefined}
         atlasVariant={shell().nsfwActive ? "nsfw" : "default"}
         timeOfDay={timeOfDayCode(shell().tod)}
@@ -72,6 +74,8 @@ export function AppShell() {
         hidden={stage.state().hidden}
         interactive={stage.state().interactive}
         maxFps={platform.os === "android" ? "60" : "native"}
+        onVariantMiss={announceVariantMiss}
+        onTapZone={() => void RyzaRpg.recordTouch().catch(() => undefined)}
       />
       <View class="absolute inset-0 flex-row" style={PASS_THROUGH}>
         <If when={wide()}>

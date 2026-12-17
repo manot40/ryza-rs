@@ -7,7 +7,7 @@ pub mod listen;
 pub mod mixer;
 pub mod voice_player;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use nsh_core::prelude::*;
@@ -91,6 +91,53 @@ pub fn shared_voice_speaking() -> Arc<AtomicBool> {
 pub fn shared_mic_meter() -> &'static MicLevelMeter {
     static METER: OnceLock<MicLevelMeter> = OnceLock::new();
     METER.get_or_init(MicLevelMeter::new)
+}
+
+/// Set by [`HeadlessAudio`] when the headless driver (`nsh test`) runs the
+/// app: the mixer then never opens an output device (a real `cpal` stream
+/// owned by the engine thread outlives the test's thread-local teardown).
+static HEADLESS: AtomicBool = AtomicBool::new(false);
+static SFX_REQUESTS: AtomicU32 = AtomicU32::new(0);
+static VOICE_REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+/// True while the headless driver runs the app (no audio device is opened).
+#[must_use]
+pub fn headless() -> bool {
+    HEADLESS.load(Ordering::Relaxed)
+}
+
+/// Counts a celebration-sound request (`sfx` or `voice`) for the headless fake.
+pub(crate) fn note_request(voice: bool) {
+    let counter = if voice {
+        &VOICE_REQUESTS
+    } else {
+        &SFX_REQUESTS
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+/// The `ryza-audio` fake for headless runs: disables the output device and
+/// answers `counts` with the celebration sounds requested since install
+/// (`{"sfx": n, "voice": n}`).
+#[derive(Debug, Default)]
+pub struct HeadlessAudio;
+
+impl nsh_core::fake::Fake for HeadlessAudio {
+    fn install(&self) {
+        HEADLESS.store(true, Ordering::Relaxed);
+        SFX_REQUESTS.store(0, Ordering::Relaxed);
+        VOICE_REQUESTS.store(0, Ordering::Relaxed);
+    }
+
+    fn call(&self, method: &str, _args: &[serde_json::Value]) -> Result<serde_json::Value, String> {
+        match method {
+            "counts" => Ok(serde_json::json!({
+                "sfx": SFX_REQUESTS.load(Ordering::Relaxed),
+                "voice": VOICE_REQUESTS.load(Ordering::Relaxed),
+            })),
+            other => Err(format!("ryza-audio has no fake method {other:?}")),
+        }
+    }
 }
 
 /// The `RyzaAudio` NSH module: zero-JS-turn mic meter binding and lock-free

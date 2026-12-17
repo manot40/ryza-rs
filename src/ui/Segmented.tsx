@@ -1,0 +1,51 @@
+// A short row of mutually exclusive choices (view sections, filters):
+// `nsh/base`'s Tabs/Tab (roles, arrow keys) with a sliding pill indicator.
+import { Text } from "nsh";
+import { Tab, Tabs } from "nsh/base";
+
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+  testID?: string;
+}
+
+export interface SegmentedProps<T extends string> {
+  value: T;
+  options: readonly SegmentedOption<T>[];
+  /** What screen readers call the group. */
+  accessibilityLabel: string;
+  testID?: string;
+  onChange: (value: T) => void;
+}
+
+/** A segmented control; the caller owns `value`. */
+export function Segmented<T extends string>(props: SegmentedProps<T>) {
+  return (
+    <Tabs
+      testID={props.testID}
+      orientation="horizontal"
+      accessibilityLabel={props.accessibilityLabel}
+      indicatorClass="inset-y-0.5 rounded-(--radius) bg-primary transition-all"
+      class="flex-row rounded-(--radius) border border-border bg-card p-0.5"
+    >
+      <Each of={[...props.options]}>
+        {(option) => (
+          <Tab
+            testID={option().testID}
+            selected={option().value === props.value}
+            onPress={() => props.onChange(option().value)}
+            class="h-8 flex-1 items-center justify-center rounded-(--radius) px-2 focus-visible:border-ring"
+          >
+            <Text
+              class={`text-xs font-medium ${
+                option().value === props.value ? "text-primary-foreground" : "text-muted-foreground"
+              }`}
+            >
+              {option().label}
+            </Text>
+          </Tab>
+        )}
+      </Each>
+    </Tabs>
+  );
+}

@@ -6,3 +6,5 @@ export { Sheet } from "./Sheet";
 export { Disclosure, type DisclosureProps } from "./Disclosure";
 export { Markdown } from "./Markdown";
 export { TextField, type TextFieldProps } from "./TextField";
+export { Segmented, type SegmentedOption, type SegmentedProps } from "./Segmented";
+export { Switch, type SwitchProps } from "./Switch";

@@ -84,6 +84,17 @@ pub struct GameSnapshot {
     pub field_id: String,
     /// World area id containing the current stage (empty when unknown).
     pub area_id: String,
+    /// Welcome-mission activity counters (`talk`, `touch`, `mission_clear`, `login_bonus`).
+    pub welcome_activity: Vec<ActivityCount>,
+}
+
+/// One welcome-mission activity counter.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct ActivityCount {
+    /// Activity key.
+    pub id: String,
+    /// How many times it happened.
+    pub count: u32,
 }
 
 impl GameSnapshot {
@@ -112,6 +123,14 @@ impl GameSnapshot {
             stage_name: stage_name.to_owned(),
             field_id: location.field_id.clone(),
             area_id: location.area_id.clone(),
+            welcome_activity: game
+                .welcome_activity
+                .iter()
+                .map(|(id, count)| ActivityCount {
+                    id: id.clone(),
+                    count: *count,
+                })
+                .collect(),
         }
     }
 }
@@ -175,6 +194,10 @@ pub struct ShellSnapshot {
     pub skin: String,
     /// Avatar posture id.
     pub posture: String,
+    /// Skin id the avatar stage loads: the outfit plus the rig suffix of the
+    /// current posture (`_99` standing, `_01` sitting) when the bundled skin
+    /// index ships that rig, else the outfit id itself.
+    pub stage_skin: String,
     /// Conversation mode (`chat`, `story`, `asmr`, `immersive`).
     pub mode: String,
     /// In-game day counter.
@@ -206,6 +229,7 @@ impl ShellSnapshot {
             tod: TimeOfDay::parse(&settings.state.tod).code().to_owned(),
             skin: settings.state.skin.clone(),
             posture: settings.state.posture.clone(),
+            stage_skin: settings.state.skin.clone(),
             mode: settings.state.mode.clone(),
             day: settings.state.day,
             rim: settings.app.rim,
@@ -729,10 +753,15 @@ pub(crate) fn publish_derived() {
     };
     let game = global::<GameState>()
         .with(|game| GameSnapshot::from_parts(game, &settings.state.stage, &stage_name, &location));
-    let shell = global::<GameState>().with(|game| {
+    let mut shell = global::<GameState>().with(|game| {
         global::<NsfwState>()
             .with(|nsfw| ShellSnapshot::from_parts(&settings, game, nsfw, stage_name))
     });
+    shell.stage_skin = stage_skin_id(
+        &settings.state.skin,
+        &settings.state.posture,
+        crate::rpg::skin_rig_ids(),
+    );
     global::<GameSnapshot>().set(game);
     global::<ShellSnapshot>().set(shell);
     global::<ConfigSnapshot>().set(ConfigSnapshot::from(&settings));
@@ -750,6 +779,93 @@ fn update_settings(edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
     global::<Settings>().set(next);
     publish_derived();
     Ok(())
+}
+
+/// Runs `op` on a copy of every store, persists the stores it changed, and
+/// only then commits them to the live signals and republishes their
+/// snapshots (plus the derived shell/game/config ones when settings, game or
+/// nsfw changed). A failed `op` or write leaves memory unchanged.
+///
+/// # Errors
+///
+/// Returns `op`'s error, or the storage error of the first failed write.
+pub(crate) fn transact<T>(
+    op: impl FnOnce(&mut SaveSnapshot) -> Result<T, String>,
+) -> Result<T, String> {
+    ensure_initialized();
+    let before = snapshot_all();
+    let mut after = before.clone();
+    let value = op(&mut after)?;
+    persist_changed_snapshot(&store(), &before, &after)?;
+    publish_changed(&before, after);
+    Ok(value)
+}
+
+/// Commits the stores that differ between `before` and `after` to their live
+/// signals and republishes their snapshots.
+fn publish_changed(before: &SaveSnapshot, after: SaveSnapshot) {
+    let derived =
+        before.settings != after.settings || before.game != after.game || before.nsfw != after.nsfw;
+    let lang = (before.settings.app.lang != after.settings.app.lang)
+        .then(|| after.settings.app.lang.clone());
+    macro_rules! each {
+        ($($field:ident: $state:ty => $snap:ty),+ $(,)?) => {
+            $(
+                if before.$field != after.$field {
+                    global::<$snap>().set(<$snap>::from(&after.$field));
+                    global::<$state>().set(after.$field);
+                }
+            )+
+        };
+    }
+    if before.nsfw != after.nsfw {
+        global::<NsfwSnapshot>().set(NsfwSnapshot::from(&after.nsfw));
+        global::<NsfwState>().set(after.nsfw);
+    }
+    each! {
+        quests: QuestState => QuestSnapshot,
+        memory: MemoryState => MemorySnapshot,
+        longmem: LongMemState => LongMemSnapshot,
+        session: SessionState => SessionSnapshot,
+        alarms: AlarmState => AlarmSnapshot,
+        daily: DailyState => DailySnapshot,
+        welcome: WelcomeState => WelcomeSnapshot,
+        onboarding: OnboardingState => OnboardingSnapshot,
+    }
+    if before.settings != after.settings {
+        global::<Settings>().set(after.settings);
+    }
+    if before.game != after.game {
+        global::<GameState>().set(after.game);
+    }
+    if let Some(lang) = lang {
+        global::<String>().set(lang);
+    }
+    if derived {
+        publish_derived();
+    }
+}
+
+/// Skin id the avatar stage loads for `skin` in `posture`: the outfit with
+/// the posture's rig suffix when `rigs` (the bundled skin index ids) ships
+/// it, else `skin` unchanged (imported outfits, missing assets).
+#[must_use]
+pub(crate) fn stage_skin_id(skin: &str, posture: &str, rigs: &[String]) -> String {
+    let outfit = skin
+        .strip_suffix("_01")
+        .or_else(|| skin.strip_suffix("_99"))
+        .unwrap_or(skin);
+    let suffix = if posture.contains("sit") {
+        "_01"
+    } else {
+        "_99"
+    };
+    let candidate = format!("{outfit}{suffix}");
+    if rigs.contains(&candidate) {
+        candidate
+    } else {
+        skin.to_owned()
+    }
 }
 
 fn publish_snapshot(snapshot: &SaveSnapshot) {
@@ -1090,20 +1206,30 @@ impl RyzaCore {
         update_settings(|settings| settings.state.stage = stage)
     }
 
-    /// Equips the outfit `skin_id`, persists it, and republishes the shell
-    /// snapshot. Rejects an empty id.
+    /// Equips the outfit `skin_id` (its posture rig suffix is stripped; the
+    /// posture setting picks the rig), marks the welcome `skin` milestone,
+    /// persists both, and republishes the shell and welcome snapshots.
+    /// Rejects an empty id.
     ///
     /// # Errors
     ///
-    /// Rejects on an empty id, or when `config.json` cannot be written (the
-    /// live state is then unchanged).
+    /// Rejects on an empty id, or when a store cannot be written (the live
+    /// state is then unchanged).
     pub fn set_skin(skin_id: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        ensure_initialized();
-        let skin = skin_id.trim().to_owned();
+        let trimmed = skin_id.trim();
+        let skin = trimmed
+            .strip_suffix("_01")
+            .or_else(|| trimmed.strip_suffix("_99"))
+            .unwrap_or(trimmed)
+            .to_owned();
         if skin.is_empty() {
             return Err("skin id is empty".to_owned());
         }
-        update_settings(|settings| settings.state.skin = skin)
+        transact(|stores| {
+            stores.settings.state.skin = skin;
+            stores.welcome.mark_milestone("skin");
+            Ok(())
+        })
     }
 
     /// Nsfw toggle accessor.
@@ -1246,6 +1372,13 @@ fn localized_stage_name(
         || canonical.to_owned(),
         |msgid| localize_msgid(catalog, locale, msgid),
     )
+}
+
+/// Localized display text for a canonical (Japanese) game string (stage,
+/// area, quest or item names) in `locale`, else the canonical text.
+#[must_use]
+pub(crate) fn localize_canonical(locale: &str, canonical: &str) -> String {
+    localized_stage_name(game_content_catalog().as_ref(), locale, canonical)
 }
 
 /// Parsed `game-content.json`, read once: the file only changes when

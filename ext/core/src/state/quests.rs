@@ -211,6 +211,13 @@ pub fn reward_for(no: u32) -> QuestReward {
     }
 }
 
+/// Reward for clearing a side quest (legacy `startNo` pool reward,
+/// `exp = 30 + 8*15`, `money = 20 + 8*20`).
+pub const SIDE_REWARD: QuestReward = QuestReward {
+    exp: 30 + 8 * 15,
+    money: 20 + 8 * 20,
+};
+
 /// Area loot tables: item ids findable per area.
 #[must_use]
 pub fn area_loot(area_id: &str) -> Option<&'static [&'static str]> {
@@ -305,8 +312,9 @@ impl QuestState {
         true
     }
 
-    /// Advances the active side quest on a matching event; completes
-    /// (and clears) it at `need`.
+    /// Advances the active side quest on a matching event. Returns true
+    /// exactly on the call that reaches `need`; the finished quest then
+    /// stays active (at `need`) until [`QuestState::clear_side`] claims it.
     pub fn progress_side(&mut self, event_type: &str) -> bool {
         let Some((index, step)) = self.side else {
             return false;
@@ -315,17 +323,32 @@ impl QuestState {
             self.side = None;
             return false;
         };
-        if def.quest_type != event_type {
+        if def.quest_type != event_type || step >= def.need {
             return false;
         }
         let next = (step + 1).min(def.need);
-        if next >= def.need {
-            self.side = None;
-            true
-        } else {
-            self.side = Some((index, next));
-            false
+        self.side = Some((index, next));
+        next >= def.need
+    }
+
+    /// True when the active side quest reached its `need`.
+    #[must_use]
+    pub fn side_ready(&self) -> bool {
+        self.side
+            .and_then(|(index, step)| pool_def(index).map(|def| step >= def.need))
+            .unwrap_or(false)
+    }
+
+    /// Claims a finished side quest: returns its reward ([`SIDE_REWARD`])
+    /// and starts pool quest `next_index` in its place. `None` (nothing
+    /// changes) when no side quest is active or it is unfinished.
+    pub fn clear_side(&mut self, next_index: usize) -> Option<QuestReward> {
+        if !self.side_ready() {
+            return None;
         }
+        self.side = None;
+        self.start_side(next_index);
+        Some(SIDE_REWARD)
     }
 
     /// Applies a `<state>` quest delta:
@@ -430,7 +453,15 @@ mod tests {
         assert!(!state.progress_side("gather"));
         assert_eq!(state.side, Some((1, 1)));
         assert!(state.progress_side("gather"));
-        assert_eq!(state.side, None);
+        assert_eq!(
+            state.side,
+            Some((1, 2)),
+            "a finished side quest waits for its claim"
+        );
+        assert!(state.side_ready());
+        assert!(!state.progress_side("gather"), "no progress past need");
+        assert_eq!(state.clear_side(3), Some(SIDE_REWARD));
+        assert_eq!(state.side, Some((3, 0)), "the next pool quest starts");
     }
 
     #[test]

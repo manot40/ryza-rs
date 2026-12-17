@@ -98,6 +98,7 @@ export const DEFAULT_SHELL: ShellSnapshot = {
   tod: "aft",
   skin: "",
   posture: "",
+  stageSkin: "",
   mode: "chat",
   day: 1,
   rim: true,
@@ -173,6 +174,7 @@ const gameState = rustState<GameSnapshot>({
   stageName: "",
   fieldId: "",
   areaId: "",
+  welcomeActivity: [],
 });
 /** Progress, bags and the current location (reactive). */
 export const game = gameState.read;
