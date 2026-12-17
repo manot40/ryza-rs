@@ -37,11 +37,11 @@ function CardRow(props: { card: MemoryCardSnapshot; kind: CardKind; onEdit: () =
       <Text class="text-sm text-card-foreground">{props.card.text}</Text>
       <View class="flex-row items-center justify-end gap-1">
         <Text class="flex-1 text-xs text-muted-foreground">{t("memoryview.summary_0_turns", { p0: props.card.n })}</Text>
-        <Button testID="memory-card-edit" size="sm" variant="ghost" accessibilityLabel={t("rpg.edit")} onPress={props.onEdit}>
+        <Button testID={`memory-card-edit-${props.card.id}`} size="sm" variant="ghost" accessibilityLabel={t("rpg.edit")} onPress={props.onEdit}>
           <Icon name="pencil" size={14} color="muted-foreground" />
         </Button>
         <Button
-          testID="memory-card-delete"
+          testID={`memory-card-delete-${props.card.id}`}
           size="sm"
           variant="ghost"
           accessibilityLabel={t("rpg.delete")}
@@ -71,7 +71,7 @@ function EntryRow(props: { entry: LongMemEntrySnapshot; onEdit: () => void }) {
           {`${entry().category} · ${entry().date} · ${t("rpg.importance_0", { p0: entry().importance })}`}
         </Text>
         <Button
-          testID="longmem-pin"
+          testID={`longmem-pin-${entry().id}`}
           size="sm"
           variant="ghost"
           selected={pinned()}
@@ -81,7 +81,7 @@ function EntryRow(props: { entry: LongMemEntrySnapshot; onEdit: () => void }) {
           <Icon name={pinned() ? "pin-off" : "pin"} size={14} color={pinned() ? "gold" : "muted-foreground"} />
         </Button>
         <Button
-          testID="longmem-retire"
+          testID={`longmem-retire-${entry().id}`}
           size="sm"
           variant="ghost"
           selected={retired()}
@@ -90,11 +90,11 @@ function EntryRow(props: { entry: LongMemEntrySnapshot; onEdit: () => void }) {
         >
           <Icon name={retired() ? "eye" : "eye-off"} size={14} color="muted-foreground" />
         </Button>
-        <Button testID="longmem-edit" size="sm" variant="ghost" accessibilityLabel={t("rpg.edit")} onPress={props.onEdit}>
+        <Button testID={`longmem-edit-${entry().id}`} size="sm" variant="ghost" accessibilityLabel={t("rpg.edit")} onPress={props.onEdit}>
           <Icon name="pencil" size={14} color="muted-foreground" />
         </Button>
         <Button
-          testID="longmem-delete"
+          testID={`longmem-delete-${entry().id}`}
           size="sm"
           variant="ghost"
           accessibilityLabel={t("rpg.delete")}

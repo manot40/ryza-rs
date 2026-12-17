@@ -4,7 +4,7 @@
 import { signal, Text, View } from "nsh";
 import { RyzaRpg, type WorldMapInfo } from "core";
 import { t } from "../i18n";
-import { game, shell } from "../state/app-state";
+import { config, game, shell } from "../state/app-state";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
@@ -29,6 +29,8 @@ export function WorldMapView() {
     shell().lang,
     game().sailed,
     game().metCharas.length,
+    // Cheat waives the travel cost and the sailing gate (Rust `world_map`).
+    config().cheat,
   ]);
   const selected = signal<string | null>(null);
 
@@ -43,7 +45,7 @@ export function WorldMapView() {
               {t("worldmapview.current_location")}: {shell().stageName || shell().stage}
             </Text>
           </View>
-          <If when={!map.value().sailed}>
+          <If when={!map.value().sailed && !config().cheat}>
             <View testID="world-sail-lock" class="flex-row items-center gap-2 rounded-(--radius) bg-muted p-2">
               <Icon name="ship" size={16} color="muted-foreground" />
               <Text class="flex-1 text-xs text-muted-foreground">

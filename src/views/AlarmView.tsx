@@ -143,7 +143,7 @@ export function AlarmView() {
       <Each of={alarms().items} key={(item) => item.id}>
         {(item) => (
           <View
-            testID={`alarm-${item().time}`}
+            testID={`alarm-${item().id}`}
             class={`flex-row items-center gap-2 rounded-(--radius) border border-border p-2 ${item().enabled ? "" : "opacity-60"}`}
           >
             <View class="flex-1 gap-0.5">
@@ -151,13 +151,13 @@ export function AlarmView() {
               <Text class="text-xs text-muted-foreground">{`${typeLabel(item().alarmType)} · ${daysText(item().days)}`}</Text>
             </View>
             <Switch
-              testID={`alarm-toggle-${item().time}`}
+              testID={`alarm-toggle-${item().id}`}
               label={t("rpg.enabled")}
               checked={item().enabled}
               onChange={(enabled) => void RyzaJournal.toggleAlarm(item().id, enabled).catch(fail)}
             />
             <Button
-              testID={`alarm-edit-${item().time}`}
+              testID={`alarm-edit-${item().id}`}
               size="sm"
               variant="ghost"
               accessibilityLabel={t("alarmview.edit_alarm")}
@@ -166,7 +166,7 @@ export function AlarmView() {
               <Icon name="pencil" size={14} color="muted-foreground" />
             </Button>
             <Button
-              testID={`alarm-delete-${item().time}`}
+              testID={`alarm-delete-${item().id}`}
               size="sm"
               variant="ghost"
               accessibilityLabel={t("rpg.delete")}

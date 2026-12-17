@@ -504,7 +504,7 @@ pub fn world_map(
             AreaInfo {
                 id: area.id.clone(),
                 name: localize(&area.name),
-                locked: world.locked(&area.id, game.sailed),
+                locked: world.locked(&area.id, game.sailed || settings.app.cheat),
                 current: area.id == info.current_area,
                 stage_count: count_u32(fields.iter().map(|field| field.stages.len()).sum()),
                 fields,
@@ -537,7 +537,7 @@ pub fn travel(
     }
     if let Some(world) = world {
         let area = world.area_of(stage_id).ok_or(RpgError::UnknownStage)?;
-        if world.locked(&area, stores.game.sailed) {
+        if world.locked(&area, stores.game.sailed || stores.settings.app.cheat) {
             return Err(RpgError::Locked);
         }
     }
@@ -700,8 +700,9 @@ fn grant(game: &mut GameState, exp: u32, money: u32, cheat: bool, at_ms: i64) {
 ///
 /// # Errors
 ///
-/// [`RpgError::NoQuest`] after the chain, [`RpgError::NotReady`] before the
-/// goal; `stores` is then unchanged.
+/// [`RpgError::NoQuest`] after the chain, [`RpgError::NoMoney`] when the
+/// Quest #8 fare is unaffordable, [`RpgError::NotReady`] before the goal;
+/// `stores` is then unchanged.
 pub fn claim_main(
     stores: &mut SaveSnapshot,
     side_seed: u64,
@@ -710,10 +711,13 @@ pub fn claim_main(
 ) -> Result<QuestClaim, RpgError> {
     let def = stores.quests.current_def().ok_or(RpgError::NoQuest)?;
     let cheat = stores.settings.app.cheat;
+    let sail = def.quest_type == "sail";
+    if sail && stores.quests.step < def.need && !stores.game.can_pay(SAIL_COST, cheat) {
+        return Err(RpgError::NoMoney);
+    }
     if !main_ready(&stores.quests, &stores.game, cheat) {
         return Err(RpgError::NotReady);
     }
-    let sail = def.quest_type == "sail";
     if sail && stores.quests.step < def.need {
         stores.game.add_money(-SAIL_COST, cheat);
         stores.quests.step = def.need;

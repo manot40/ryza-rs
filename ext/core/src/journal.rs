@@ -178,8 +178,12 @@ pub fn add_longmem_entry(
         },
         &id,
     );
+    // Make room *before* inserting: pruning afterwards could pick the new
+    // (unprotected) entry itself when every existing entry is protected.
+    stores
+        .longmem
+        .prune_to(crate::state::longmem::ENTRY_LIMIT.saturating_sub(1));
     stores.longmem.entries.push(entry);
-    stores.longmem.prune();
     Ok(id)
 }
 
@@ -535,6 +539,54 @@ mod tests {
         assert_eq!(
             delete_memory_card(&mut stores, "summaries", "s1"),
             Err(JournalError::NotFound)
+        );
+    }
+
+    #[test]
+    fn adding_a_longmem_entry_keeps_it_even_when_every_entry_is_protected() {
+        let mut stores = SaveSnapshot::default();
+        for index in 0..crate::state::longmem::ENTRY_LIMIT {
+            stores.longmem.entries.push(LongMemEntry {
+                id: format!("pinned{index}"),
+                category: "general".to_owned(),
+                importance: 5,
+                summary: format!("pinned {index}"),
+                ..LongMemEntry::default()
+            });
+        }
+        let id = add_longmem_entry(&mut stores, "general", "new fact", 3, &[], "", 7).expect("add");
+        assert!(
+            stores.longmem.entries.iter().any(|entry| entry.id == id),
+            "the new entry {id} must persist"
+        );
+        assert_eq!(
+            stores.longmem.entries.len(),
+            crate::state::longmem::ENTRY_LIMIT + 1,
+            "protected entries are never pruned"
+        );
+    }
+
+    #[test]
+    fn adding_a_longmem_entry_at_the_limit_prunes_an_older_unprotected_one() {
+        let mut stores = SaveSnapshot::default();
+        for index in 0..crate::state::longmem::ENTRY_LIMIT {
+            stores.longmem.entries.push(LongMemEntry {
+                id: format!("e{index}"),
+                category: "general".to_owned(),
+                importance: if index == 0 { 1 } else { 5 },
+                summary: format!("entry {index}"),
+                ..LongMemEntry::default()
+            });
+        }
+        let id = add_longmem_entry(&mut stores, "general", "new fact", 3, &[], "", 7).expect("add");
+        assert_eq!(
+            stores.longmem.entries.len(),
+            crate::state::longmem::ENTRY_LIMIT
+        );
+        assert!(stores.longmem.entries.iter().any(|entry| entry.id == id));
+        assert!(
+            !stores.longmem.entries.iter().any(|entry| entry.id == "e0"),
+            "the low-importance entry made room"
         );
     }
 

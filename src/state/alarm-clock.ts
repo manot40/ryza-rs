@@ -21,6 +21,9 @@ export function useAlarmClock(now: () => Date = () => new Date()): () => Promise
     lastFired = minuteKey;
     showOverlay({ kind: "alarm", time: first.time, alarmType: first.alarmType });
   };
+  // Check right away too: an alarm a few seconds before the next minute
+  // boundary would otherwise be missed until the first poll.
+  void check().catch(() => undefined);
   const timer = setInterval(() => {
     void check().catch(() => undefined);
   }, POLL_MS);

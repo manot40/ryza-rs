@@ -158,6 +158,37 @@ fn world_map_marks_locks_current_stage_and_guests() {
 }
 
 #[test]
+fn cheat_mode_unlocks_areas_on_the_map_without_sailing() {
+    let world = world();
+    let mut stores = stores();
+    stores.settings.app.cheat = true;
+    let map = world_map(Some(&world), &stores, &same);
+    assert!(!map.sailed, "cheat does not fake the voyage");
+    assert!(!map.areas[1].locked, "area_02 is open under cheat");
+    assert_eq!(map.travel_cost, 0);
+}
+
+#[test]
+fn cheat_mode_bypasses_the_sailing_gate_when_travelling() {
+    let world = world();
+    let mut stores = stores();
+    stores.settings.app.cheat = true;
+    travel(&mut stores, Some(&world), "stage_02_001_01", 1, &same).expect("cheat trip");
+    assert_eq!(stores.settings.state.stage, "stage_02_001_01");
+    assert!(!stores.game.sailed, "the voyage flag is untouched");
+}
+
+#[test]
+fn claiming_quest_8_without_the_fare_reports_no_money_and_changes_nothing() {
+    let mut stores = stores();
+    stores.quests.chain_no = 8;
+    stores.game.money = SAIL_COST - 1;
+    let before = stores.clone();
+    assert_eq!(claim_main(&mut stores, 0, 1, &same), Err(RpgError::NoMoney));
+    assert_eq!(stores, before);
+}
+
+#[test]
 fn world_map_is_empty_without_assets() {
     let map = world_map(None, &stores(), &same);
     assert!(!map.available);
@@ -189,7 +220,7 @@ fn claiming_quest_8_pays_the_fare_and_sets_sail() {
     stores.game.money = 150;
     assert_eq!(
         claim_main(&mut stores, 0, 1, &same),
-        Err(RpgError::NotReady),
+        Err(RpgError::NoMoney),
         "the fare is 200 G"
     );
     stores.game.money = 250;

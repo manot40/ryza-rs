@@ -106,17 +106,28 @@ test("confirmDialog.ask resolves true on confirm and false on cancel", async () 
 });
 
 test("the persisted UI language is applied when the app starts", async () => {
-  const previous = await open("./harness.tsx", { width: 1280, height: 800, platform: "windows" });
+  // Saves of its own (`harness.tsx` `dataDir`): other test files rewrite the
+  // shared `.ryza-data/` config while they run, which would race this check.
+  const options = {
+    width: 1280,
+    height: 800,
+    platform: "windows" as const,
+    host: { params: { dataDir: ".ryza-data/shell-lang-test" } },
+  };
+  const previous = await open("./harness.tsx", options);
+  await previous.waitFor("id:side-menu");
+  await previous.press("id:probe-lang-en");
+  await previous.waitFor("text:saved-lang:en");
   await previous.waitFor("text:Character");
   await previous.press("id:probe-lang-id");
   await previous.waitFor("text:saved-lang:id");
 
-  const restarted = await open("./harness.tsx", { width: 1280, height: 800, platform: "windows" });
+  const restarted = await open("./harness.tsx", options);
   try {
     await restarted.waitFor("text:Karakter", { timeout: 8000 });
     expect(restarted.shows("text:Character")).toBe(false);
   } finally {
-    // The language is persisted state: put it back for the other tests.
+    // Leave the isolated save in English for the next run.
     await restarted.press("id:probe-lang-en");
     await restarted.waitFor("text:saved-lang:en");
   }

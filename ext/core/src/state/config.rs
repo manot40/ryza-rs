@@ -48,6 +48,22 @@ pub struct Settings {
     pub state: StateConfig,
 }
 
+/// Id prefix of the bundled outfit rigs (`crf_skn_002_0001_99`, ...).
+pub const BUNDLED_SKIN_PREFIX: &str = "crf_skn_";
+
+/// Outfit id of `skin`: a bundled skin id loses its posture rig suffix
+/// (`_01` sitting / `_99` standing); any other id (an imported `.crf`,
+/// whose id may legitimately end in `_01`) is returned verbatim.
+#[must_use]
+pub fn outfit_id(skin: &str) -> &str {
+    if !skin.starts_with(BUNDLED_SKIN_PREFIX) {
+        return skin;
+    }
+    skin.strip_suffix("_01")
+        .or_else(|| skin.strip_suffix("_99"))
+        .unwrap_or(skin)
+}
+
 impl Settings {
     /// Parses settings JSON, filling anything missing from defaults.
     pub fn from_json_lenient(text: &str) -> Result<Self, serde_json::Error> {
@@ -55,15 +71,13 @@ impl Settings {
     }
 
     /// One-time fixes for saves written by older builds: strip the
-    /// posture suffix from skin ids, and reset an un-migrated posture
+    /// posture suffix from bundled skin ids (imported `.crf` ids stay
+    /// verbatim), and reset an un-migrated posture
     /// to standing exactly once.
     pub fn apply_migrations(&mut self) {
-        for suffix in ["_01", "_99"] {
-            if let Some(stripped) = self.state.skin.strip_suffix(suffix) {
-                self.state.skin = stripped.to_owned();
-                break;
-            }
-        }
+        // The outfit id is always a prefix of the skin id.
+        let outfit_len = outfit_id(&self.state.skin).len();
+        self.state.skin.truncate(outfit_len);
         if !self.state.posture_migrated {
             self.state.posture = "posture_standing".to_owned();
             self.state.posture_migrated = true;
@@ -565,6 +579,23 @@ mod tests {
         settings.apply_migrations();
         assert_eq!(settings.state.skin, "crf_skn_002_0001");
         assert!(settings.state.posture_migrated);
+    }
+
+    #[test]
+    fn migrations_keep_imported_crf_ids_with_posture_like_suffixes() {
+        let mut settings = Settings::default();
+        settings.state.skin = "crf_custom_01".to_owned();
+        settings.apply_migrations();
+        assert_eq!(settings.state.skin, "crf_custom_01");
+    }
+
+    #[test]
+    fn outfit_id_strips_only_bundled_rig_suffixes() {
+        assert_eq!(outfit_id("crf_skn_002_0001_01"), "crf_skn_002_0001");
+        assert_eq!(outfit_id("crf_skn_002_0001_99"), "crf_skn_002_0001");
+        assert_eq!(outfit_id("crf_skn_002_0001"), "crf_skn_002_0001");
+        assert_eq!(outfit_id("crf_custom_01"), "crf_custom_01");
+        assert_eq!(outfit_id("my_outfit_99"), "my_outfit_99");
     }
 
     #[test]

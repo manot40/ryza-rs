@@ -10,6 +10,20 @@ function hasText(app: App, needle: string): boolean {
   return app.texts().some((text) => text.includes(needle));
 }
 
+/** How many of the fixture's history rows (`hv-1..3`) are on screen. */
+function historyRows(app: App): number {
+  return ["hv-1", "hv-2", "hv-3"].filter((id) => app.shows(`id:history-row-${id}`)).length;
+}
+
+/** The alarm ids the harness probe lists. */
+function alarmIds(app: App): string[] {
+  const line = app.texts().find((text) => text.startsWith("alarm-ids:")) ?? "alarm-ids:";
+  return line
+    .slice("alarm-ids:".length)
+    .split(",")
+    .filter((id) => id.length > 0);
+}
+
 /** Waits for toast `message` to leave (the stack sits over view headers). */
 async function toastGone(app: App, message: string): Promise<void> {
   await app.waitUntil(() => !hasText(app, message), { timeout: 8000 });
@@ -127,19 +141,19 @@ test("history searches, filters favorites, toggles a favorite and clears behind 
   await withSeed(async (app) => {
     await app.press("id:go-history");
     await app.waitFor("id:history-list");
-    await app.waitUntil(() => app.count("id:history-row") === 3);
+    await app.waitUntil(() => historyRows(app) === 3);
     await app.type("id:history-search", "honey");
-    await app.waitUntil(() => app.count("id:history-row") === 1);
+    await app.waitUntil(() => historyRows(app) === 1);
     expect(hasText(app, "Honey makes everything sweeter!")).toBe(true);
     await app.clear("id:history-search");
     await app.press("id:filter-favorites");
-    await app.waitUntil(() => app.count("id:history-row") === 1);
-    expect(hasText(app, "Remember the lighthouse")).toBe(true);
-    await app.press("id:history-favorite");
+    await app.waitUntil(() => historyRows(app) === 1);
+    expect(app.shows("id:history-row-hv-3")).toBe(true);
+    await app.press("id:history-favorite-hv-3");
     await app.waitFor("text:Removed from favorites");
     await app.waitFor("id:history-empty");
     await app.press("id:filter-all");
-    await app.waitUntil(() => app.count("id:history-row") === 3);
+    await app.waitUntil(() => historyRows(app) === 3);
     await toastGone(app, "Removed from favorites");
     await app.press("id:clear-history");
     await app.waitFor("id:confirm-accept");
@@ -152,7 +166,7 @@ test("memory cards and long-term entries can be edited, pinned, added and delete
   await withSeed(async (app) => {
     await app.press("id:go-memory");
     await app.waitFor("text:We went fishing at dawn");
-    await app.press("id:memory-card-edit");
+    await app.press("id:memory-card-edit-mv-1");
     await app.waitFor("id:memory-edit-input");
     await app.clear("id:memory-edit-input");
     await app.type("id:memory-edit-input", "We went fishing at dusk");
@@ -162,17 +176,18 @@ test("memory cards and long-term entries can be edited, pinned, added and delete
 
     await app.press("id:memory-tab-long");
     await app.waitFor("text:Ryza likes honey");
-    await app.press("id:longmem-pin");
+    await app.press("id:longmem-pin-lv-1");
     await app.waitUntil(() => hasText(app, "Importance 5"));
     await app.press("id:add-longmem");
     await app.waitFor("id:memory-edit-input");
     await app.type("id:memory-edit-input", "Promised a picnic");
     await app.press("id:memory-edit-save");
     await app.waitFor("text:Promised a picnic");
-    expect(app.count("id:longmem-delete")).toBe(2);
-    await app.press("id:longmem-delete >> nth=0");
+    expect(app.shows("id:longmem-entry-lv-1")).toBe(true);
+    await app.press("id:longmem-delete-lv-1");
     await app.press("id:confirm-accept");
-    await app.waitUntil(() => app.count("id:longmem-delete") === 1);
+    await app.waitUntil(() => !app.shows("id:longmem-entry-lv-1"));
+    expect(hasText(app, "Promised a picnic")).toBe(true);
   });
 });
 
@@ -187,11 +202,13 @@ test("alarms are added, toggled and deleted, with the welcome milestone", async 
     await app.press("id:alarm-day-1");
     await app.press("id:alarm-type-wellDone");
     await app.press("id:alarm-save");
-    await app.waitFor("id:alarm-06:30");
+    await app.waitUntil(() => alarmIds(app).length === 1);
+    const id = alarmIds(app)[0] ?? "";
+    await app.waitFor(`id:alarm-${id}`);
     expect(hasText(app, "Well Done · Mon")).toBe(true);
-    await app.press("id:alarm-toggle-06:30");
-    await app.waitUntil(() => app.accessibility("id:alarm-toggle-06:30")?.checked === "false");
-    await app.press("id:alarm-delete-06:30");
+    await app.press(`id:alarm-toggle-${id}`);
+    await app.waitUntil(() => app.accessibility(`id:alarm-toggle-${id}`)?.checked === "false");
+    await app.press(`id:alarm-delete-${id}`);
     await app.press("id:confirm-accept");
     await app.waitFor("id:alarm-empty");
     await app.press("id:go-welcome");
@@ -245,4 +262,124 @@ test("the skin view equips a built-in outfit", async () => {
     await app.waitFor("id:milestone-skin");
     expect(app.shows("id:milestone-go-skin")).toBe(false);
   });
+});
+
+// --- A minimal `.crf` archive (stored ZIP) ------------------------------------
+// Mirrors `valid_crf_files` in `ext/avatar/src/crfstore.rs`: a single-page
+// atlas, a PNG header, a Spine 4.2 `.skel` header and a gesture JSON.
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = (CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function storedZip(files: [string, Uint8Array][]): Uint8Array {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const central: Uint8Array[] = [];
+  let offset = 0;
+  for (const [name, data] of files) {
+    const nameBytes = encoder.encode(name);
+    const crc = crc32(data);
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    local.set(nameBytes, 30);
+    const entry = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(entry.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    entry.set(nameBytes, 46);
+    chunks.push(local, data);
+    central.push(entry);
+    offset += local.length + data.length;
+  }
+  const centralSize = central.reduce((sum, entry) => sum + entry.length, 0);
+  const end = new Uint8Array(22);
+  const ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  const parts = [...chunks, ...central, end];
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+function crfArchive(base: string): Uint8Array {
+  const encoder = new TextEncoder();
+  const png = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 64, 0, 0, 0, 32, 8, 6,
+    0, 0, 0,
+  ]);
+  const version = encoder.encode("4.2.43");
+  const skel = new Uint8Array(8 + 1 + version.length + 2);
+  skel[8] = version.length + 1;
+  skel.set(version, 9);
+  return storedZip([
+    [
+      `${base}.atlas`,
+      encoder.encode(`${base}.png\nsize: 64, 32\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n`),
+    ],
+    [`${base}.png`, png],
+    [`${base}.skel`, skel],
+    [`${base}_gesture.json`, encoder.encode('{"emotionalGesture":{"smile":"agree"}}')],
+  ]);
+}
+
+test("the skin view imports, equips and deletes a .crf outfit whose id ends in _01", async () => {
+  await withSeed(async (app) => {
+    try {
+      app.onPick(() => [{ name: "crf_custom_01.crf", type: "application/zip", data: crfArchive("crf_custom_01") }]);
+      await app.press("id:go-skin");
+      await app.waitFor("id:view-skin");
+      expect(probe(app).skin).toBe("crf_skn_002_0001");
+      await app.press("id:import-crf");
+      await app.waitFor("id:outfit-crf_custom_01", { timeout: 8000 });
+      // Import equips it: the `_01` suffix stays (it is not a posture rig).
+      await app.waitUntil(() => probe(app).skin === "crf_custom_01");
+      await app.waitFor("id:outfit-crf_custom_01 >> text:Equipped");
+      expect(app.enabled("id:wear-crf_custom_01")).toBe(false);
+
+      await app.press("id:delete-crf-crf_custom_01");
+      await app.waitFor("id:confirm-accept");
+      await app.press("id:confirm-accept");
+      await app.waitUntil(() => !app.shows("id:outfit-crf_custom_01"), { timeout: 8000 });
+      // Deleting the equipped outfit falls back to the first built-in one.
+      await app.waitUntil(() => probe(app).skin.startsWith("crf_skn_"));
+      expect(probe(app).skin).not.toBe("crf_custom_01");
+    } finally {
+      await app.press("id:probe-remove-crf");
+      await app.waitFor("text:crf-removed:yes");
+    }
+    // Tall enough that the imported section clears the mobile tab bar.
+  }, 600, 1400);
 });

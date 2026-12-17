@@ -326,8 +326,14 @@ impl LongMemState {
     /// Enforces [`ENTRY_LIMIT`] without ever dropping protected entries;
     /// if everything is protected the list may exceed the limit.
     pub fn prune(&mut self) -> usize {
+        self.prune_to(ENTRY_LIMIT)
+    }
+
+    /// Drops the lowest-scoring unprotected entries until at most `limit`
+    /// remain (or only protected ones are left); returns how many went.
+    pub fn prune_to(&mut self, limit: usize) -> usize {
         let mut pruned = 0;
-        while self.entries.len() > ENTRY_LIMIT {
+        while self.entries.len() > limit {
             let victim = self
                 .entries
                 .iter()

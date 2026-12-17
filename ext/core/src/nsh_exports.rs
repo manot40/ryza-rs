@@ -801,6 +801,20 @@ pub(crate) fn transact<T>(
     Ok(value)
 }
 
+/// Equips `skin_id` (see `RyzaCore.setSkin`): bundled ids lose their posture
+/// suffix, imported `.crf` ids are stored verbatim.
+fn equip_skin(skin_id: &str) -> Result<(), String> {
+    let skin = crate::state::config::outfit_id(skin_id.trim()).to_owned();
+    if skin.is_empty() {
+        return Err("skin id is empty".to_owned());
+    }
+    transact(|stores| {
+        stores.settings.state.skin = skin;
+        stores.welcome.mark_milestone("skin");
+        Ok(())
+    })
+}
+
 /// Commits the stores that differ between `before` and `after` to their live
 /// signals and republishes their snapshots.
 fn publish_changed(before: &SaveSnapshot, after: SaveSnapshot) {
@@ -851,10 +865,7 @@ fn publish_changed(before: &SaveSnapshot, after: SaveSnapshot) {
 /// it, else `skin` unchanged (imported outfits, missing assets).
 #[must_use]
 pub(crate) fn stage_skin_id(skin: &str, posture: &str, rigs: &[String]) -> String {
-    let outfit = skin
-        .strip_suffix("_01")
-        .or_else(|| skin.strip_suffix("_99"))
-        .unwrap_or(skin);
+    let outfit = crate::state::config::outfit_id(skin);
     let suffix = if posture.contains("sit") {
         "_01"
     } else {
@@ -913,11 +924,32 @@ pub(crate) fn snapshot_all() -> SaveSnapshot {
 /// fallback dir when no native directory is configured (describe
 /// builds, tests) so behavior never depends on the engine thread.
 pub(crate) fn store() -> JsonStore {
-    JsonStore::new(
-        nsh_core::data_dir()
-            .map(|dir| dir.join("state"))
-            .unwrap_or_else(JsonStore::default_dir),
-    )
+    if let Some(dir) = nsh_core::data_dir() {
+        return JsonStore::new(dir.join("state"));
+    }
+    let isolated = global::<HeadlessDataDir>().with(|dir| dir.0.clone());
+    JsonStore::new(isolated.map_or_else(JsonStore::default_dir, |dir| dir.join("state")))
+}
+
+/// This runtime's data root when the engine has no `data_dir()` (headless
+/// `nsh test` runs), set by `RyzaCore.useTestDataDir`; `None` keeps the shared
+/// dev fallback (`JsonStore::default_dir`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HeadlessDataDir(Option<std::path::PathBuf>);
+
+/// Points this runtime's stores at `dir` (headless runs only) and reloads
+/// them from there, republishing every snapshot.
+fn use_headless_data_dir(dir: String) -> Result<(), String> {
+    if nsh_core::data_dir().is_some() {
+        return Err("useTestDataDir is only for headless runs".to_owned());
+    }
+    if dir.trim().is_empty() {
+        return Err("data dir is empty".to_owned());
+    }
+    global::<HeadlessDataDir>().set(HeadlessDataDir(Some(std::path::PathBuf::from(dir))));
+    global::<StoresLoaded>().set(StoresLoaded(false));
+    ensure_initialized();
+    Ok(())
 }
 
 /// Test helper: persists every store regardless of whether it changed.
@@ -1206,8 +1238,9 @@ impl RyzaCore {
         update_settings(|settings| settings.state.stage = stage)
     }
 
-    /// Equips the outfit `skin_id` (its posture rig suffix is stripped; the
-    /// posture setting picks the rig), marks the welcome `skin` milestone,
+    /// Equips the outfit `skin_id` (a bundled skin's posture rig suffix is
+    /// stripped and the posture setting picks the rig; imported `.crf` ids are
+    /// kept verbatim), marks the welcome `skin` milestone,
     /// persists both, and republishes the shell and welcome snapshots.
     /// Rejects an empty id.
     ///
@@ -1216,20 +1249,7 @@ impl RyzaCore {
     /// Rejects on an empty id, or when a store cannot be written (the live
     /// state is then unchanged).
     pub fn set_skin(skin_id: String, _cx: &mut ModuleCx) -> Result<(), String> {
-        let trimmed = skin_id.trim();
-        let skin = trimmed
-            .strip_suffix("_01")
-            .or_else(|| trimmed.strip_suffix("_99"))
-            .unwrap_or(trimmed)
-            .to_owned();
-        if skin.is_empty() {
-            return Err("skin id is empty".to_owned());
-        }
-        transact(|stores| {
-            stores.settings.state.skin = skin;
-            stores.welcome.mark_milestone("skin");
-            Ok(())
-        })
+        equip_skin(&skin_id)
     }
 
     /// Nsfw toggle accessor.
@@ -1269,6 +1289,16 @@ impl RyzaCore {
         });
         global::<NsfwSnapshot>().set(snapshot);
         publish_derived();
+    }
+
+    /// Test-only: keeps this app's saves under `dir` (its `state/` folder) instead of the shared dev folder, and reloads every state signal from there. Headless test files run in parallel, so a harness whose tests persist settings (the UI language) isolates itself with this before it binds the state.
+    ///
+    /// # Errors
+    ///
+    /// Rejects in an app that has a data directory (only headless runs have
+    /// none), or for an empty `dir`.
+    pub fn use_test_data_dir(dir: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        use_headless_data_dir(dir)
     }
 
     /// Exports the current saves as a bundle JSON string.
@@ -1397,6 +1427,224 @@ fn game_content_catalog() -> &'static Option<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An entered NSH runtime whose engine `data_dir` is a temp dir, so
+    /// `global::<T>()` signals and `store()` work in a plain unit test.
+    struct Engine {
+        dir: tempfile::TempDir,
+        _context: nsh_core::element::EngineContextGuard,
+        _entered: nsh_core::element::reactive::Entered,
+        _runtime: Box<nsh_core::element::Runtime>,
+    }
+
+    impl Engine {
+        fn start() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut dirs = nsh_core::element::AppDirs::default();
+            dirs.data_dir = Some(dir.path().to_path_buf());
+            let context = nsh_core::element::EngineContext::default()
+                .with(dirs)
+                .enter();
+            let runtime = Box::new(nsh_core::element::Runtime::default());
+            let entered = runtime.enter();
+            Self {
+                dir,
+                _context: context,
+                _entered: entered,
+                _runtime: runtime,
+            }
+        }
+
+        fn state_file(&self, name: &str) -> std::path::PathBuf {
+            self.dir.path().join("state").join(format!("{name}.json"))
+        }
+
+        /// Every state file and its bytes, to prove a refused op wrote nothing.
+        fn disk(&self) -> Vec<(String, Vec<u8>)> {
+            let Ok(entries) = std::fs::read_dir(self.dir.path().join("state")) else {
+                return Vec::new();
+            };
+            let mut files: Vec<(String, Vec<u8>)> = entries
+                .flatten()
+                .map(|entry| {
+                    (
+                        entry.file_name().to_string_lossy().into_owned(),
+                        std::fs::read(entry.path()).expect("read state file"),
+                    )
+                })
+                .collect();
+            files.sort();
+            files
+        }
+    }
+
+    #[test]
+    fn headless_data_dir_override_isolates_this_runtimes_stores() {
+        // `Engine::start` gives the runtime a data dir; use a bare runtime to
+        // model a headless run, which has none.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let isolated = dir.path().join("isolated");
+
+        use_headless_data_dir(isolated.to_str().expect("utf-8 path").to_owned()).expect("override");
+        transact(|stores| {
+            stores.quests.step = 6;
+            Ok(())
+        })
+        .expect("transact");
+
+        let saved: QuestState = JsonStore::new(isolated.join("state"))
+            .load("quests")
+            .expect("load")
+            .expect("quests.json");
+        assert_eq!(saved.step, 6, "writes land in the isolated dir");
+        assert_eq!(
+            use_headless_data_dir("  ".to_owned()),
+            Err("data dir is empty".to_owned())
+        );
+    }
+
+    #[test]
+    fn headless_data_dir_override_is_refused_when_the_engine_has_a_data_dir() {
+        let _engine = Engine::start();
+        assert_eq!(
+            use_headless_data_dir("elsewhere".to_owned()),
+            Err("useTestDataDir is only for headless runs".to_owned())
+        );
+    }
+
+    #[test]
+    fn transact_err_leaves_live_signals_and_disk_untouched() {
+        let engine = Engine::start();
+        ensure_initialized();
+        let disk = engine.disk();
+        let game = global::<GameState>().with(Clone::clone);
+        let shell = global::<ShellSnapshot>().with(Clone::clone);
+        let quests = global::<QuestSnapshot>().with(Clone::clone);
+
+        let result: Result<(), String> = transact(|stores| {
+            stores.game.money += 999;
+            stores.quests.step += 3;
+            Err("refused".to_owned())
+        });
+
+        assert_eq!(result, Err("refused".to_owned()));
+        assert_eq!(global::<GameState>().with(Clone::clone), game);
+        assert_eq!(global::<ShellSnapshot>().with(Clone::clone), shell);
+        assert_eq!(global::<QuestSnapshot>().with(Clone::clone), quests);
+        assert_eq!(engine.disk(), disk, "no state file was written");
+    }
+
+    #[test]
+    fn transact_persists_and_republishes_only_the_changed_store() {
+        let engine = Engine::start();
+        ensure_initialized();
+        let game = global::<GameState>().with(Clone::clone);
+        let shell = global::<ShellSnapshot>().with(Clone::clone);
+        let config_before = std::fs::read(engine.state_file("config")).ok();
+
+        let value = transact(|stores| {
+            stores.quests.step = 4;
+            Ok(7)
+        });
+
+        assert_eq!(value, Ok(7));
+        assert_eq!(global::<QuestSnapshot>().with(|quests| quests.step), 4);
+        assert_eq!(global::<QuestState>().with(|quests| quests.step), 4);
+        let saved: QuestState = store().load("quests").expect("load").expect("quests.json");
+        assert_eq!(saved.step, 4, "the changed store is on disk");
+        assert!(
+            !engine.state_file("game").exists(),
+            "the unchanged game store is not written"
+        );
+        assert_eq!(
+            std::fs::read(engine.state_file("config")).ok(),
+            config_before,
+            "the unchanged config store is not rewritten"
+        );
+        assert_eq!(global::<GameState>().with(Clone::clone), game);
+        assert_eq!(global::<ShellSnapshot>().with(Clone::clone), shell);
+    }
+
+    #[test]
+    fn transact_republishes_derived_snapshots_when_game_changes() {
+        let engine = Engine::start();
+        ensure_initialized();
+        let money = global::<GameState>().with(|game| game.money);
+
+        transact(|stores| {
+            stores.game.money = money + 120;
+            Ok(())
+        })
+        .expect("transact");
+
+        assert_eq!(
+            global::<GameSnapshot>().with(|game| game.money),
+            money + 120
+        );
+        assert_eq!(
+            global::<ShellSnapshot>().with(|shell| shell.money),
+            money + 120
+        );
+        let saved: GameState = store().load("game").expect("load").expect("game.json");
+        assert_eq!(saved.money, money + 120);
+        assert!(engine.state_file("game").exists());
+    }
+
+    #[test]
+    fn equipping_an_imported_crf_keeps_its_01_suffix() {
+        let _engine = Engine::start();
+        ensure_initialized();
+
+        equip_skin("crf_custom_01").expect("equip crf");
+
+        assert_eq!(
+            global::<Settings>().with(|settings| settings.state.skin.clone()),
+            "crf_custom_01"
+        );
+        assert_eq!(
+            global::<ShellSnapshot>().with(|shell| shell.skin.clone()),
+            "crf_custom_01"
+        );
+        let saved: Settings = store().load("config").expect("load").expect("config.json");
+        assert_eq!(saved.state.skin, "crf_custom_01");
+        assert!(
+            global::<WelcomeSnapshot>()
+                .with(|welcome| welcome.milestones.iter().any(|id| id == "skin")),
+            "the skin milestone is marked"
+        );
+    }
+
+    #[test]
+    fn equipping_a_bundled_rig_id_stores_its_outfit() {
+        let _engine = Engine::start();
+        ensure_initialized();
+
+        equip_skin(" crf_skn_002_0002_99 ").expect("equip");
+
+        assert_eq!(
+            global::<Settings>().with(|settings| settings.state.skin.clone()),
+            "crf_skn_002_0002"
+        );
+        assert_eq!(equip_skin("  "), Err("skin id is empty".to_owned()));
+    }
+
+    #[test]
+    fn stage_skin_id_keeps_imported_crf_ids_verbatim() {
+        let rigs = vec![
+            "crf_skn_002_0001_99".to_owned(),
+            "crf_skn_002_0001_01".to_owned(),
+        ];
+        assert_eq!(
+            stage_skin_id("crf_custom_01", "posture_standing", &rigs),
+            "crf_custom_01"
+        );
+        assert_eq!(
+            stage_skin_id("crf_skn_002_0001", "posture_sitting", &rigs),
+            "crf_skn_002_0001_01"
+        );
+    }
 
     #[test]
     fn snapshot_persist_load_roundtrip_preserves_distinctive_values() {

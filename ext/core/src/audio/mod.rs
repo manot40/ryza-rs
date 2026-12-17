@@ -203,6 +203,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headless_audio_fake_disables_output_and_counts_celebration_requests() {
+        use nsh_core::fake::Fake as _;
+        let fake = HeadlessAudio;
+        fake.install();
+        assert!(headless(), "install switches to the headless driver");
+        note_request(false);
+        note_request(false);
+        note_request(true);
+        let counts = fake.call("counts", &[]).expect("counts");
+        assert_eq!(counts, serde_json::json!({"sfx": 2, "voice": 1}));
+        assert!(fake.call("bogus", &[]).is_err());
+    }
+
+    #[test]
     fn route_bgm_and_sfx_paths_match_legacy_sound_catalog() {
         assert_eq!(
             bgm_asset_path(AudioRoute::Title),

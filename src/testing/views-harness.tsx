@@ -6,8 +6,9 @@
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { RyzaCore } from "core";
+import { RyzaAvatar } from "avatar";
 import { AppShell } from "../components/shell/AppShell";
-import { activeOverlay, bindCoreState, game, setView, shell, type AppView } from "../state/app-state";
+import { activeOverlay, alarms, bindCoreState, game, setView, shell, type AppView } from "../state/app-state";
 import { stage, stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { announceVariantMiss } from "../views/CharaView";
@@ -19,6 +20,24 @@ function record(value: unknown): Json {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
 }
 
+/**
+ * The language every headless test leaves persisted (`shell.test.tsx`'s
+ * persisted-language test switches to `id` and back to it). Test files run in
+ * parallel over one `.ryza-data/`, so a baseline captured inside that window
+ * would otherwise restore a transient `id` for every later run.
+ */
+const TEST_LANG = "en";
+
+/** `baseline` with the canonical test language, so restoring never persists a transient one. */
+function canonicalBaseline(baseline: string): string {
+  const bundle = record(JSON.parse(baseline));
+  const current = record(bundle.current);
+  const settings = record(current.settings);
+  current.settings = { ...settings, app: { ...record(settings.app), lang: TEST_LANG } };
+  bundle.current = current;
+  return JSON.stringify(bundle);
+}
+
 /** The baseline save with the deterministic test fixture laid over it. */
 function seeded(baseline: string): string {
   const bundle = record(JSON.parse(baseline));
@@ -28,8 +47,16 @@ function seeded(baseline: string): string {
   const app = record(settings.app);
   current.settings = {
     ...settings,
-    state: { ...state, stage: "stage_01_001_04", day: 1, posture: "posture_standing" },
-    app: { ...app, cheat: false, rim: true },
+    // Pinned so the tests never depend on the dev save in `.ryza-data/`.
+    state: {
+      ...state,
+      stage: "stage_01_001_04",
+      day: 1,
+      skin: "crf_skn_002_0001",
+      posture: "posture_standing",
+      postureMigrated: true,
+    },
+    app: { ...app, lang: TEST_LANG, cheat: false, rim: true },
     memory: { ...record(settings.memory), enabled: true },
   };
   current.game = {
@@ -80,16 +107,20 @@ function seeded(baseline: string): string {
   return JSON.stringify(bundle);
 }
 
+/** The `.crf` id `views.test.tsx` imports (its atlas is `crf_custom_01.atlas`). */
+const TEST_CRF_ID = "crf_custom_01";
+
 function Harness() {
   const baseline = signal("");
   const bound = signal(false);
   const seededOk = signal(false);
   const restored = signal(false);
+  const crfRemoved = signal(false);
   void bindCoreState()
     .then(() => bound.set(true))
     .catch((error: unknown) => toast.error(String(error)));
   void RyzaCore.saveBundleJson()
-    .then((json) => baseline.set(json))
+    .then((json) => baseline.set(canonicalBaseline(json)))
     .catch((error: unknown) => toast.error(String(error)));
   const go = (view: AppView) => setView(view);
 
@@ -112,6 +143,12 @@ function Harness() {
         <Text testID="probe-state" class="text-xs text-foreground">
           {`stage=${shell().stage}|day=${shell().day}|stamina=${game().stamina}|money=${game().money}|posture=${shell().posture}|rim=${shell().rim}|skin=${shell().skin}|emotion=${stage.state().emotion}`}
         </Text>
+        <Text testID="probe-alarms" class="text-xs text-foreground">
+          {`alarm-ids:${alarms()
+            .items.map((item) => item.id)
+            .join(",")}`}
+        </Text>
+        <Text testID="probe-crf-removed" class="text-xs text-foreground">{`crf-removed:${crfRemoved() ? "yes" : "no"}`}</Text>
         <Text testID="probe-overlay" class="text-xs text-foreground">
           {`overlay:${activeOverlay()?.kind ?? "none"}`}
         </Text>
@@ -140,6 +177,19 @@ function Harness() {
           }}
         >
           <Text class="text-xs">Restore</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-remove-crf"
+          onPress={() => {
+            crfRemoved.set(false);
+            void RyzaAvatar.deleteCrf(TEST_CRF_ID)
+              .catch(() => false)
+              .then(() => crfRemoved.set(true));
+          }}
+        >
+          <Text class="text-xs">Remove test crf</Text>
         </Button>
         <Button variant="outline" size="sm" testID="probe-variant-miss" onPress={announceVariantMiss}>
           <Text class="text-xs">Variant miss</Text>

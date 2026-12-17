@@ -21,7 +21,7 @@ function formatTime(atMs: number): string {
 function HistoryRow(props: { row: Accessor<HistoryEntrySnapshot> }) {
   const mine = () => props.row().role === "user";
   return (
-    <View testID="history-row" class="gap-1 border-b border-border px-1 py-2">
+    <View testID={`history-row-${props.row().id}`} class="gap-1 border-b border-border px-1 py-2">
       <View class="flex-row items-center gap-2">
         <Text class={`text-xs font-semibold ${mine() ? "text-primary" : "text-gold"}`}>
           {mine() ? t("talk.you") : t("talkview.text")}
@@ -29,7 +29,7 @@ function HistoryRow(props: { row: Accessor<HistoryEntrySnapshot> }) {
         <Text class="flex-1 text-xs text-muted-foreground">{formatTime(props.row().atMs)}</Text>
         <If when={!mine()}>
           <Button
-            testID="history-replay"
+            testID={`history-replay-${props.row().id}`}
             size="sm"
             variant="ghost"
             accessibilityLabel={t("talkview.replay_voice")}
@@ -43,7 +43,7 @@ function HistoryRow(props: { row: Accessor<HistoryEntrySnapshot> }) {
           </Button>
         </If>
         <Button
-          testID="history-favorite"
+          testID={`history-favorite-${props.row().id}`}
           size="sm"
           variant="ghost"
           selected={props.row().favorite}

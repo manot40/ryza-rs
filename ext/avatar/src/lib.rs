@@ -63,13 +63,34 @@ use nsh_core::prelude::*;
 /// remember it for them.
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-fn remember_data_dir() -> Option<PathBuf> {
-    match nsh_core::data_dir() {
-        Some(dir) => {
-            let _ = DATA_DIR.set(dir.clone());
-            Some(dir)
+fn remember_data_dir() -> PathBuf {
+    if let Some(dir) = nsh_core::data_dir() {
+        let _ = DATA_DIR.set(dir.clone());
+        return dir;
+    }
+    if let Some(dir) = DATA_DIR.get() {
+        return dir.clone();
+    }
+    // Headless `nsh test` runs have no engine data dir; `core` then keeps its
+    // stores under `./.ryza-data/state` (`JsonStore::default_dir`), so the
+    // imported outfits live beside them.
+    let dir = dev_data_dir_from(std::env::var("RYZA_DATA_DIR").ok().as_deref());
+    let _ = DATA_DIR.set(dir.clone());
+    dir
+}
+
+/// The data root matching `core`'s dev state dir: the parent of
+/// `$RYZA_DATA_DIR` (which names the `state` dir) when set, else `.ryza-data`.
+fn dev_data_dir_from(env_value: Option<&str>) -> PathBuf {
+    match env_value.map(str::trim) {
+        Some(dir) if !dir.is_empty() => {
+            let state = Path::new(dir);
+            state
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .map_or_else(|| state.to_path_buf(), Path::to_path_buf)
         }
-        None => DATA_DIR.get().cloned(),
+        _ => PathBuf::from(".ryza-data"),
     }
 }
 
@@ -149,16 +170,14 @@ pub fn delete_crf_in(store: &CrfStore, id: &str) -> Result<bool, String> {
     store.delete(id).map_err(|e| e.to_string())
 }
 
-fn crf_store() -> Result<CrfStore, String> {
-    remember_data_dir()
-        .map(CrfStore::in_data_dir)
-        .ok_or_else(|| "no app data directory".to_owned())
+fn crf_store() -> CrfStore {
+    CrfStore::in_data_dir(remember_data_dir())
 }
 
 async fn run_blocking<T: Send + 'static>(
     f: impl FnOnce(CrfStore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    let store = crf_store()?;
+    let store = crf_store();
     blocking(move || f(store))
         .await
         .map_err(|e| e.to_string())?
@@ -206,7 +225,11 @@ impl RyzaAvatar {
 
 #[native_module("avatar")]
 fn native(registry: &mut Registry) {
-    remember_data_dir();
+    // Only a real engine dir is recorded here: the dev fallback is chosen
+    // lazily by the first `.crf` call, never locked in at registration.
+    if let Some(dir) = nsh_core::data_dir() {
+        let _ = DATA_DIR.set(dir);
+    }
     registry.module::<RyzaAvatar>();
 }
 

@@ -105,3 +105,15 @@ fn rig_source_at_uses_the_given_asset_root() {
         "err = {err:?}"
     );
 }
+
+#[test]
+fn dev_data_dir_matches_core_state_dir_fallback() {
+    assert_eq!(dev_data_dir_from(None), PathBuf::from(".ryza-data"));
+    assert_eq!(dev_data_dir_from(Some("  ")), PathBuf::from(".ryza-data"));
+    assert_eq!(
+        dev_data_dir_from(Some(" /tmp/ryza/state ")),
+        PathBuf::from("/tmp/ryza"),
+        "RYZA_DATA_DIR names core's state dir; outfits sit beside it"
+    );
+    assert_eq!(dev_data_dir_from(Some("state")), PathBuf::from("state"));
+}
