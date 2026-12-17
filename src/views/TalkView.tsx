@@ -6,7 +6,7 @@
 // - the stage area above the panel passes taps through to `<AvatarStage/>`;
 // - the composer rises with the software keyboard (`keyboardFrame`) instead of
 //   legacy's `ime-viewport.ts` DOM hacks.
-import { computed, effect, keyboardFrame, List, safeArea, signal, Text, View, type Accessor } from "nsh";
+import { cleanup, computed, effect, keyboardFrame, List, safeArea, signal, Text, View, type Accessor } from "nsh";
 import { RyzaTalk } from "core";
 import { VoiceToggle, type VoiceFailure, type VoiceListener } from "../components/fx/VoiceToggle";
 import { t } from "../i18n";
@@ -58,10 +58,11 @@ export function chatRows(history: readonly { id: string; role: string; text: str
 export function rewardBadge(tag: string): { icon: IconName; label: string } | null {
   const amount = /^(exp|money|stamina)([+-]\d+|=\d+)$/.exec(tag);
   if (amount) {
-    const [, kind, n = ""] = amount;
-    if (kind === "exp") return { icon: "sparkles", label: t("talk.reward_exp", { n: n.replace(/^=/, "+") }) };
-    if (kind === "money") return { icon: "coins", label: t("talk.reward_gold", { n: n.replace(/^=/, "+") }) };
-    return { icon: "zap", label: t("talk.reward_stamina", { n: n.replace(/^=/, "+") }) };
+    const [, kind, raw = ""] = amount;
+    const n = raw.startsWith("=") ? `= ${raw.slice(1)}` : raw;
+    if (kind === "exp") return { icon: "sparkles", label: t("talk.reward_exp", { n }) };
+    if (kind === "money") return { icon: "coins", label: t("talk.reward_gold", { n }) };
+    return { icon: "zap", label: t("talk.reward_stamina", { n }) };
   }
   const item = /^(?:ryza_)?inventory_add(?:ed)?:(.+)$/.exec(tag);
   if (item) return { icon: "package", label: t("talk.reward_item", { item: item[1] ?? "" }) };
@@ -256,7 +257,7 @@ export function TalkView(props: TalkViewProps) {
   /** Open reasoning sections by row id: data keyed by id, never per-cell signals. */
   const expanded = signal<Record<string, boolean>>({});
 
-  loop.setFailureHandler((failure: TurnFailure, message: string) => {
+  const previousFailureHandler = loop.setFailureHandler((failure: TurnFailure, message: string) => {
     if (failure === "no-key") {
       toast.error(t("gamecontent.api_key_is_not_configured"));
       setView("settings");
@@ -267,6 +268,7 @@ export function TalkView(props: TalkViewProps) {
       toast.error(t("gamecontent.network_error_0", { p0: message }));
     }
   });
+  cleanup(() => loop.setFailureHandler(previousFailureHandler));
   loop.attach();
   effect(() => loop.typewriter.setIntervalMs(config().textSpeed || DEFAULT_TYPE_MS));
 
@@ -366,7 +368,7 @@ export function TalkView(props: TalkViewProps) {
               accessibilityLabel={t("talk.stop")}
               onPress={() => void loop.abort()}
             >
-              <Icon name="square" size={18} color="primary-foreground" />
+              <Icon name="square" size={18} color="destructive-foreground" />
             </Button>
           </If>
         </View>

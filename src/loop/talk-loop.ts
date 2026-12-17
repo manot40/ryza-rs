@@ -21,7 +21,7 @@ import { TypewriterBuffer, type TypewriterOptions } from "./typewriter";
 /** The Rust operations one turn uses (the real modules in the app, fakes in tests). */
 export interface TalkBackend {
   onStream(cb: (event: JsStreamEvent) => void): Promise<() => void>;
-  beginTurn(turnId: string, userText: string): Promise<boolean>;
+  beginTurn(turnId: string, userText: string, emotion: string, attitude: string): Promise<boolean>;
   abortTurn(turnId: string): Promise<boolean>;
   applyState(stateJson: string): Promise<string[]>;
   finishTurn(record: JsTurnRecord): Promise<JsTurnIds>;
@@ -32,7 +32,8 @@ export interface TalkBackend {
 /** The decoupled `RyzaAi` / `RyzaTalk` ops. */
 export const rustTalkBackend: TalkBackend = {
   onStream: (cb) => RyzaAi.onStream(cb),
-  beginTurn: (turnId, userText) => RyzaTalk.beginTurn(turnId, userText),
+  beginTurn: (turnId, userText, emotion, attitude) =>
+    RyzaTalk.beginTurn(turnId, userText, emotion, attitude),
   abortTurn: (turnId) => RyzaAi.abortTurn(turnId),
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
@@ -43,6 +44,8 @@ export const rustTalkBackend: TalkBackend = {
 /** Where Line-1 tags go (the shared avatar stage in the app). */
 export interface StageSink {
   set(patch: Partial<Pick<StageUiState, "emotion" | "attitude">>): void;
+  /** Current avatar tags (the shared stage exposes `state()`). */
+  state?: () => Pick<StageUiState, "emotion" | "attitude">;
 }
 
 export type TurnStatus = "pending" | "streaming" | "done" | "error" | "cancelled";
@@ -88,6 +91,15 @@ export function failureOf(message: string): TurnFailure {
   return "network";
 }
 
+interface TurnRun {
+  id: string;
+  reply: string;
+  thinking: string;
+  questReported: boolean;
+  rewards: string[];
+  pendingState: Promise<unknown>[];
+}
+
 export class TalkLoop {
   readonly typewriter: TypewriterBuffer;
   readonly #live = signal<LiveTurn | null>(null);
@@ -99,9 +111,10 @@ export class TalkLoop {
   readonly #stage: StageSink;
   readonly #nextTurnId: () => string;
   #onFailure: ((failure: TurnFailure, message: string) => void) | undefined;
-  #questReported = false;
-  #reply = "";
-  #pendingState: Promise<unknown>[] = [];
+  #run: TurnRun | null = null;
+  #finalizeTask: Promise<void> | null = null;
+  #lastEmotion = "neutral";
+  #lastAttitude = "";
   #subscribers = 0;
 
   constructor(options: TalkLoopOptions = {}) {
@@ -138,9 +151,20 @@ export class TalkLoop {
     this.#backend = backend;
   }
 
-  /** Sets the failure listener (the view's toasts). */
-  setFailureHandler(handler: ((failure: TurnFailure, message: string) => void) | undefined): void {
+  /** Sets the failure listener (the view's toasts); returns the replaced handler for unmount cleanup. */
+  setFailureHandler(
+    handler: ((failure: TurnFailure, message: string) => void) | undefined,
+  ): ((failure: TurnFailure, message: string) => void) | undefined {
+    const previous = this.#onFailure;
     this.#onFailure = handler;
+    return previous;
+  }
+
+  /** Current avatar tags for the next prompt. */
+  #screen(): { emotion: string; attitude: string } {
+    const current = this.#stage.state?.();
+    if (current) return { emotion: current.emotion || "neutral", attitude: current.attitude };
+    return { emotion: this.#lastEmotion, attitude: this.#lastAttitude };
   }
 
   /**
@@ -187,12 +211,22 @@ export class TalkLoop {
   async send(text: string): Promise<void> {
     const userText = text.trim();
     if (!userText || this.busy()) return;
+    // A finished turn may still be recording (`applyState`/`finishTurn`);
+    // let it settle before replacing the live turn.
+    if (this.#finalizeTask) await this.#finalizeTask;
+    if (this.busy()) return;
     const id = this.#nextTurnId();
     this.#settle();
     this.#backend.stopSpeech();
-    this.#questReported = false;
-    this.#reply = "";
-    this.#pendingState = [];
+    const run: TurnRun = {
+      id,
+      reply: "",
+      thinking: "",
+      questReported: false,
+      rewards: [],
+      pendingState: [],
+    };
+    this.#run = run;
     this.typewriter.reset();
     this.#live.set({
       id,
@@ -204,8 +238,9 @@ export class TalkLoop {
       status: "pending",
       recorded: null,
     });
+    const { emotion, attitude } = this.#screen();
     try {
-      const started = await this.#backend.beginTurn(id, userText);
+      const started = await this.#backend.beginTurn(id, userText, emotion, attitude);
       // `false` means Rust already broadcast an `error` event for this turn.
       if (started) this.#patch(id, (turn) => (turn.status === "pending" ? { ...turn, status: "streaming" } : turn));
     } catch (error) {
@@ -237,29 +272,39 @@ export class TalkLoop {
   handle(event: JsStreamEvent): void {
     const turn = this.#live();
     if (!turn || event.turnId !== turn.id) return;
+    if (turn.status !== "pending" && turn.status !== "streaming") return;
+    const run = this.#run?.id === turn.id ? this.#run : null;
+    if (!run) return;
     switch (event.kind) {
-      case "thinking":
-        this.#patch(turn.id, (live) => ({ ...live, status: "streaming", thinking: live.thinking + (event.text ?? "") }));
+      case "thinking": {
+        const chunk = event.text ?? "";
+        run.thinking += chunk;
+        this.#patch(turn.id, (live) => ({ ...live, status: "streaming", thinking: run.thinking }));
         break;
+      }
       case "tags": {
         const emotion = event.emotion ?? "";
         const attitude = event.attitude ?? "";
+        this.#lastEmotion = emotion || "neutral";
+        this.#lastAttitude = attitude;
         this.#stage.set({ emotion: emotion || "neutral", attitude });
         this.#patch(turn.id, (live) => ({ ...live, status: "streaming", emotion, attitude }));
         break;
       }
-      case "text":
-        this.#reply += event.text ?? "";
-        this.typewriter.push(event.text ?? "");
+      case "text": {
+        const chunk = event.text ?? "";
+        run.reply += chunk;
+        this.typewriter.push(chunk);
         if (turn.status === "pending") this.#patch(turn.id, (live) => ({ ...live, status: "streaming" }));
         break;
+      }
       case "sentence":
         void this.#backend
           .speakSentence(turn.id, event.sentenceIndex ?? 0, event.text ?? "", event.emotion ?? turn.emotion)
           .catch(() => false);
         break;
       case "state":
-        if (event.stateJson) this.#applyState(turn.id, event.stateJson);
+        if (event.stateJson) this.#applyState(run, event.stateJson);
         break;
       case "done":
         void this.#finalize(turn.id, "done");
@@ -275,20 +320,41 @@ export class TalkLoop {
     }
   }
 
-  #applyState(turnId: string, stateJson: string): void {
+  #applyState(run: TurnRun, stateJson: string): void {
     const applied = this.#backend
       .applyState(stateJson)
       .then((tags) => {
-        if (tags.includes("quest")) this.#questReported = true;
-        if (tags.length) this.#patch(turnId, (live) => ({ ...live, rewards: [...live.rewards, ...tags] }));
+        // Drop a stale delta if this turn's run has already been replaced.
+        if (this.#run?.id !== run.id) return;
+        if (tags.includes("quest")) run.questReported = true;
+        if (tags.length) {
+          run.rewards.push(...tags);
+          this.#patch(run.id, (live) => ({ ...live, rewards: [...run.rewards] }));
+        }
       })
       .catch(() => undefined);
-    this.#pendingState.push(applied);
+    run.pendingState.push(applied);
   }
 
-  async #finalize(turnId: string, status: "done" | "error" | "cancelled", error = ""): Promise<void> {
+  #finalize(turnId: string, status: "done" | "error" | "cancelled", error = ""): Promise<void> {
+    if (this.#finalizeTask) return this.#finalizeTask;
+    const task = this.#finalizeTurn(turnId, status, error);
+    this.#finalizeTask = task;
+    void task.then(
+      () => {
+        if (this.#finalizeTask === task) this.#finalizeTask = null;
+      },
+      () => {
+        if (this.#finalizeTask === task) this.#finalizeTask = null;
+      },
+    );
+    return task;
+  }
+
+  async #finalizeTurn(turnId: string, status: "done" | "error" | "cancelled", error = ""): Promise<void> {
     const turn = this.#live();
     if (!turn || turn.id !== turnId || !(turn.status === "pending" || turn.status === "streaming")) return;
+    const run = this.#run?.id === turnId ? this.#run : null;
     const failure: TurnFailure | undefined =
       status === "done" ? undefined : status === "cancelled" ? "cancelled" : failureOf(error);
     this.#patch(turnId, (live) => ({ ...live, status, failure, error: error || undefined }));
@@ -297,23 +363,24 @@ export class TalkLoop {
       this.#backend.stopSpeech();
       if (status === "error") this.#onFailure?.(failure ?? "network", error);
     }
-    // Rewards land on the reply's history id, so wait for in-flight deltas.
-    await Promise.all(this.#pendingState);
+    // Rewards and quest reporting land on the reply's history id, so wait for
+    // this turn's in-flight deltas only (snapshotted at finalize).
+    const pending = run ? [...run.pendingState] : [];
+    await Promise.all(pending);
     const record: JsTurnRecord = {
       userText: turn.userText,
-      replyText: this.#reply,
+      replyText: run?.reply ?? "",
       emotion: turn.emotion,
       attitude: turn.attitude,
       completed: status === "done",
-      questReported: this.#questReported,
+      questReported: run?.questReported ?? false,
     };
     try {
       const ids = await this.#backend.finishTurn(record);
-      const latest = this.#live();
+      const thinking = run?.thinking ?? turn.thinking;
+      const rewards = run?.rewards ?? turn.rewards;
       batch(() => {
         if (ids.replyId) {
-          const thinking = latest?.id === turnId ? latest.thinking : turn.thinking;
-          const rewards = latest?.id === turnId ? latest.rewards : turn.rewards;
           if (thinking) this.#thinkingById.update((map) => ({ ...map, [ids.replyId]: thinking }));
           if (rewards.length) this.#rewardsById.update((map) => ({ ...map, [ids.replyId]: rewards }));
         }
@@ -322,6 +389,7 @@ export class TalkLoop {
     } catch (persistError) {
       this.#onFailure?.("network", String(persistError));
     }
+    if (this.#run === run) this.#run = null;
     this.#settleIfRevealed();
   }
 
@@ -340,6 +408,7 @@ export class TalkLoop {
     if (!turn || turn.status === "pending" || turn.status === "streaming") return;
     batch(() => {
       this.typewriter.reset();
+      this.#run = null;
       this.#live.set(null);
     });
   }

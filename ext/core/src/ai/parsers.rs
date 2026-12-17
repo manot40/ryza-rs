@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use shared::{Attitude, Emotion, HOME_STAGE, TimeOfDay};
 
 use crate::state::game::item_def;
@@ -49,6 +49,12 @@ const EXP_DELTA_BOUND: i32 = 500;
 const MONEY_DELTA_BOUND: i64 = 2_000;
 /// Maximum quest step advance (largest `need` in the quest tables).
 const QUEST_STEP_BOUND: u32 = 4;
+/// Maximum number of free-form flag entries kept from one delta.
+const FLAGS_MAX: usize = 16;
+/// Maximum chars kept per flag key.
+const FLAG_KEY_MAX: usize = 64;
+/// Maximum chars kept per string flag value.
+const FLAG_STRING_MAX: usize = 120;
 
 /// One parsed stream event.
 ///
@@ -245,7 +251,24 @@ impl StateDelta {
 
         if let Some(Value::Object(flags)) = obj.get("flags") {
             for (key, value) in flags {
-                delta.flags.insert(key.clone(), value.clone());
+                if delta.flags.len() >= FLAGS_MAX {
+                    break;
+                }
+                let key: String = key.trim().chars().take(FLAG_KEY_MAX).collect();
+                if key.is_empty() {
+                    continue;
+                }
+                let sanitized = match value {
+                    Value::Bool(flag) => Some(Value::Bool(*flag)),
+                    Value::Number(number) => Some(Value::Number(number.clone())),
+                    Value::String(text) => Some(Value::String(
+                        text.trim().chars().take(FLAG_STRING_MAX).collect(),
+                    )),
+                    _ => None,
+                };
+                if let Some(value) = sanitized {
+                    delta.flags.insert(key, value);
+                }
             }
         }
 
@@ -278,6 +301,87 @@ impl StateDelta {
             && self.memory_add.is_empty()
             && self.flags.is_empty()
             && self.time_advance.is_none()
+    }
+
+    /// Serializes the sanitized delta back to the JSON schema understood by
+    /// the stream event payload, [`crate::state::game::GameState::apply_delta`]
+    /// and [`crate::state::quests::QuestState::apply_delta`]. Only present
+    /// fields are emitted.
+    #[must_use]
+    pub fn to_json_value(&self) -> Value {
+        fn item_deltas(entries: &[ItemDelta]) -> Value {
+            Value::Array(
+                entries
+                    .iter()
+                    .map(|entry| {
+                        let mut item = Map::new();
+                        item.insert("id".to_owned(), Value::String(entry.id.clone()));
+                        item.insert("count".to_owned(), Value::from(entry.count));
+                        Value::Object(item)
+                    })
+                    .collect(),
+            )
+        }
+
+        let mut obj = Map::new();
+        if let Some(value) = self.stamina_delta {
+            obj.insert("stamina_delta".to_owned(), Value::from(value));
+        }
+        if let Some(value) = self.exp_delta {
+            obj.insert("exp_delta".to_owned(), Value::from(value));
+        }
+        if let Some(value) = self.money_delta {
+            obj.insert("money_delta".to_owned(), Value::from(value));
+        }
+        for (key, entries) in [
+            ("inventory_added", &self.inventory_added),
+            ("inventory_removed", &self.inventory_removed),
+            ("ryza_inventory_added", &self.ryza_inventory_added),
+            ("ryza_inventory_removed", &self.ryza_inventory_removed),
+        ] {
+            if !entries.is_empty() {
+                obj.insert(key.to_owned(), item_deltas(entries));
+            }
+        }
+        if let Some(quest) = &self.quest {
+            let mut quest_obj = Map::new();
+            if let Some(step_add) = quest.step_add {
+                quest_obj.insert("step_add".to_owned(), Value::from(step_add));
+            }
+            if let Some(complete) = quest.complete {
+                quest_obj.insert("complete".to_owned(), Value::from(complete));
+            }
+            obj.insert("quest".to_owned(), Value::Object(quest_obj));
+        }
+        if let Some(stage) = &self.stage {
+            obj.insert("stage".to_owned(), Value::String(stage.clone()));
+        }
+        if let Some(tod) = self.tod {
+            obj.insert("tod".to_owned(), Value::String(tod.code().to_owned()));
+        }
+        if let Some(sleep) = self.sleep {
+            obj.insert("sleep".to_owned(), Value::from(sleep));
+        }
+        if let Some(nsfw) = self.nsfw {
+            obj.insert("nsfw".to_owned(), Value::from(nsfw));
+        }
+        if !self.memory_add.is_empty() {
+            obj.insert(
+                "memory_add".to_owned(),
+                Value::Array(self.memory_add.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if !self.flags.is_empty() {
+            let mut flags = Map::new();
+            for (key, value) in &self.flags {
+                flags.insert(key.clone(), value.clone());
+            }
+            obj.insert("flags".to_owned(), Value::Object(flags));
+        }
+        if let Some(advance) = self.time_advance {
+            obj.insert("time_advance".to_owned(), Value::from(advance));
+        }
+        Value::Object(obj)
     }
 }
 

@@ -804,12 +804,48 @@ pub(crate) fn store() -> JsonStore {
     )
 }
 
+/// Test helper: persists every store regardless of whether it changed.
+#[cfg(test)]
 fn persist_snapshot(store: &JsonStore, snapshot: &SaveSnapshot) -> Result<(), String> {
     macro_rules! each {
         ($($name:expr => $field:ident),+ $(,)?) => {
             $(store
                 .save($name, &snapshot.$field)
                 .map_err(|error| error.to_string())?;)+
+        };
+    }
+    each! {
+        "config" => settings,
+        "game" => game,
+        "quests" => quests,
+        "memory" => memory,
+        "longmem" => longmem,
+        "session" => session,
+        "alarms" => alarms,
+        "daily" => daily,
+        "welcome" => welcome,
+        "onboarding" => onboarding,
+        "nsfw" => nsfw,
+    }
+    Ok(())
+}
+
+/// Persists only the stores that changed between `before` and `after`, so a
+/// bundle restore never rewrites an untouched store file.
+fn persist_changed_snapshot(
+    store: &JsonStore,
+    before: &SaveSnapshot,
+    after: &SaveSnapshot,
+) -> Result<(), String> {
+    macro_rules! each {
+        ($($name:expr => $field:ident),+ $(,)?) => {
+            $(
+                if before.$field != after.$field {
+                    store
+                        .save($name, &after.$field)
+                        .map_err(|error| error.to_string())?;
+                }
+            )+
         };
     }
     each! {
@@ -1151,17 +1187,17 @@ impl RyzaCore {
         localized_game_content(&locale, &msgid)
     }
 
-    /// Loads a bundle JSON string into the live signals and persists
-    /// every store.
+    /// Loads a bundle JSON string into the live signals and persists every store that changed.
     ///
     /// # Errors
     ///
     /// Rejects when the bundle does not parse or a store cannot be written.
     pub fn load_bundle_json(json: String, _cx: &mut ModuleCx) -> Result<(), String> {
         ensure_initialized();
+        let before = snapshot_all();
         let bundle = RyzaSaveBundle::from_json_string(&json).map_err(|error| error.to_string())?;
         publish_snapshot(&bundle.current);
-        persist_snapshot(&store(), &bundle.current)
+        persist_changed_snapshot(&store(), &before, &bundle.current)
     }
 }
 
@@ -1259,6 +1295,26 @@ mod tests {
             );
         }
         assert_eq!(load_snapshot(&store), snapshot);
+    }
+
+    #[test]
+    fn persist_changed_snapshot_skips_unchanged_stores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = JsonStore::new(dir.path());
+        let mut before = SaveSnapshot::default();
+        before.game.money = 10;
+        let mut after = before.clone();
+        after.game.money = 25;
+        let mut stale = before.settings.clone();
+        stale.app.lang = "id".to_owned();
+        store.save("config", &stale).expect("seed config");
+
+        persist_changed_snapshot(&store, &before, &after).expect("persist changes");
+
+        let config: Settings = store.load("config").expect("load").expect("some");
+        assert_eq!(config.app.lang, "id", "unchanged config was not rewritten");
+        let game: GameState = store.load("game").expect("load").expect("some");
+        assert_eq!(game.money, 25);
     }
 
     #[test]

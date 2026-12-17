@@ -29,14 +29,14 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::state::world::WorldData;
 
-use super::parsers::{StateDelta, StreamEvent, StreamParser};
+use super::parsers::{StreamEvent, StreamParser};
 use super::providers::ProviderKind;
 
 /// Default whole-request timeout (connect + send + body read), matching
@@ -243,88 +243,11 @@ impl JsStreamEvent {
             }
             StreamEvent::StateDelta(delta) => {
                 let mut out = Self::bare("state", turn_id);
-                out.state_json = Some(state_delta_json(&delta));
+                out.state_json = Some(delta.to_json_value().to_string());
                 out
             }
         }
     }
-}
-
-/// Serializes a validated [`StateDelta`] to the JSON the TSX side applies
-/// atomically. Only present fields are emitted.
-fn state_delta_json(delta: &StateDelta) -> String {
-    let items = |entries: &Vec<super::parsers::ItemDelta>| {
-        entries
-            .iter()
-            .map(|entry| json!({ "id": entry.id, "count": entry.count }))
-            .collect::<Vec<_>>()
-    };
-    let mut obj = Map::new();
-    if let Some(value) = delta.stamina_delta {
-        obj.insert("stamina_delta".to_owned(), json!(value));
-    }
-    if let Some(value) = delta.exp_delta {
-        obj.insert("exp_delta".to_owned(), json!(value));
-    }
-    if let Some(value) = delta.money_delta {
-        obj.insert("money_delta".to_owned(), json!(value));
-    }
-    if !delta.inventory_added.is_empty() {
-        obj.insert(
-            "inventory_added".to_owned(),
-            Value::Array(items(&delta.inventory_added)),
-        );
-    }
-    if !delta.inventory_removed.is_empty() {
-        obj.insert(
-            "inventory_removed".to_owned(),
-            Value::Array(items(&delta.inventory_removed)),
-        );
-    }
-    if !delta.ryza_inventory_added.is_empty() {
-        obj.insert(
-            "ryza_inventory_added".to_owned(),
-            Value::Array(items(&delta.ryza_inventory_added)),
-        );
-    }
-    if !delta.ryza_inventory_removed.is_empty() {
-        obj.insert(
-            "ryza_inventory_removed".to_owned(),
-            Value::Array(items(&delta.ryza_inventory_removed)),
-        );
-    }
-    if let Some(quest) = &delta.quest {
-        let mut quest_obj = Map::new();
-        if let Some(step_add) = quest.step_add {
-            quest_obj.insert("step_add".to_owned(), json!(step_add));
-        }
-        if let Some(complete) = quest.complete {
-            quest_obj.insert("complete".to_owned(), json!(complete));
-        }
-        obj.insert("quest".to_owned(), Value::Object(quest_obj));
-    }
-    if let Some(stage) = &delta.stage {
-        obj.insert("stage".to_owned(), json!(stage));
-    }
-    if let Some(tod) = delta.tod {
-        obj.insert("tod".to_owned(), json!(tod.code()));
-    }
-    if let Some(sleep) = delta.sleep {
-        obj.insert("sleep".to_owned(), json!(sleep));
-    }
-    if let Some(nsfw) = delta.nsfw {
-        obj.insert("nsfw".to_owned(), json!(nsfw));
-    }
-    if !delta.memory_add.is_empty() {
-        obj.insert("memory_add".to_owned(), json!(delta.memory_add));
-    }
-    if !delta.flags.is_empty() {
-        obj.insert("flags".to_owned(), json!(delta.flags));
-    }
-    if let Some(advance) = delta.time_advance {
-        obj.insert("time_advance".to_owned(), json!(advance));
-    }
-    Value::Object(obj).to_string()
 }
 
 /// Chat-turn parameters as passed from TSX.

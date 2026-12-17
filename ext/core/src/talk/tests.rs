@@ -1,10 +1,13 @@
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
 
+use crate::audio::decoder::DecodedAudio;
 use crate::audio::voice_player::VoicePlayerError;
 use crate::state::config::TtsConfig;
+use crate::state::game::BagOwner;
 use crate::state::session::HistoryEntry;
 use crate::tts::{TtsError, TtsRequest, pcm_to_wav};
 
@@ -32,7 +35,8 @@ fn stores_from(snapshot: &SaveSnapshot) -> TurnStores {
 #[test]
 fn build_chat_request_carries_provider_prompt_and_user_text() {
     let snapshot = ready_snapshot();
-    let request = build_chat_request(&snapshot, None, " turn-1 ", "  hello  ").expect("request");
+    let request = build_chat_request(&snapshot, None, " turn-1 ", "  hello  ", "neutral", "agree")
+        .expect("request");
     assert_eq!(request.turn_id, "turn-1");
     assert_eq!(request.user_text, "hello");
     assert_eq!(request.api_key, "sk-test");
@@ -50,7 +54,7 @@ fn build_chat_request_rejects_a_keyless_hosted_provider() {
     let mut snapshot = ready_snapshot();
     snapshot.settings.llm.api_key.clear();
     assert_eq!(
-        build_chat_request(&snapshot, None, "t", "hi"),
+        build_chat_request(&snapshot, None, "t", "hi", "neutral", "agree"),
         Err(TalkError::NoApiKey)
     );
 }
@@ -60,7 +64,7 @@ fn build_chat_request_rejects_an_unaffordable_turn() {
     let mut snapshot = ready_snapshot();
     snapshot.game.stamina = 0;
     assert_eq!(
-        build_chat_request(&snapshot, None, "t", "hi"),
+        build_chat_request(&snapshot, None, "t", "hi", "neutral", "agree"),
         Err(TalkError::NoStamina)
     );
 }
@@ -69,7 +73,7 @@ fn build_chat_request_rejects_an_unaffordable_turn() {
 fn build_chat_request_rejects_blank_text() {
     let snapshot = ready_snapshot();
     assert_eq!(
-        build_chat_request(&snapshot, None, "t", "   "),
+        build_chat_request(&snapshot, None, "t", "   ", "neutral", "agree"),
         Err(TalkError::EmptyText)
     );
 }
@@ -92,7 +96,8 @@ fn build_chat_request_sends_only_the_last_history_turns_of_session_history() {
             favorite: false,
         });
     }
-    let request = build_chat_request(&snapshot, None, "t", "next").expect("request");
+    let request =
+        build_chat_request(&snapshot, None, "t", "next", "neutral", "agree").expect("request");
     let history: Vec<ChatMessage> = serde_json::from_str(&request.history_json).expect("json");
     assert_eq!(
         history,
@@ -261,9 +266,138 @@ fn record_turn_skips_talk_progress_when_state_reported_a_quest() {
 }
 
 #[test]
+fn record_turn_ignores_memory_when_disabled() {
+    let mut snapshot = ready_snapshot();
+    snapshot.settings.memory.enabled = false;
+    let mut stores = stores_from(&snapshot);
+    let record = JsTurnRecord {
+        user_text: "hi".to_owned(),
+        reply_text: "hey".to_owned(),
+        emotion: "happy".to_owned(),
+        attitude: "agree".to_owned(),
+        completed: true,
+        quest_reported: false,
+    };
+    let (_ids, changed) = record_turn(&mut stores, &record, 42);
+    assert!(
+        stores.memory.pending.is_empty(),
+        "pending: {:?}",
+        stores.memory.pending
+    );
+    assert!(stores.memory.sessions.is_empty());
+    assert!(stores.memory.summaries.is_empty());
+    assert!(!changed.memory, "changed: {changed:?}");
+    assert!(
+        changed.session && changed.game && changed.quests,
+        "changed: {changed:?}"
+    );
+}
+
+#[test]
+fn record_turn_promotes_excess_sessions_into_summary_cards() {
+    let mut snapshot = ready_snapshot();
+    snapshot.settings.memory.turns_per_session = 1;
+    snapshot.settings.memory.session_cap = 1;
+    snapshot.settings.memory.summary_cap = 4;
+    let mut stores = stores_from(&snapshot);
+
+    let first = JsTurnRecord {
+        user_text: "first day".to_owned(),
+        reply_text: "Reply one".to_owned(),
+        completed: true,
+        ..JsTurnRecord::default()
+    };
+    let (_ids, first_changed) = record_turn(&mut stores, &first, 1);
+    assert!(first_changed.memory, "changed: {first_changed:?}");
+    assert_eq!(stores.memory.sessions.len(), 1);
+    assert!(stores.memory.summaries.is_empty());
+
+    let second = JsTurnRecord {
+        user_text: "second day".to_owned(),
+        reply_text: "Reply two".to_owned(),
+        completed: true,
+        ..JsTurnRecord::default()
+    };
+    let (_ids, second_changed) = record_turn(&mut stores, &second, 2);
+    assert!(second_changed.memory, "changed: {second_changed:?}");
+    assert!(
+        stores.memory.sessions.is_empty(),
+        "sessions promoted: {:?}",
+        stores.memory.sessions
+    );
+    assert_eq!(stores.memory.summaries.len(), 1);
+    let summary = stores.memory.summaries[0].text.clone();
+    assert!(summary.contains("first day"), "{summary}");
+    assert!(summary.contains("second day"), "{summary}");
+}
+
+#[test]
 fn talk_error_codes_are_stable_for_the_tsx_loop() {
     assert_eq!(String::from(TalkError::NoApiKey), "no-key");
     assert_eq!(String::from(TalkError::NoStamina), "no-stamina");
+}
+
+#[test]
+fn apply_state_delta_only_applies_the_sanitized_delta() {
+    let mut stores = stores_from(&ready_snapshot());
+    let before_memory_state = stores.memory.clone();
+    let exp_before = stores.game.exp_total;
+
+    let mut flags = serde_json::Map::new();
+    flags.insert("a_nested".to_owned(), json!([1, 2, 3]));
+    flags.insert("b_long".to_owned(), json!("x".repeat(200)));
+    for index in 0..16 {
+        flags.insert(format!("k{index}"), Value::Bool(true));
+    }
+    let payload = json!({
+        "exp_delta": 7,
+        "stamina_set": 999,
+        "money_set": 999,
+        "unknown_key": "ignored",
+        "inventory_added": [
+            {"id": "bogus", "count": 5},
+            {"id": "uni", "count": 500}
+        ],
+        "memory_add": (0..12).map(|index| format!("line {index}")).collect::<Vec<_>>(),
+        "flags": Value::Object(flags),
+    });
+    let outcome = apply_state_delta(&mut stores, &payload.to_string(), None, 42).expect("applied");
+
+    assert_eq!(stores.game.exp_total, exp_before + 7);
+    assert_eq!(stores.game.stamina, 60, "stamina_set must be dropped");
+    assert_eq!(stores.game.money, 30, "money_set must be dropped");
+    assert_eq!(stores.game.count_item(BagOwner::You, "bogus"), 0);
+    assert_eq!(stores.game.count_item(BagOwner::You, "uni"), 99);
+    assert_eq!(stores.game.memory.len(), 8);
+    assert_eq!(stores.game.memory[0].text, "line 0");
+    assert_eq!(stores.game.memory[7].text, "line 7");
+    assert_eq!(stores.game.flags.len(), 16);
+    assert!(!stores.game.flags.contains_key("a_nested"));
+    assert_eq!(
+        stores
+            .game
+            .flags
+            .get("b_long")
+            .and_then(Value::as_str)
+            .map(str::len),
+        Some(120)
+    );
+    assert_eq!(stores.memory, before_memory_state);
+    assert!(outcome.applied.contains(&"exp+7".to_owned()), "{outcome:?}");
+}
+
+#[test]
+fn build_chat_request_emits_live_emotion_and_attitude_tags() {
+    let snapshot = ready_snapshot();
+    let request =
+        build_chat_request(&snapshot, None, "t", "hi", "shy", "question").expect("request");
+    assert!(
+        request
+            .system_prompt
+            .contains("[emotion:shy|attitude:question|"),
+        "prompt: {}",
+        request.system_prompt
+    );
 }
 
 // --- Speech pipeline -----------------------------------------------------------
@@ -301,20 +435,31 @@ impl TtsBackend for WavBackend {
 struct RecordingSink {
     played: Mutex<Vec<usize>>,
     stopped: AtomicBool,
+    stop_calls: AtomicUsize,
+    speaking: AtomicBool,
+}
+
+impl RecordingSink {
+    fn stop_calls(&self) -> usize {
+        self.stop_calls.load(Ordering::SeqCst)
+    }
 }
 
 impl VoiceSink for RecordingSink {
     fn play_voice(&self, clip: Clip) -> Result<(), VoicePlayerError> {
         self.played.lock().expect("played").push(clip.frames());
+        self.speaking.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     fn stop_voice(&self) {
+        self.stop_calls.fetch_add(1, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);
+        self.speaking.store(false, Ordering::SeqCst);
     }
 
     fn is_voice_speaking(&self) -> bool {
-        false
+        self.speaking.load(Ordering::SeqCst)
     }
 }
 
@@ -369,7 +514,7 @@ async fn run_speech_plays_every_sentence_in_arrival_order() {
 }
 
 #[tokio::test]
-async fn run_speech_stops_the_voice_bus_when_cancelled() {
+async fn cancellation_returns_without_contacting_the_voice_sink() {
     let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
         texts: Arc::new(Mutex::new(Vec::new())),
     }));
@@ -393,7 +538,50 @@ async fn run_speech_stops_the_voice_bus_when_cancelled() {
         .await
         .expect("speech stops")
         .expect("task");
-    assert!(sink.stopped.load(Ordering::SeqCst), "voice bus silenced");
+    assert_eq!(
+        sink.stop_calls(),
+        0,
+        "the caller stops speech synchronously"
+    );
+    assert!(!sink.stopped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_next_play() {
+    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+        texts: Arc::new(Mutex::new(Vec::new())),
+    }));
+    let sink = Arc::new(RecordingSink::default());
+    let output = SpeechOutput {
+        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
+        sample_rate: 16_000,
+        fx: PlaybackFx::default(),
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let slot = Mutex::new(Some(ActiveSpeech {
+        turn_id: "old".to_owned(),
+        sentences: tx,
+        cancel: cancel.clone(),
+        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
+    }));
+    let task = tokio::spawn(run_speech(queue, speech_settings(), rx, output, cancel));
+    tokio::task::yield_now().await;
+
+    stop_speech_slot(&slot);
+    assert_eq!(sink.stop_calls(), 1, "stop_voice is called synchronously");
+    assert!(!sink.is_voice_speaking());
+
+    let next = Clip::new(DecodedAudio::new(16_000, 1, vec![0.1_f32; 16]));
+    sink.play_voice(next).expect("play next clip");
+    assert!(sink.is_voice_speaking());
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("old speech stops")
+        .expect("task");
+    assert!(sink.is_voice_speaking());
+    assert_eq!(sink.stop_calls(), 1);
+    assert_eq!(*sink.played.lock().expect("played"), vec![16]);
 }
 
 #[test]

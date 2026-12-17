@@ -25,7 +25,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
-use serde_json::Value;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -45,7 +44,7 @@ use crate::nsh_exports::{
 };
 use crate::state::config::Settings;
 use crate::state::game::GameState;
-use crate::state::memory::{MemoryState, Role, fallback_summary};
+use crate::state::memory::{MemoryCard, MemoryState, Role, fallback_summary};
 use crate::state::misc::NsfwState;
 use crate::state::quests::QuestState;
 use crate::state::session::SessionState;
@@ -137,9 +136,10 @@ pub fn turn_cost(settings: &Settings) -> u32 {
 }
 
 /// Builds the transport request for one turn from the live stores: the
-/// compiled system prompt, prompt history (working memory when enabled,
-/// else the last `history_turns` exchanges of session history), and the
-/// provider settings. Secrets stay inside this request on the Rust side.
+/// compiled system prompt (with `emotion`/`attitude` as the live Line-1
+/// screen tags), prompt history (working memory when enabled, else the last
+/// `history_turns` exchanges of session history), and the provider settings.
+/// Secrets stay inside this request on the Rust side.
 ///
 /// # Errors
 ///
@@ -152,6 +152,8 @@ pub fn build_chat_request(
     world: Option<&WorldData>,
     turn_id: &str,
     user_text: &str,
+    emotion: &str,
+    attitude: &str,
 ) -> Result<JsChatRequest, TalkError> {
     let turn_id = turn_id.trim();
     if turn_id.is_empty() {
@@ -173,6 +175,10 @@ pub fn build_chat_request(
     }
 
     let mut ctx = PromptContext::from_snapshot(snapshot, user_text);
+    let mut screen = ctx.screen.clone();
+    screen.emotion = Emotion::parse(emotion);
+    screen.attitude = Attitude::parse(attitude);
+    ctx = ctx.with_screen(screen);
     if let Some(world) = world {
         ctx = ctx.with_world(world);
     }
@@ -224,6 +230,14 @@ fn role_name(role: Role) -> &'static str {
     }
 }
 
+fn fallback_session_summary(cards: &[MemoryCard]) -> String {
+    cards
+        .iter()
+        .map(|card| card.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 /// What a `<state>` delta did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StateOutcome {
@@ -256,7 +270,7 @@ pub fn apply_state_delta(
     // Re-validate with the same parser that produced the event: the bridge
     // must not trust a payload just because it came through TSX.
     let delta = StateDelta::parse(raw, world, stores.game.sailed).ok_or(TalkError::InvalidState)?;
-    let value: Value = serde_json::from_str(raw).map_err(|_| TalkError::InvalidState)?;
+    let value = delta.to_json_value();
     let mut outcome = StateOutcome::default();
     let cheat = stores.settings.app.cheat;
 
@@ -362,9 +376,11 @@ pub struct JsTurnIds {
 }
 
 /// Records one exchange: the player's line always; on a completed turn
-/// also Ryza's reply, the working-memory pair (tagged with the reply's
-/// screen tags, then rolled/capped), the stamina cost, and `talk` quest
-/// progress unless the turn's `<state>` already reported quest progress.
+/// also Ryza's reply, the working-memory pair when memory is enabled
+/// (tagged with the reply's screen tags, rolled into session cards, with
+/// excess sessions promoted into summary cards and both layers capped),
+/// the stamina cost, and `talk` quest progress unless the turn's
+/// `<state>` already reported quest progress.
 pub fn record_turn(
     stores: &mut TurnStores,
     record: &JsTurnRecord,
@@ -393,18 +409,26 @@ pub fn record_turn(
         nsfw: stores.nsfw.active,
         llm_drives_clock: settings.app.time_mode == "flow",
     };
-    let tag_line = tags.tag_line();
-    stores
-        .memory
-        .ingest(user_text, reply, Some(tag_line.as_str()), at_ms);
-    let memory_cfg = &settings.memory;
-    stores
-        .memory
-        .maybe_roll_pending(fallback_summary, memory_cfg.turns_per_session, at_ms);
-    stores
-        .memory
-        .enforce_caps(memory_cfg.session_cap, memory_cfg.summary_cap);
-    changed.memory = true;
+    if settings.memory.enabled {
+        let before = stores.memory.clone();
+        let tag_line = tags.tag_line();
+        stores
+            .memory
+            .ingest(user_text, reply, Some(tag_line.as_str()), at_ms);
+        let memory_cfg = &settings.memory;
+        stores
+            .memory
+            .maybe_roll_pending(fallback_summary, memory_cfg.turns_per_session, at_ms);
+        stores.memory.maybe_promote_sessions(
+            fallback_session_summary,
+            memory_cfg.session_cap,
+            at_ms,
+        );
+        stores
+            .memory
+            .enforce_caps(memory_cfg.session_cap, memory_cfg.summary_cap);
+        changed.memory = stores.memory != before;
+    }
 
     let cost = turn_cost(settings);
     let cheat = settings.app.cheat;
@@ -548,8 +572,10 @@ pub struct SpeechSettings {
 /// on the Voice bus after the previous one finished.
 ///
 /// Synthesis runs one sentence ahead of playback (a 2-slot hand-off), so
-/// sentence `N+1` is fetched while `N` plays. `cancel` stops both stages
-/// and silences the Voice bus. A sentence whose synthesis or decode fails
+/// sentence `N+1` is fetched while `N` plays. `cancel` stops both stages;
+/// the caller silences the Voice bus synchronously through the active
+/// speech sink before cancelling so a cancelled task cannot silence a
+/// newer replay. A sentence whose synthesis or decode fails
 /// is skipped (logged) so one bad clip never mutes the rest of the reply.
 pub async fn run_speech(
     queue: SentenceTtsQueue,
@@ -598,7 +624,7 @@ pub async fn run_speech(
                     continue;
                 }
             };
-            let wait = Duration::from_millis(clip.duration_ms());
+            let wait = Duration::from_millis(clip.playback_duration_ms());
             if let Err(error) = output.sink.play_voice(clip) {
                 tracing::warn!(%error, "voice bus rejected sentence");
                 continue;
@@ -607,9 +633,6 @@ pub async fn run_speech(
                 () = play_cancel.cancelled() => break,
                 () = tokio::time::sleep(wait) => {}
             }
-        }
-        if play_cancel.is_cancelled() {
-            output.sink.stop_voice();
         }
     };
     tokio::join!(synth, play);
@@ -630,6 +653,7 @@ struct ActiveSpeech {
     turn_id: String,
     sentences: mpsc::UnboundedSender<TtsSentence>,
     cancel: CancellationToken,
+    sink: Arc<dyn VoiceSink>,
 }
 
 static ACTIVE_SPEECH: Mutex<Option<ActiveSpeech>> = Mutex::new(None);
@@ -641,11 +665,22 @@ fn lock_speech() -> std::sync::MutexGuard<'static, Option<ActiveSpeech>> {
     }
 }
 
-/// Cancels the active speech pipeline (if any) and silences the Voice bus.
-fn stop_active_speech() {
-    if let Some(active) = lock_speech().take() {
+/// Stops and cancels the active speech pipeline (if any), silencing the
+/// Voice bus synchronously before cancelling the token.
+fn stop_speech_slot(slot: &Mutex<Option<ActiveSpeech>>) {
+    let active = match slot.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    if let Some(active) = active {
+        active.sink.stop_voice();
         active.cancel.cancel();
     }
+}
+
+/// Cancels the active speech pipeline (if any) and silences the Voice bus.
+fn stop_active_speech() {
+    stop_speech_slot(&ACTIVE_SPEECH);
 }
 
 thread_local! {
@@ -728,6 +763,7 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         return current.sentences.send(sentence).is_ok();
     }
     if let Some(previous) = active.take() {
+        previous.sink.stop_voice();
         previous.cancel.cancel();
     }
     let (Some(runtime), Some(queue), Some(output)) = (
@@ -739,6 +775,7 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
     };
     let (tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
+    let sink = Arc::clone(&output.sink);
     let speech = SpeechSettings {
         lang: speech_lang(&settings),
         mode: settings.state.mode.clone(),
@@ -750,6 +787,7 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         turn_id: turn_id.to_owned(),
         sentences: tx,
         cancel,
+        sink,
     });
     accepted
 }
@@ -766,7 +804,7 @@ pub struct RyzaTalk;
     reason = "NSH module exports take owned JS values"
 )]
 impl RyzaTalk {
-    /// Starts the chat turn `turn_id` for `user_text`. Rust compiles the system prompt and history from the live stores and keeps the provider settings (API keys never reach TSX). The turn's events then arrive on `RyzaAi.onStream`. Resolves `true` once the stream started.
+    /// Starts the chat turn `turn_id` for `user_text` with the avatar's current Line-1 `emotion` and `attitude` tags, which feed the prompt's screen tags. Rust compiles the system prompt and history from the live stores and keeps the provider settings (API keys never reach TSX). The turn's events then arrive on `RyzaAi.onStream`. Resolves `true` once the stream started.
     ///
     /// # Errors
     ///
@@ -776,11 +814,20 @@ impl RyzaTalk {
     pub fn begin_turn(
         turn_id: String,
         user_text: String,
+        emotion: String,
+        attitude: String,
         _cx: &mut ModuleCx,
     ) -> Result<bool, String> {
         ensure_initialized();
         let snapshot = snapshot_all();
-        let request = build_chat_request(&snapshot, world_data(), &turn_id, &user_text)?;
+        let request = build_chat_request(
+            &snapshot,
+            world_data(),
+            &turn_id,
+            &user_text,
+            &emotion,
+            &attitude,
+        )?;
         stop_active_speech();
         Ok(start_turn_inner(request))
     }

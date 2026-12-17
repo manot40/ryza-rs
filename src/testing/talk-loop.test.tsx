@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type App } from "nsh/test";
 import type { JsStreamEvent, JsTurnIds, JsTurnRecord } from "core";
 import { TalkLoop, type TalkBackend } from "../loop/talk-loop";
 import { TypewriterBuffer, type TypewriterClock } from "../loop/typewriter";
@@ -24,18 +24,29 @@ function manualClock() {
   };
 }
 
+/** A promise the test resolves by hand. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 /** A backend that records calls and lets the test emit events. */
 function fakeBackend() {
   const calls: string[] = [];
   const records: JsTurnRecord[] = [];
+  const beginArgs: { turnId: string; text: string; emotion: string; attitude: string }[] = [];
   let listener: ((event: JsStreamEvent) => void) | undefined;
   const backend: TalkBackend = {
     onStream: (cb) => {
       listener = cb;
       return Promise.resolve(() => (listener = undefined));
     },
-    beginTurn: (turnId, text) => {
+    beginTurn: (turnId, text, emotion, attitude) => {
       calls.push(`begin:${turnId}:${text}`);
+      beginArgs.push({ turnId, text, emotion, attitude });
       return Promise.resolve(true);
     },
     abortTurn: (turnId) => {
@@ -59,10 +70,34 @@ function fakeBackend() {
       calls.push("stop-speech");
     },
   };
-  return { backend, calls, records, emit: (event: JsStreamEvent) => listener?.(event) };
+  return { backend, calls, records, beginArgs, emit: (event: JsStreamEvent) => listener?.(event) };
 }
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function persistedSnapshot(app: App): string {
+  return app.texts().find((text) => text.startsWith("persisted:")) ?? "";
+}
+
+/**
+ * Opens the real shell harness, snapshots the persisted Rust stores, and
+ * restores them (live signals + `.ryza-data/`) after the test, asserting the
+ * persisted state matches the baseline so repeated `nsh test` runs never
+ * drain stamina or accumulate history.
+ */
+async function withHarness(run: (app: App) => Promise<void>): Promise<void> {
+  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
+  await app.waitFor("text:snapshot:ready");
+  const before = persistedSnapshot(app);
+  expect(before).not.toBe("");
+  try {
+    await run(app);
+  } finally {
+    await app.press("id:probe-restore");
+    await app.waitFor("text:restored:true");
+  }
+  expect(persistedSnapshot(app)).toBe(before);
+}
 
 test("the typewriter reveals pushed chunks one code point per tick and flushes the rest", () => {
   const clock = manualClock();
@@ -120,6 +155,87 @@ test("a scripted turn drives the stage, typewriter, speech and history record", 
   expect(loop.rewardsFor("r1")).toEqual(["exp+1", "quest"]);
 });
 
+test("send passes the live stage emotion and attitude into beginTurn", async () => {
+  const fake = fakeBackend();
+  const loop = new TalkLoop({
+    backend: fake.backend,
+    stage: { set: () => undefined, state: () => ({ emotion: "shy", attitude: "question" }) },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => "turn-tags",
+  });
+  await loop.send("hi");
+  expect(fake.beginArgs).toEqual([
+    { turnId: "turn-tags", text: "hi", emotion: "shy", attitude: "question" },
+  ]);
+});
+
+test("a delayed finalize keeps the finished turn intact and blocks the next send", async () => {
+  const calls: string[] = [];
+  const records: JsTurnRecord[] = [];
+  const stateGate = deferred<string[]>();
+  const finishGate = deferred<JsTurnIds>();
+  const backend: TalkBackend = {
+    onStream: () => Promise.resolve(() => undefined),
+    beginTurn: (turnId, text) => {
+      calls.push(`begin:${turnId}:${text}`);
+      return Promise.resolve(true);
+    },
+    abortTurn: () => Promise.resolve(true),
+    applyState: () => {
+      calls.push("state");
+      return stateGate.promise;
+    },
+    finishTurn: (record) => {
+      records.push(record);
+      calls.push(`finish:${record.userText}`);
+      return finishGate.promise;
+    },
+    speakSentence: () => Promise.resolve(true),
+    stopSpeech: () => {
+      calls.push("stop-speech");
+    },
+  };
+  let turn = 0;
+  const loop = new TalkLoop({
+    backend,
+    stage: { set: () => undefined },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => `turn-${(turn += 1)}`,
+  });
+  await loop.send("first");
+  loop.handle({ kind: "tags", turnId: "turn-1", emotion: "happy", attitude: "agree" });
+  loop.handle({ kind: "text", turnId: "turn-1", text: "Hello" });
+  loop.handle({ kind: "state", turnId: "turn-1", stateJson: '{"quest":{"step_add":1}}' });
+  loop.handle({ kind: "done", turnId: "turn-1" });
+
+  const next = loop.send("second");
+  await settle();
+  expect(calls).toEqual(["stop-speech", "begin:turn-1:first", "state"]);
+  expect(records).toEqual([]);
+
+  stateGate.resolve(["exp+1", "quest"]);
+  await settle();
+  expect(records).toEqual([
+    { userText: "first", replyText: "Hello", emotion: "happy", attitude: "agree", completed: true, questReported: true },
+  ]);
+  expect(calls).toEqual(["stop-speech", "begin:turn-1:first", "state", "finish:first"]);
+
+  finishGate.resolve({ userId: "u1", replyId: "r1" });
+  await next;
+  expect(calls).toEqual([
+    "stop-speech",
+    "begin:turn-1:first",
+    "state",
+    "finish:first",
+    "stop-speech",
+    "begin:turn-2:second",
+  ]);
+  expect(loop.live()?.id).toBe("turn-2");
+  expect(loop.live()?.userText).toBe("second");
+  expect(loop.live()?.rewards).toEqual([]);
+  expect(loop.rewardsFor("r1")).toEqual(["exp+1", "quest"]);
+});
+
 test("error and cancelled turns flush the typewriter and record only the player's line", async () => {
   const fake = fakeBackend();
   const clock = manualClock();
@@ -162,81 +278,87 @@ test("a rejected start reports no-key without recording history", async () => {
 });
 
 test("the talk view renders in the shell over a single avatar stage", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("id:view-talk");
-  await app.waitFor("id:chat-list");
-  await app.waitFor("id:talk-input");
-  await app.waitFor("text:stage-mounts:1");
-  await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+  await withHarness(async (app) => {
+    await app.waitFor("id:view-talk");
+    await app.waitFor("id:chat-list");
+    await app.waitFor("id:talk-input");
+    await app.waitFor("text:stage-mounts:1");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+  });
 });
 
 test("sending a message streams a reply with reasoning, rewards and Markdown", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("id:talk-input");
-  const message = `hello ${Date.now()}`;
-  await app.type("id:talk-input", message);
-  await app.press("id:send-message");
-  await app.waitFor("id:abort-turn");
-  await app.waitFor(`text:${message}`);
-  await app.press("id:probe-stream-reply");
-  await app.waitUntil(() => app.texts().some((text) => text.includes("emotion:happy|attitude:agree")));
-  await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
-  expect(app.texts().some((text) => text.includes("spoken:1"))).toBe(true);
-  await app.waitFor("id:send-message");
-  await app.waitFor("id:reward-badges");
-  await app.press("id:reasoning-toggle");
-  await app.waitFor("id:reasoning-text");
-  expect(app.texts()).toContain("Considering apples");
-  expect(app.texts()).toContain("stage-mounts:1");
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    const message = `hello ${Date.now()}`;
+    await app.type("id:talk-input", message);
+    await app.press("id:send-message");
+    await app.waitFor("id:abort-turn");
+    await app.waitFor(`text:${message}`);
+    await app.press("id:probe-stream-reply");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("emotion:happy|attitude:agree")));
+    await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
+    expect(app.texts().some((text) => text.includes("spoken:1"))).toBe(true);
+    await app.waitFor("id:send-message");
+    await app.waitFor("id:reward-badges");
+    await app.press("id:reasoning-toggle");
+    await app.waitFor("id:reasoning-text");
+    expect(app.texts()).toContain("Considering apples");
+    expect(app.texts()).toContain("stage-mounts:1");
+  });
 });
 
 test("an in-flight turn can be aborted", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("id:talk-input");
-  await app.type("id:talk-input", `stop me ${Date.now()}`);
-  await app.press("id:send-message");
-  await app.press("id:abort-turn");
-  await app.waitFor("id:turn-failure");
-  await app.waitFor("text:Reply stopped.");
-  expect(app.texts().some((text) => text.includes("aborts:1"))).toBe(true);
-  await app.waitFor("id:send-message");
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await app.type("id:talk-input", `stop me ${Date.now()}`);
+    await app.press("id:send-message");
+    await app.press("id:abort-turn");
+    await app.waitFor("id:turn-failure");
+    await app.waitFor("text:Reply stopped.");
+    expect(app.texts().some((text) => text.includes("aborts:1"))).toBe(true);
+    await app.waitFor("id:send-message");
+  });
 });
 
 test("a stream error shows the failure with a retry", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("id:talk-input");
-  await app.type("id:talk-input", `fail me ${Date.now()}`);
-  await app.press("id:send-message");
-  await app.waitFor("id:abort-turn");
-  await app.press("id:probe-stream-error");
-  await app.waitFor("id:retry-turn");
-  await app.waitFor("text:Reply could not be retrieved.");
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await app.type("id:talk-input", `fail me ${Date.now()}`);
+    await app.press("id:send-message");
+    await app.waitFor("id:abort-turn");
+    await app.press("id:probe-stream-error");
+    await app.waitFor("id:retry-turn");
+    await app.waitFor("text:Reply could not be retrieved.");
+  });
 });
 
 test("switching away from an in-flight turn aborts and settles it on return", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("id:talk-input");
-  await app.type("id:talk-input", `leave mid-turn ${Date.now()}`);
-  await app.press("id:send-message");
-  await app.waitFor("id:abort-turn");
-  await app.press("id:tab-world");
-  await app.waitFor("id:view-world");
-  await app.press("id:tab-talk");
-  await app.waitFor("id:talk-input");
-  await app.waitFor("id:send-message");
-  await app.waitFor("text:Reply stopped.");
-  await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await app.type("id:talk-input", `leave mid-turn ${Date.now()}`);
+    await app.press("id:send-message");
+    await app.waitFor("id:abort-turn");
+    await app.press("id:tab-world");
+    await app.waitFor("id:view-world");
+    await app.press("id:tab-talk");
+    await app.waitFor("id:talk-input");
+    await app.waitFor("id:send-message");
+    await app.waitFor("text:Reply stopped.");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+  });
 });
 
 test("the voice toggle binds the mic level once and releases it on unmount", async () => {
-  const app = await open("./talk-harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.waitFor("text:mic-bindings:0|mic-total:0");
-  await app.press("id:probe-mic-mount");
-  await app.waitFor("text:mic-bindings:1|mic-total:1");
-  await app.press("id:probe-voice");
-  await app.waitFor("text:voice:no-stt");
-  await app.press("id:probe-mic-mount");
-  await app.waitFor("text:mic-bindings:0|mic-total:1");
-  await app.press("id:probe-mic-mount");
-  await app.waitFor("text:mic-bindings:1|mic-total:2");
+  await withHarness(async (app) => {
+    await app.waitFor("text:mic-bindings:0|mic-total:0");
+    await app.press("id:probe-mic-mount");
+    await app.waitFor("text:mic-bindings:1|mic-total:1");
+    await app.press("id:probe-voice");
+    await app.waitFor("text:voice:no-stt");
+    await app.press("id:probe-mic-mount");
+    await app.waitFor("text:mic-bindings:0|mic-total:1");
+    await app.press("id:probe-mic-mount");
+    await app.waitFor("text:mic-bindings:1|mic-total:2");
+  });
 });

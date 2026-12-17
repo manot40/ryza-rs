@@ -210,6 +210,18 @@ impl Clip {
     pub fn duration_ms(&self) -> u64 {
         self.audio.duration_ms()
     }
+
+    /// Playback duration in milliseconds at the clip's current playback rate.
+    #[must_use]
+    pub fn playback_duration_ms(&self) -> u64 {
+        let rate = if self.rate.is_finite() && self.rate > 0.0 {
+            self.rate
+        } else {
+            1.0
+        };
+        let scaled = self.duration_ms() as f64 / f64::from(rate);
+        scaled.ceil() as u64
+    }
 }
 
 fn sanitize_gain(gain: f32) -> f32 {
@@ -1338,5 +1350,22 @@ mod tests {
         assert_eq!(out[2], 0.5);
         assert_eq!(out[3], 0.5);
         assert_eq!(out[4], 0.0, "partial trailing frame is zeroed");
+    }
+
+    #[test]
+    fn clip_playback_duration_scales_inversely_with_rate() {
+        let clip = constant_clip(1_000, 1, 100, 0.5);
+        assert_eq!(clip.duration_ms(), 100);
+        assert_eq!(clip.playback_duration_ms(), 100);
+
+        let slow = clip.with_rate(0.5);
+        assert_eq!(slow.playback_duration_ms(), 200);
+
+        let asmr = constant_clip(1_000, 1, 1_000, 0.5).with_rate(0.93);
+        assert_eq!(asmr.playback_duration_ms(), 1_076);
+
+        let ignored = constant_clip(1_000, 1, 100, 0.5).with_rate(0.0);
+        assert_eq!(ignored.rate(), 1.0);
+        assert_eq!(ignored.playback_duration_ms(), 100);
     }
 }

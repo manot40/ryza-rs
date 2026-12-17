@@ -70,8 +70,10 @@ export function VoiceToggle(props: VoiceToggleProps) {
   const listening = signal(false);
   holdUntilUnmount(listener.bindLevel(level));
   holdUntilUnmount(listener.onTranscript((text) => props.onTranscript?.(text)));
+  let disposed = false;
   cleanup(() => {
-    if (listening()) listener.stop();
+    disposed = true;
+    listener.stop();
   });
 
   const toggle = () => {
@@ -81,10 +83,16 @@ export function VoiceToggle(props: VoiceToggleProps) {
       return;
     }
     listening.set(true);
-    listener.start().catch((error: unknown) => {
-      listening.set(false);
-      props.onError?.(voiceFailure(String(error)));
-    });
+    listener
+      .start()
+      .then(() => {
+        if (disposed) listener.stop();
+      })
+      .catch((error: unknown) => {
+        if (disposed) return;
+        listening.set(false);
+        props.onError?.(voiceFailure(String(error)));
+      });
   };
 
   return (

@@ -5,11 +5,11 @@
 // the Rust signals (session history, game) update as in the app.
 import { mount, signal, Text, View, type AnimatedValue } from "nsh";
 import { Window } from "nsh/desktop";
-import { RyzaTalk, type JsStreamEvent } from "core";
+import { RyzaCore, RyzaTalk, type JsStreamEvent } from "core";
 import { AppShell } from "../components/shell/AppShell";
 import { VoiceToggle, type VoiceListener } from "../components/fx/VoiceToggle";
 import { talkLoop, type TalkBackend } from "../loop/talk-loop";
-import { bindCoreState } from "../state/app-state";
+import { bindCoreState, game, session } from "../state/app-state";
 import { stage, stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
@@ -80,7 +80,15 @@ function streamReply() {
 
 function Harness() {
   const micMounted = signal(false);
-  bindCoreState().catch((error: unknown) => toast.error(String(error)));
+  const bound = signal(false);
+  const bundle = signal("");
+  const restored = signal(false);
+  void bindCoreState()
+    .then(() => bound.set(true))
+    .catch((error: unknown) => toast.error(String(error)));
+  void RyzaCore.saveBundleJson()
+    .then((json) => bundle.set(json))
+    .catch((error: unknown) => toast.error(String(error)));
   return (
     <View class="flex-1">
       <AppShell />
@@ -94,6 +102,28 @@ function Harness() {
         <Text testID="probe-mic" class="text-xs text-foreground">
           {`mic-bindings:${micBindings()}|mic-total:${micBindTotal()}`}
         </Text>
+        <Text testID="probe-persisted" class="text-xs text-foreground">
+          {`persisted:stamina=${game().stamina}|exp=${game().expTotal}|money=${game().money}|history=${session().history.length}`}
+        </Text>
+        <Text testID="probe-snapshot" class="text-xs text-foreground">
+          {`snapshot:${bundle().length > 0 && bound() ? "ready" : "pending"}`}
+        </Text>
+        <Text testID="probe-restored" class="text-xs text-foreground">
+          {`restored:${restored() ? "true" : "false"}`}
+        </Text>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-restore"
+          disabled={bundle().length === 0}
+          onPress={() => {
+            void RyzaCore.loadBundleJson(bundle())
+              .then(() => restored.set(true))
+              .catch((error: unknown) => toast.error(String(error)));
+          }}
+        >
+          <Text class="text-xs">Restore</Text>
+        </Button>
         <Button variant="outline" size="sm" testID="probe-stream-reply" onPress={streamReply}>
           <Text class="text-xs">Stream reply</Text>
         </Button>

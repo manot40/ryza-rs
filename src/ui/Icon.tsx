@@ -102,6 +102,7 @@ const COLOR_CLASS = {
   secondary: "text-secondary",
   accent: "text-accent",
   destructive: "text-destructive",
+  "destructive-foreground": "text-destructive-foreground",
   gold: "text-gold",
   ember: "text-ember",
   leaf: "text-leaf",
