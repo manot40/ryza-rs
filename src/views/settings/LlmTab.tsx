@@ -117,6 +117,14 @@ export function LlmTab(props: SettingsTabProps) {
           fetchModels={() =>
             RyzaSettings.fetchLlmModels(baseUrl().trim(), apiKey().trim(), !clearingKey())
           }
+          testConnection={() =>
+            RyzaSettings.testLlmConnection(
+              baseUrl().trim(),
+              apiKey().trim(),
+              !clearingKey(),
+              model().trim(),
+            )
+          }
           onBaseUrlChange={(value) => baseUrl.set(value)}
           onModelChange={(value) => model.set(value)}
           onApiKeyChange={changeApiKey}
@@ -196,6 +204,14 @@ export function LlmTab(props: SettingsTabProps) {
               translatorBaseUrl().trim(),
               translatorApiKey().trim(),
               !translatorClearingKey(),
+            )
+          }
+          testConnection={() =>
+            RyzaSettings.testLlmConnection(
+              translatorBaseUrl().trim() || baseUrl().trim(),
+              translatorApiKey().trim(),
+              !translatorClearingKey(),
+              translatorModel().trim() || model().trim(),
             )
           }
           onBaseUrlChange={(value) => translatorBaseUrl.set(value)}

@@ -8,7 +8,7 @@ re-investigating.
 
 ## B-001 · Present `<AvatarStage/>` through `nsh-gpu` instead of our own `platform/` layer
 
-- **Status:** Deferred (evaluated 2026-12-17, NSH 0.10.0, `wgpu` 24.0.5 in `ext/avatar`).
+- **Status:** Deferred (evaluated 2026-12-17, NSH 0.10.1, `wgpu` 24.0.5 in `ext/avatar`).
 - **Trigger:** Pick this up if profiling on real Windows hardware shows that the frame readback
   path costs too much (frame time, GPU→CPU bandwidth, latency, or power). Also pick it up if
   we decide to drop our per-OS presentation code for maintenance reasons.
@@ -17,8 +17,8 @@ re-investigating.
 
 ### What `nsh-gpu` is (and is not)
 
-`nsh-gpu` (crate `nsh-gpu` 0.10.0; runtime in `nsh-engine-0.10.0/src/gpu.rs`, presenters in
-`nsh-platform-*-0.10.0/src/gpu*.rs`) is a **host** for app-written `wgpu` renderers. It does not
+`nsh-gpu` (crate `nsh-gpu` 0.10.1; runtime in `nsh-engine-0.10.1/src/gpu.rs`, presenters in
+`nsh-platform-*-0.10.1/src/gpu*.rs`) is a **host** for app-written `wgpu` renderers. It does not
 render anything itself. An app implements:
 
 ```rust
@@ -147,13 +147,13 @@ Other gains:
 
 ### References
 
-- `~/.cargo/registry/src/index.crates.io-*/nsh-gpu-0.10.0/src/lib.rs`: the `GpuRenderer`,
+- `~/.cargo/registry/src/index.crates.io-*/nsh-gpu-0.10.1/src/lib.rs`: the `GpuRenderer`,
   `GpuFrame`, `GpuContext` and `GpuWaker` API.
-- `nsh-engine-0.10.0/src/gpu.rs`: the render thread, frame scheduling and `FrameTarget`.
-- `nsh-platform-windows-0.10.0/src/gpu_view.rs`: D3D12→D3D11 shared textures and D2D drawing.
-- `nsh-platform-macos-0.10.0/src/gpu_view.rs`: IOSurface layer contents.
-- `nsh-platform-linux-0.10.0/src/gpu.rs`: readback → `GdkMemoryTexture`.
-- `nsh-platform-android-0.10.0/src/gpu.rs`: `TextureView`, window lifecycle and `Choreographer`
+- `nsh-engine-0.10.1/src/gpu.rs`: the render thread, frame scheduling and `FrameTarget`.
+- `nsh-platform-windows-0.10.1/src/gpu_view.rs`: D3D12→D3D11 shared textures and D2D drawing.
+- `nsh-platform-macos-0.10.1/src/gpu_view.rs`: IOSurface layer contents.
+- `nsh-platform-linux-0.10.1/src/gpu.rs`: readback → `GdkMemoryTexture`.
+- `nsh-platform-android-0.10.1/src/gpu.rs`: `TextureView`, window lifecycle and `Choreographer`
   ticks.
 - `.agents/skills/nsh/references/mixed.md` (GPU view) and `references/tooling.md`
   (`gpuView`).

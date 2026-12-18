@@ -819,6 +819,14 @@ impl SttClient {
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
+            crate::diag::log_http_error(
+                "stt",
+                "POST",
+                &url,
+                status.as_u16(),
+                &format!("model={model}"),
+                &text,
+            );
             return Err(CaptureError::Http {
                 status: status.as_u16(),
                 message: api_error_message(status.as_u16(), &text),

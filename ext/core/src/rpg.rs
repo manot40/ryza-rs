@@ -43,7 +43,7 @@ use crate::state::misc::{
 use crate::state::quests::{POOL, QuestDef, QuestState, SIDE_REWARD, pool_def, reward_for};
 use crate::state::world::WorldData;
 use crate::talk::{interrupt_speech, mixer_control, world_data};
-use crate::tts::voicebank::{VoiceBank, load_clip as load_voice_clip};
+use crate::tts::voicebank::{VoiceBank, load_clip as load_voice_clip, voice_locale};
 
 /// Stamina one trip on the world map costs (waived under cheat).
 pub const TRAVEL_COST: u32 = 1;
@@ -1297,6 +1297,72 @@ fn play_sfx_clip(name: &str) -> bool {
     }
 }
 
+fn play_tap_voice_clip(overlay: &str) -> bool {
+    let settings = global::<crate::state::config::Settings>().with(Clone::clone);
+    crate::audio::note_request(true);
+    if !settings.app.voice {
+        return false;
+    }
+    let lang = if settings.voice.lang.trim().is_empty() || settings.voice.lang == "auto" {
+        settings.app.lang
+    } else {
+        settings.voice.lang
+    };
+    let tap_dir = voice_locale(&lang).tap;
+    let style = if settings.state.mode == "asmr" {
+        "asmr"
+    } else {
+        "normal"
+    };
+    let base = overlay
+        .trim()
+        .strip_suffix("_active")
+        .unwrap_or_else(|| overlay.trim());
+    let base = if base.is_empty() {
+        "motion_touch_A_001"
+    } else {
+        base
+    };
+    let store = asset_store();
+    let collect = |dir: &str, motion: &str| -> Vec<String> {
+        (1..=3)
+            .map(|n| format!("audio/tap_voice/{dir}/{style}/{dir}_{style}_{motion}_{n:02}.m4a"))
+            .filter(|rel| store.exists(rel))
+            .collect()
+    };
+    let mut candidates = collect(tap_dir, base);
+    if candidates.is_empty() && base != "motion_touch_A_001" {
+        candidates = collect(tap_dir, "motion_touch_A_001");
+    }
+    if candidates.is_empty() && tap_dir != "jp" {
+        candidates = collect("jp", base);
+        if candidates.is_empty() && base != "motion_touch_A_001" {
+            candidates = collect("jp", "motion_touch_A_001");
+        }
+    }
+    if candidates.is_empty() {
+        return false;
+    }
+    let pick_idx = usize::try_from(now_ms().unsigned_abs()).unwrap_or(0) % candidates.len();
+    let path = &candidates[pick_idx];
+    let Ok(clip) = load_voice_clip(store.as_ref(), path) else {
+        return false;
+    };
+    let Some(control) = mixer_control() else {
+        return false;
+    };
+    match control.load_clip_bytes(&clip.audio, Some("m4a")) {
+        Ok(decoded) => {
+            interrupt_speech();
+            control.play_voice(decoded).is_ok()
+        }
+        Err(error) => {
+            tracing::warn!(%error, %path, "tap voice clip failed to decode");
+            false
+        }
+    }
+}
+
 fn play_well_done_clip() -> bool {
     let settings = global::<crate::state::config::Settings>().with(Clone::clone);
     crate::audio::note_request(true);
@@ -1570,6 +1636,12 @@ impl RyzaRpg {
     pub fn play_well_done(_cx: &mut ModuleCx) -> bool {
         ensure_initialized();
         play_well_done_clip()
+    }
+
+    /// Plays one of Ryza's recorded tap-reaction voice lines on the Voice bus for `overlay` (e.g. `motion_touch_A_001_active`), driving lip-sync. Resolves `false` when voice replies are off or no clip/output is available.
+    pub fn play_tap_voice(overlay: String, _cx: &mut ModuleCx) -> bool {
+        ensure_initialized();
+        play_tap_voice_clip(&overlay)
     }
 }
 

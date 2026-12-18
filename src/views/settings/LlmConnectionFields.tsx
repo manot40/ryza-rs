@@ -4,7 +4,7 @@
 import { signal, Text, View } from "nsh";
 import { t } from "../../i18n";
 import { toast } from "../../state/toast";
-import { Button, TextField } from "../../ui";
+import { Button, Select, TextField } from "../../ui";
 
 export interface LlmConnectionFieldsProps {
   /** Test-id prefix (`settings-llm`, `settings-translator`). */
@@ -20,6 +20,8 @@ export interface LlmConnectionFieldsProps {
   modelHint?: string;
   /** Fetches model ids for the current draft endpoint/key. */
   fetchModels?: () => Promise<string[]>;
+  /** Sends a lightweight test request to verify endpoint, key and model. */
+  testConnection?: () => Promise<string>;
   onBaseUrlChange: (value: string) => void;
   onModelChange: (value: string) => void;
   onApiKeyChange: (value: string) => void;
@@ -29,6 +31,22 @@ export interface LlmConnectionFieldsProps {
 export function LlmConnectionFields(props: LlmConnectionFieldsProps) {
   const models = signal<string[]>([]);
   const fetching = signal(false);
+  const testing = signal(false);
+
+  const runTest = () => {
+    const check = props.testConnection;
+    if (!check || testing()) return;
+    testing.set(true);
+    toast.show(t("settings.testing_llm"));
+    void check()
+      .then(() => {
+        toast.show(t("settings.llm_test_ok"));
+      })
+      .catch((error: unknown) => {
+        toast.error(t("settings.llm_test_failed", { p0: String(error) }));
+      })
+      .finally(() => testing.set(false));
+  };
 
   const fetch = () => {
     const load = props.fetchModels;
@@ -123,26 +141,39 @@ export function LlmConnectionFields(props: LlmConnectionFieldsProps) {
               </Text>
             </Button>
           </If>
+          <If when={props.testConnection}>
+            <Button
+              testID={`${props.prefix}-test-connection`}
+              size="sm"
+              variant="outline"
+              disabled={testing()}
+              onPress={runTest}
+            >
+              <Text class="text-xs">
+                {testing() ? t("settings.testing_llm") : t("settings.test_llm")}
+              </Text>
+            </Button>
+          </If>
           <Text class="text-xs text-muted-foreground">
             {props.modelHint ?? t("settings.model_placeholder")}
           </Text>
         </View>
         <If when={models().length > 0}>
-          <View testID={`${props.prefix}-models`} class="flex-row flex-wrap gap-1">
-            <Each of={models()} key="index">
-              {(id, index) => (
-                <Button
-                  testID={`${props.prefix}-model-option-${index()}`}
-                  size="sm"
-                  variant={props.model === id() ? "default" : "outline"}
-                  selected={props.model === id()}
-                  onPress={() => props.onModelChange(id())}
-                >
-                  <Text class="text-xs">{id()}</Text>
-                </Button>
-              )}
-            </Each>
-          </View>
+          <Select
+            testID={`${props.prefix}-models`}
+            searchTestID={`${props.prefix}-models-search`}
+            searchable
+            accessibilityLabel={t("settings.model")}
+            searchAccessibilityLabel={t("settings.model")}
+            placeholder={t("settings.found_models", { p0: models().length })}
+            searchPlaceholder={t("settings.model_placeholder")}
+            emptyLabel={t("settings.no_models")}
+            items={models().map((id) => ({ value: id, title: id }))}
+            value={models().includes(props.model) ? props.model : null}
+            onChange={(next) => {
+              if (next) props.onModelChange(next);
+            }}
+          />
         </If>
       </View>
     </View>

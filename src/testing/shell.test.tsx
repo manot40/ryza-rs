@@ -40,7 +40,7 @@ test("the avatar stage is created once across route switches and resizes", async
   await app.waitFor("id:view-world");
   await app.press("id:tab-quest");
   await app.waitFor("id:view-quest");
-  await app.press("id:tab-more");
+  await app.press("id:open-drawer");
   await app.press("id:drawer-memory");
   await app.waitFor("id:view-memory");
   await app.setViewport(1280, 800);
@@ -56,7 +56,7 @@ test("primary tabs and drawer routes update the active view", async () => {
   await app.press("id:tab-chara");
   await app.waitFor("id:view-chara");
   expect(app.shows("id:view-talk")).toBe(false);
-  await app.press("id:tab-more");
+  await app.press("id:open-drawer");
   await app.waitFor("id:drawer-welcome");
   await app.press("id:drawer-welcome");
   await app.waitFor("id:view-welcome");
@@ -65,7 +65,8 @@ test("primary tabs and drawer routes update the active view", async () => {
 
 test("the drawer lists the secondary routes and closes after a choice", async () => {
   const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
-  await app.press("id:tab-more");
+  await app.waitFor("id:open-drawer");
+  await app.press("id:open-drawer");
   for (const view of ["history", "memory", "alarm", "daily", "skin", "welcome"]) {
     await app.waitFor(`id:drawer-${view}`);
   }

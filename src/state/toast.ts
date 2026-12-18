@@ -12,6 +12,14 @@ export interface ToastValue {
 const ERROR_MS = 4200;
 const INFO_MS = 2400;
 const TICK_MS = 100;
+const MAX_TOAST_CHARS = 140;
+
+function formatToastMessage(message: string, isError: boolean): string {
+  if (!isError) return message;
+  const compact = message.replace(/\s+/g, " ").trim();
+  if (compact.length <= MAX_TOAST_CHARS) return compact;
+  return `${compact.slice(0, MAX_TOAST_CHARS - 1)}…`;
+}
 
 const manager = new ToastManager();
 const entries = signal<ToastEntry[]>([]);
@@ -48,16 +56,26 @@ function startTicker(): void {
 
 export const toast = {
   /** Shows `message`; it hides itself after a few seconds. Returns its id. */
-  show(message: string, isError = false): string {
+  show(message: string, isError = false, detail?: unknown): string {
+    if (isError) {
+      if (detail !== undefined) {
+        console.error("[ryza]", message, detail);
+      } else {
+        console.error("[ryza]", message);
+      }
+    }
     const id = `toast-${nextId++}`;
-    manager.push(id, { message, isError } satisfies ToastValue, { timeout: isError ? ERROR_MS : INFO_MS });
+    const display = formatToastMessage(message, isError);
+    manager.push(id, { message: display, isError } satisfies ToastValue, {
+      timeout: isError ? ERROR_MS : INFO_MS,
+    });
     sync();
     startTicker();
     return id;
   },
-  /** Shows an error toast, which stays longer. */
-  error(message: string): string {
-    return toast.show(message, true);
+  /** Shows a lean error toast while logging the full error detail to the dev console. */
+  error(message: string, detail?: unknown): string {
+    return toast.show(message, true, detail);
   },
   /** Starts toast `id`'s exit (a no-op when it is gone). */
   dismiss(id: string): void {

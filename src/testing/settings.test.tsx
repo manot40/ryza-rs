@@ -77,6 +77,8 @@ test("llm tab saves connection fields, preserves a stored key and clears it on r
   await typeInto(app, "settings-llm-base-url", "http://localhost:11434/v1");
   await typeInto(app, "settings-llm-model", "local/llama");
   await typeInto(app, "settings-llm-api-key", "sk-test-key");
+  await app.press("id:settings-llm-test-connection");
+  await app.waitUntil(() => hasText(app, "LLM connection test succeeded!"), { timeout: 8000 });
   await moveSlider(app, "settings-llm-temperature", "Temperature", "max");
   await app.press("id:settings-llm-save");
 

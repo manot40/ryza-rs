@@ -976,3 +976,51 @@ async fn sentence_queue_surfaces_errors_in_order() {
     assert_eq!(third.index, 2);
     assert_eq!(third.audio, b"audio:2");
 }
+
+#[test]
+fn openai_speech_url_normalizes_trailing_audio_segments() {
+    for (base, expected) in [
+        (
+            "https://api.openai.com/v1",
+            "https://api.openai.com/v1/audio/speech",
+        ),
+        (
+            "https://openrouter.ai/v1/audio",
+            "https://openrouter.ai/api/v1/audio/speech",
+        ),
+        (
+            "https://openrouter.ai/v1/audio/",
+            "https://openrouter.ai/api/v1/audio/speech",
+        ),
+        (
+            "https://openrouter.ai/api/v1/audio/speech",
+            "https://openrouter.ai/api/v1/audio/speech",
+        ),
+    ] {
+        let mut cfg = preset_config("openai");
+        cfg.base_url = base.to_owned();
+        cfg.wire_style = "speech".to_owned();
+        let prepared = prepare_tts_request(&cfg, "hello", "en", "chat", None, None).expect("prep");
+        match prepared.request {
+            TtsRequest::Http(req) => assert_eq!(req.url, expected, "base={base}"),
+            TtsRequest::Voicevox { .. } => panic!("expected http request"),
+        }
+    }
+
+    // Fish provider aimed at OpenRouter routes through OpenAI speech schema.
+    let mut fish_or = preset_config("fish");
+    fish_or.base_url = "https://openrouter.ai/v1/audio".to_owned();
+    fish_or.fish_model = "fish-audio/s2.1-pro-free:free".to_owned();
+    fish_or.fish_voice.clear();
+    let prepared = prepare_tts_request(&fish_or, "hello", "en", "chat", None, None).expect("prep");
+    match prepared.request {
+        TtsRequest::Http(req) => {
+            assert_eq!(req.url, "https://openrouter.ai/api/v1/audio/speech");
+            assert_eq!(req.body["model"], "fish-audio/s2.1-pro-free:free");
+            assert_eq!(req.body["input"], "hello");
+            assert_eq!(req.body["voice"], "default");
+            assert_eq!(req.body["response_format"], "mp3");
+        }
+        TtsRequest::Voicevox { .. } => panic!("expected http request"),
+    }
+}

@@ -15,7 +15,7 @@ use crate::SaveSnapshot;
 use crate::state::config::Settings;
 use crate::state::game::{GameState, ITEMS};
 use crate::state::longmem::{LongMemState, SELECT_LIMIT};
-use crate::state::memory::{MemoryState, Role};
+use crate::state::memory::MemoryState;
 use crate::state::misc::NsfwState;
 use crate::state::quests::{QuestState, pool_def};
 use crate::state::world::WorldData;
@@ -324,6 +324,7 @@ pub fn output_format_block(has_rpg: bool, llm_drives_clock: bool) -> String {
     let mut lines = vec![
         "## 出力形式（厳守）".to_owned(),
         "毎ターン1行目から書く。変わる欄だけ直す。".to_owned(),
+        "セリフ本文の前に話者名を付けず、セリフだけを直接書くこと。".to_owned(),
         format!("emotion: {}", EMOTIONS.join(" ")),
         format!("attitude: {}", ATTITUDES.join(" ")),
         "undress: on=脱いだ / off=着た。断るなら値を変えない。セリフで脱いだ/着たなら必ず合わせる。"
@@ -347,8 +348,10 @@ pub fn output_format_block(has_rpg: bool, llm_drives_clock: bool) -> String {
     lines.join("\n")
 }
 
-/// Memory assembly: rolled cards, un-summarized turns, and cue-scored
-/// long-term entries.
+/// Memory assembly: rolled cards and cue-scored long-term entries.
+/// Un-summarized recent turns are sent as structured `user`/`assistant` chat
+/// messages in [`crate::talk::build_chat_request`] rather than script lines in
+/// the system prompt, so the model is not primed to emit speaker prefixes.
 #[must_use]
 pub fn memory_block(memory: &MemoryState, longmem: &LongMemState, cue: &str) -> String {
     let mut sections: Vec<String> = Vec::new();
@@ -366,19 +369,6 @@ pub fn memory_block(memory: &MemoryState, longmem: &LongMemState, cue: &str) -> 
                 .iter()
                 .map(|card| format!("- {}", card.text)),
         );
-        sections.push(lines.join("\n"));
-    }
-
-    let history = memory.to_chat_history("");
-    if !history.is_empty() {
-        let mut lines = vec!["## 直近の会話".to_owned()];
-        for (role, text) in &history {
-            let speaker = match role {
-                Role::User => "君",
-                Role::Assistant => "ライザ",
-            };
-            lines.push(format!("{speaker}：{text}"));
-        }
         sections.push(lines.join("\n"));
     }
 
@@ -589,22 +579,12 @@ pub fn npc_prompt_block(
     }
     lines.push(String::new());
     lines.push(npc_frequency(frequency).to_owned());
+    lines.push("ライザ自身のセリフには話者名を付けず、そのまま直接書くこと。".to_owned());
     lines.push(
-        "この回に登場する場合だけ、行頭に「角色[ID]：」を付けて本人の台詞を書く（IDは上の一覧のまま）。"
+        "NPCを登場させる場合のみ、会話の中で自然に発言させる（一度に登場させるのは1人、多くても2人まで）。"
             .to_owned(),
     );
-    lines.push(
-        "あなた自身（ライザ）の台詞は「莱莎：」、地の文は「旁白：」で始める。前置きのない行はライザの台詞として扱われる。"
-            .to_owned(),
-    );
-    lines.push(
-        "行は必ず話者で始めること。台詞が複数行にわたる場合も、続きの行に同じ話者を付け直す（付け忘れるとライザの台詞として扱われる）。"
-            .to_owned(),
-    );
-    lines.push(
-        "NPCや旁白には表情・動作・音声のタグを付けない（それらの資源は存在しない）。一度に登場させるのは1人、多くても2人まで。"
-            .to_owned(),
-    );
+    lines.push("NPCには表情・動作・音声のタグを付けない（それらの資源は存在しない）。".to_owned());
     if translate {
         lines.push("返答の言語がプレイヤーの表示言語と違う場合、ライザの台詞の直後に「译文：」で訳を1行添えてよい。".to_owned());
         lines.push(
@@ -773,8 +753,11 @@ mod tests {
         let ctx = PromptContext::from_snapshot(&snapshot, "指輪の話をしよう").with_world(&world);
         let prompt = compile_system_prompt(&ctx);
         assert!(prompt.contains("昨日は船の部品を集めた"), "{prompt}");
-        assert!(prompt.contains("君：おはよう"), "{prompt}");
-        assert!(prompt.contains("ライザ：おはよう！"), "{prompt}");
+        assert!(
+            !prompt.contains("## 直近の会話"),
+            "recent turns belong in chat history messages, not script lines: {prompt}"
+        );
+        assert!(!prompt.contains("ライザ：おはよう！"), "{prompt}");
         assert!(
             prompt.contains("クーケン島で一緒に暮らしている"),
             "{prompt}"
@@ -811,6 +794,7 @@ mod tests {
         let block = npc_prompt_block(&world(), "stage_01_001_01", 1, "normal", true);
         assert!(block.contains("npc_tao：Tao（発明家）"), "{block}");
         assert!(!block.contains("npc_ryza"), "{block}");
+        assert!(!block.contains("莱莎："), "{block}");
         assert!(block.contains("译文："), "{block}");
 
         let empty = npc_prompt_block(&world(), "stage_02_001_01", 1, "normal", false);

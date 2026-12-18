@@ -3,15 +3,16 @@
 // wireStyle/modelFamily), voice mode, plus Qwen, Fish, VOICEVOX and AivisSpeech
 // fields. There is no separate `openai-speech` provider or manual
 // `provider_style` toggle (see docs/superpowers/specs/2026-12-18-tts-auto-detect-and-irodori-v5-design.md).
-import { linkedSignal, signal, Text, View } from "nsh";
+import { linkedSignal, signal, Text, View, type Signal } from "nsh";
 import {
   RyzaSettings,
+  type SettingsFormSnapshot,
   type TtsProbedModelSnapshot,
   type TtsSettingsInput,
 } from "core";
 import { t } from "../../i18n";
 import { toast } from "../../state/toast";
-import { Button, Segmented, TextField } from "../../ui";
+import { Button, Segmented, Select, TextField } from "../../ui";
 import { Section } from "../ViewPanel";
 import { Field } from "./Field";
 import type { SettingsTabProps } from "./types";
@@ -35,6 +36,29 @@ const MODE_LABEL_KEYS = {
   preset: "settings.tts_mode_preset",
   off: "settings.tts_mode_off",
 } as const;
+
+/** Draft text fields: input key -> settings snapshot key (`null` for secrets). */
+const DRAFT_TEXT_FIELDS = {
+  wireStyle: "ttsWireStyle",
+  baseUrl: "ttsBaseUrl",
+  apiKey: null,
+  model: "ttsModel",
+  modelFamily: "ttsModelFamily",
+  presetVoice: "ttsPresetVoice",
+  reference: "ttsReference",
+  styleHint: "ttsStyleHint",
+  qwenBaseUrl: "ttsQwenBaseUrl",
+  qwenApiKey: null,
+  qwenModel: "ttsQwenModel",
+  qwenVoice: "ttsQwenVoice",
+  qwenCloneTarget: "ttsQwenCloneTarget",
+  fishModel: "ttsFishModel",
+  fishVoice: "ttsFishVoice",
+  voicevoxBaseUrl: "ttsVoicevoxBaseUrl",
+  voicevoxVoice: "ttsVoicevoxVoice",
+  aivisBaseUrl: "ttsAivisBaseUrl",
+  aivisVoice: "ttsAivisVoice",
+} as const satisfies Record<string, keyof SettingsFormSnapshot | null>;
 
 function asProvider(raw: string): Provider {
   return PROVIDERS.find((provider) => provider === raw) ?? "openai";
@@ -60,59 +84,44 @@ function modelWire(modelId: string, family: string | null | undefined, detected:
 
 export function TtsTab(props: SettingsTabProps) {
   const provider = linkedSignal<Provider>(() => asProvider(props.form()?.ttsProvider ?? "openai"));
-  const wireStyle = linkedSignal(() => props.form()?.ttsWireStyle ?? "auto");
-  const baseUrl = linkedSignal(() => props.form()?.ttsBaseUrl ?? "");
-  const apiKey = linkedSignal<string>(() => {
-    props.form();
-    return "";
-  });
+  const mode = linkedSignal<VoiceMode>(() => asMode(props.form()?.ttsMode ?? "clone"));
   const clearingKey = linkedSignal(() => {
     props.form();
     return false;
-  });
-  const mode = linkedSignal<VoiceMode>(() => asMode(props.form()?.ttsMode ?? "clone"));
-  const model = linkedSignal(() => props.form()?.ttsModel ?? "");
-  const modelFamily = linkedSignal(() => props.form()?.ttsModelFamily ?? "");
-  const presetVoice = linkedSignal(() => props.form()?.ttsPresetVoice ?? "");
-  const reference = linkedSignal(() => props.form()?.ttsReference ?? "");
-  const styleHint = linkedSignal(() => props.form()?.ttsStyleHint ?? "");
-  const qwenBaseUrl = linkedSignal(() => props.form()?.ttsQwenBaseUrl ?? "");
-  const qwenApiKey = linkedSignal<string>(() => {
-    props.form();
-    return "";
   });
   const qwenClearingKey = linkedSignal(() => {
     props.form();
     return false;
   });
-  const qwenModel = linkedSignal(() => props.form()?.ttsQwenModel ?? "");
-  const qwenVoice = linkedSignal(() => props.form()?.ttsQwenVoice ?? "");
-  const qwenCloneTarget = linkedSignal(() => props.form()?.ttsQwenCloneTarget ?? "");
-  const fishModel = linkedSignal(() => props.form()?.ttsFishModel ?? "");
-  const fishVoice = linkedSignal(() => props.form()?.ttsFishVoice ?? "");
-  const voicevoxBaseUrl = linkedSignal(() => props.form()?.ttsVoicevoxBaseUrl ?? "");
-  const voicevoxVoice = linkedSignal(() => props.form()?.ttsVoicevoxVoice ?? "");
-  const aivisBaseUrl = linkedSignal(() => props.form()?.ttsAivisBaseUrl ?? "");
-  const aivisVoice = linkedSignal(() => props.form()?.ttsAivisVoice ?? "");
+  const fields = Object.fromEntries(
+    Object.entries(DRAFT_TEXT_FIELDS).map(([name, formKey]) => [
+      name,
+      linkedSignal(() => {
+        const form = props.form();
+        if (formKey === null || !form) return "";
+        return String(form[formKey] ?? "");
+      }),
+    ]),
+  ) as { [K in keyof typeof DRAFT_TEXT_FIELDS]: Signal<string> };
   const models = signal<TtsProbedModelSnapshot[]>([]);
   const detectedWire = signal("auto");
   const probing = signal(false);
   const testing = signal(false);
 
   const changeApiKey = (value: string) => {
-    apiKey.set(value);
+    fields.apiKey.set(value);
     if (value.length > 0) clearingKey.set(false);
   };
   const clearApiKey = () => {
-    apiKey.set("");
+    fields.apiKey.set("");
     clearingKey.set(true);
   };
   const changeQwenKey = (value: string) => {
-    qwenApiKey.set(value);
+    fields.qwenApiKey.set(value);
     if (value.length > 0) qwenClearingKey.set(false);
   };
   const clearQwenKey = () => {
-    qwenApiKey.set("");
+    fields.qwenApiKey.set("");
     qwenClearingKey.set(true);
   };
 
@@ -129,11 +138,15 @@ export function TtsTab(props: SettingsTabProps) {
     if (probing()) return;
     probing.set(true);
     toast.show(t("settings.fetching_models"));
-    void RyzaSettings.probeTtsModels(baseUrl().trim(), apiKey().trim(), !clearingKey())
+    void RyzaSettings.probeTtsModels(
+      fields.baseUrl().trim(),
+      fields.apiKey().trim(),
+      !clearingKey(),
+    )
       .then((result) => {
         models.set(result.models);
         detectedWire.set(result.detectedWireStyle);
-        if (result.detectedWireStyle !== "auto") wireStyle.set(result.detectedWireStyle);
+        if (result.detectedWireStyle !== "auto") fields.wireStyle.set(result.detectedWireStyle);
         toast.show(
           result.models.length > 0
             ? t("settings.found_models", { p0: result.models.length })
@@ -148,13 +161,13 @@ export function TtsTab(props: SettingsTabProps) {
 
   const pickModel = (entry: TtsProbedModelSnapshot) => {
     const family = entry.family ?? "";
-    model.set(entry.id);
-    modelFamily.set(family);
-    wireStyle.set(modelWire(entry.id, family, detectedWire()));
+    fields.model.set(entry.id);
+    fields.modelFamily.set(family);
+    fields.wireStyle.set(modelWire(entry.id, family, detectedWire()));
   };
 
   const wireLabel = () => {
-    switch (wireStyle()) {
+    switch (fields.wireStyle()) {
       case "audio-cpp":
         return t("settings.tts_wire_audio_cpp");
       case "speech":
@@ -166,11 +179,21 @@ export function TtsTab(props: SettingsTabProps) {
     }
   };
 
+  const buildInput = (): TtsSettingsInput => ({
+    provider: provider(),
+    mode: mode(),
+    clearApiKey: clearingKey(),
+    qwenClearApiKey: qwenClearingKey(),
+    ...Object.fromEntries(
+      Object.entries(fields).map(([name, field]) => [name, field().trim()]),
+    ) as Record<keyof typeof DRAFT_TEXT_FIELDS, string>,
+  });
+
   const testVoice = () => {
     if (testing()) return;
     testing.set(true);
     toast.show(t("settings.testing_voice"));
-    void RyzaSettings.testTtsVoice("")
+    void RyzaSettings.testTtsVoice(buildInput())
       .then((result) => {
         toast.show(result === "ok" ? t("settings.tts_test_ok") : result);
       })
@@ -181,32 +204,7 @@ export function TtsTab(props: SettingsTabProps) {
   };
 
   const save = () => {
-    const input: TtsSettingsInput = {
-      provider: provider(),
-      wireStyle: wireStyle(),
-      baseUrl: baseUrl().trim(),
-      apiKey: apiKey().trim(),
-      clearApiKey: clearingKey(),
-      mode: mode(),
-      model: model().trim(),
-      modelFamily: modelFamily().trim(),
-      presetVoice: presetVoice().trim(),
-      reference: reference().trim(),
-      styleHint: styleHint().trim(),
-      qwenBaseUrl: qwenBaseUrl().trim(),
-      qwenApiKey: qwenApiKey().trim(),
-      qwenClearApiKey: qwenClearingKey(),
-      qwenModel: qwenModel().trim(),
-      qwenVoice: qwenVoice().trim(),
-      qwenCloneTarget: qwenCloneTarget().trim(),
-      fishModel: fishModel().trim(),
-      fishVoice: fishVoice().trim(),
-      voicevoxBaseUrl: voicevoxBaseUrl().trim(),
-      voicevoxVoice: voicevoxVoice().trim(),
-      aivisBaseUrl: aivisBaseUrl().trim(),
-      aivisVoice: aivisVoice().trim(),
-    };
-    void RyzaSettings.saveTts(input)
+    void RyzaSettings.saveTts(buildInput())
       .then(() => {
         toast.show(t("settings.saved"));
         return props.refresh();
@@ -219,10 +217,10 @@ export function TtsTab(props: SettingsTabProps) {
       <Field label={t("settings.base_url")} hint={t("settings.tts_local_key_hint")}>
         <TextField
           testID="settings-tts-base-url"
-          value={baseUrl()}
+          value={fields.baseUrl()}
           placeholder="http://127.0.0.1:1234/v1"
           accessibilityLabel={t("settings.base_url")}
-          onChange={(value) => baseUrl.set(value)}
+          onChange={(value) => fields.baseUrl.set(value)}
         />
       </Field>
       <View class="gap-1">
@@ -241,7 +239,7 @@ export function TtsTab(props: SettingsTabProps) {
           <TextField
             class="flex-1"
             testID="settings-tts-api-key"
-            value={apiKey()}
+            value={fields.apiKey()}
             placeholder={savedKey() ? t("settings.saved_key_placeholder") : "sk-..."}
             accessibilityLabel={t("settings.api_key")}
             onChange={changeApiKey}
@@ -274,25 +272,30 @@ export function TtsTab(props: SettingsTabProps) {
         </Text>
       </View>
       <If when={models().length > 0}>
-        <View testID="settings-tts-models" class="gap-2">
+        <View class="gap-1">
           <Text class="text-xs font-medium text-muted-foreground">{t("settings.tts_models_label")}</Text>
-          <View class="flex-row flex-wrap gap-1">
-            <Each of={models()} key="index">
-              {(entry, index) => (
-                <Button
-                  testID={`settings-tts-model-option-${index()}`}
-                  size="sm"
-                  variant={model() === entry().id ? "default" : "outline"}
-                  selected={model() === entry().id}
-                  onPress={() => pickModel(entry())}
-                >
-                  <Text class="text-xs">
-                    {entry().family ? `${entry().id} · ${entry().family}` : entry().id}
-                  </Text>
-                </Button>
-              )}
-            </Each>
-          </View>
+          <Select
+            testID="settings-tts-models"
+            searchTestID="settings-tts-models-search"
+            searchable
+            accessibilityLabel={t("settings.tts_models_label")}
+            searchAccessibilityLabel={t("settings.tts_models_label")}
+            placeholder={t("settings.found_models", { p0: models().length })}
+            searchPlaceholder={t("settings.tts_model_id")}
+            emptyLabel={t("settings.no_models")}
+            items={models().map((entry) => ({
+              value: entry.id,
+              title: entry.family ? `${entry.id} · ${entry.family}` : entry.id,
+            }))}
+            value={
+              models().some((entry) => entry.id === fields.model()) ? fields.model() : null
+            }
+            onChange={(next) => {
+              if (!next) return;
+              const entry = models().find((item) => item.id === next);
+              if (entry) pickModel(entry);
+            }}
+          />
         </View>
       </If>
       <Segmented<VoiceMode>
@@ -309,20 +312,20 @@ export function TtsTab(props: SettingsTabProps) {
       <Field label={t("settings.tts_model_id")}>
         <TextField
           testID="settings-tts-model"
-          value={model()}
+          value={fields.model()}
           placeholder="irodori-tts-v5"
           accessibilityLabel={t("settings.tts_model_id")}
-          onChange={(value) => model.set(value)}
+          onChange={(value) => fields.model.set(value)}
         />
       </Field>
       <If when={mode() === "preset"}>
         <Field label={t("settings.tts_preset_voice")}>
           <TextField
             testID="settings-tts-preset-voice"
-            value={presetVoice()}
+            value={fields.presetVoice()}
             placeholder="Chloe"
             accessibilityLabel={t("settings.tts_preset_voice")}
-            onChange={(value) => presetVoice.set(value)}
+            onChange={(value) => fields.presetVoice.set(value)}
           />
         </Field>
       </If>
@@ -330,20 +333,20 @@ export function TtsTab(props: SettingsTabProps) {
         <Field label={t("settings.tts_reference_audio")}>
           <TextField
             testID="settings-tts-reference"
-            value={reference()}
+            value={fields.reference()}
             placeholder="assets/voice/ryza_wav/prologue_08.wav"
             accessibilityLabel={t("settings.tts_reference_audio")}
-            onChange={(value) => reference.set(value)}
+            onChange={(value) => fields.reference.set(value)}
           />
         </Field>
       </If>
       <Field label={t("settings.tts_style_hint")}>
         <TextField
           testID="settings-tts-style-hint"
-          value={styleHint()}
+          value={fields.styleHint()}
           placeholder={t("settings.tts_style_hint_placeholder")}
           accessibilityLabel={t("settings.tts_style_hint")}
-          onChange={(value) => styleHint.set(value)}
+          onChange={(value) => fields.styleHint.set(value)}
         />
       </Field>
     </View>
@@ -375,10 +378,10 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_qwen_base_url")}>
             <TextField
               testID="settings-qwen-base-url"
-              value={qwenBaseUrl()}
+              value={fields.qwenBaseUrl()}
               placeholder="https://dashscope.aliyuncs.com"
               accessibilityLabel={t("settings.tts_qwen_base_url")}
-              onChange={(value) => qwenBaseUrl.set(value)}
+              onChange={(value) => fields.qwenBaseUrl.set(value)}
             />
           </Field>
           <View class="gap-1">
@@ -397,7 +400,7 @@ export function TtsTab(props: SettingsTabProps) {
               <TextField
                 class="flex-1"
                 testID="settings-qwen-api-key"
-                value={qwenApiKey()}
+                value={fields.qwenApiKey()}
                 placeholder={savedQwenKey() ? t("settings.saved_key_placeholder") : "sk-..."}
                 accessibilityLabel={t("settings.tts_qwen_api_key")}
                 onChange={changeQwenKey}
@@ -416,28 +419,28 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_qwen_model")}>
             <TextField
               testID="settings-qwen-model"
-              value={qwenModel()}
+              value={fields.qwenModel()}
               placeholder="qwen3-tts-flash"
               accessibilityLabel={t("settings.tts_qwen_model")}
-              onChange={(value) => qwenModel.set(value)}
+              onChange={(value) => fields.qwenModel.set(value)}
             />
           </Field>
           <Field label={t("settings.tts_qwen_voice")}>
             <TextField
               testID="settings-qwen-voice"
-              value={qwenVoice()}
+              value={fields.qwenVoice()}
               placeholder="Cherry"
               accessibilityLabel={t("settings.tts_qwen_voice")}
-              onChange={(value) => qwenVoice.set(value)}
+              onChange={(value) => fields.qwenVoice.set(value)}
             />
           </Field>
           <Field label={t("settings.tts_qwen_clone_target")}>
             <TextField
               testID="settings-qwen-clone-target"
-              value={qwenCloneTarget()}
+              value={fields.qwenCloneTarget()}
               placeholder="qwen3-tts-vc-2026-01-22"
               accessibilityLabel={t("settings.tts_qwen_clone_target")}
-              onChange={(value) => qwenCloneTarget.set(value)}
+              onChange={(value) => fields.qwenCloneTarget.set(value)}
             />
           </Field>
         </View>
@@ -447,10 +450,10 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_fish_base_url")}>
             <TextField
               testID="settings-tts-fish-base-url"
-              value={baseUrl()}
+              value={fields.baseUrl()}
               placeholder="https://api.fish.audio"
               accessibilityLabel={t("settings.tts_fish_base_url")}
-              onChange={(value) => baseUrl.set(value)}
+              onChange={(value) => fields.baseUrl.set(value)}
             />
           </Field>
           <View class="gap-1">
@@ -469,7 +472,7 @@ export function TtsTab(props: SettingsTabProps) {
               <TextField
                 class="flex-1"
                 testID="settings-tts-fish-api-key"
-                value={apiKey()}
+                value={fields.apiKey()}
                 placeholder={savedKey() ? t("settings.saved_key_placeholder") : "sk-..."}
                 accessibilityLabel={t("settings.tts_fish_api_key")}
                 onChange={changeApiKey}
@@ -488,19 +491,19 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_fish_model")}>
             <TextField
               testID="settings-fish-model"
-              value={fishModel()}
+              value={fields.fishModel()}
               placeholder="s2.1-pro-free"
               accessibilityLabel={t("settings.tts_fish_model")}
-              onChange={(value) => fishModel.set(value)}
+              onChange={(value) => fields.fishModel.set(value)}
             />
           </Field>
           <Field label={t("settings.tts_fish_voice")}>
             <TextField
               testID="settings-fish-voice"
-              value={fishVoice()}
+              value={fields.fishVoice()}
               placeholder="reference_id"
               accessibilityLabel={t("settings.tts_fish_voice")}
-              onChange={(value) => fishVoice.set(value)}
+              onChange={(value) => fields.fishVoice.set(value)}
             />
           </Field>
         </View>
@@ -510,19 +513,19 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_voicevox_url")} hint={t("settings.tts_local_engine_hint")}>
             <TextField
               testID="settings-voicevox-base-url"
-              value={voicevoxBaseUrl()}
+              value={fields.voicevoxBaseUrl()}
               placeholder="http://127.0.0.1:50021/"
               accessibilityLabel={t("settings.tts_voicevox_url")}
-              onChange={(value) => voicevoxBaseUrl.set(value)}
+              onChange={(value) => fields.voicevoxBaseUrl.set(value)}
             />
           </Field>
           <Field label={t("settings.tts_voicevox_voice")}>
             <TextField
               testID="settings-voicevox-voice"
-              value={voicevoxVoice()}
+              value={fields.voicevoxVoice()}
               placeholder="0"
               accessibilityLabel={t("settings.tts_voicevox_voice")}
-              onChange={(value) => voicevoxVoice.set(value)}
+              onChange={(value) => fields.voicevoxVoice.set(value)}
             />
           </Field>
         </View>
@@ -532,19 +535,19 @@ export function TtsTab(props: SettingsTabProps) {
           <Field label={t("settings.tts_aivis_url")} hint={t("settings.tts_local_engine_hint")}>
             <TextField
               testID="settings-aivis-base-url"
-              value={aivisBaseUrl()}
+              value={fields.aivisBaseUrl()}
               placeholder="http://127.0.0.1:10101/"
               accessibilityLabel={t("settings.tts_aivis_url")}
-              onChange={(value) => aivisBaseUrl.set(value)}
+              onChange={(value) => fields.aivisBaseUrl.set(value)}
             />
           </Field>
           <Field label={t("settings.tts_aivis_voice")}>
             <TextField
               testID="settings-aivis-voice"
-              value={aivisVoice()}
+              value={fields.aivisVoice()}
               placeholder="0"
               accessibilityLabel={t("settings.tts_aivis_voice")}
-              onChange={(value) => aivisVoice.set(value)}
+              onChange={(value) => fields.aivisVoice.set(value)}
             />
           </Field>
         </View>

@@ -255,7 +255,7 @@ pub async fn probe_openai_tts_models(base_url: &str, api_key: &str) -> TtsResult
         .timeout(DEFAULT_PROBE_TIMEOUT)
         .build()
         .map_err(|error| TtsError::Transport(error.to_string()))?;
-    let url = join_url(base, "models");
+    let url = openai_models_url(base);
     let mut request = client.get(&url).header("Accept", "application/json");
     if !key.is_empty() {
         request = request
@@ -269,6 +269,7 @@ pub async fn probe_openai_tts_models(base_url: &str, api_key: &str) -> TtsResult
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
+        crate::diag::log_http_error("tts", "GET", &url, status.as_u16(), "probe models", &body);
         return Err(TtsError::Http {
             status: status.as_u16(),
             message: error_message_from_body(&body),
@@ -1322,12 +1323,66 @@ fn json_auth_headers(api_key: &str) -> Vec<(String, String)> {
     headers
 }
 
-fn join_url(base_url: &str, path: &str) -> String {
-    format!(
-        "{}/{}",
-        base_url.trim_end_matches('/'),
-        path.trim_start_matches('/')
-    )
+fn normalize_openrouter_base(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("https://openrouter.ai/v1") {
+        if rest.is_empty() || rest.starts_with('/') {
+            return format!(
+                "https://openrouter.ai/api/v1{}",
+                &trimmed["https://openrouter.ai/v1".len()..]
+            );
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn openai_speech_url(base_url: &str) -> String {
+    let trimmed = normalize_openrouter_base(base_url);
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/audio/speech") {
+        trimmed
+    } else if lower.ends_with("/audio") {
+        format!("{trimmed}/speech")
+    } else {
+        format!("{trimmed}/audio/speech")
+    }
+}
+
+fn openai_chat_url(base_url: &str) -> String {
+    let trimmed = normalize_openrouter_base(base_url);
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with("/chat/completions") {
+        trimmed
+    } else if lower.ends_with("/audio/speech") {
+        let root = &trimmed[..trimmed.len() - "/audio/speech".len()];
+        format!("{root}/chat/completions")
+    } else if lower.ends_with("/audio") {
+        let root = &trimmed[..trimmed.len() - "/audio".len()];
+        format!("{root}/chat/completions")
+    } else {
+        format!("{trimmed}/chat/completions")
+    }
+}
+
+fn openai_models_url(base_url: &str) -> String {
+    let trimmed = normalize_openrouter_base(base_url);
+    let lower = trimmed.to_ascii_lowercase();
+    let root = if lower.ends_with("/audio/speech") {
+        &trimmed[..trimmed.len() - "/audio/speech".len()]
+    } else if lower.ends_with("/audio") {
+        &trimmed[..trimmed.len() - "/audio".len()]
+    } else if lower.ends_with("/chat/completions") {
+        &trimmed[..trimmed.len() - "/chat/completions".len()]
+    } else {
+        trimmed.as_str()
+    };
+    format!("{root}/models")
+}
+
+fn is_openai_audio_endpoint(base_url: &str) -> bool {
+    let lower = base_url.trim().trim_end_matches('/').to_ascii_lowercase();
+    lower.contains("openrouter.ai") || lower.ends_with("/audio") || lower.ends_with("/audio/speech")
 }
 
 fn clone_reference_data(
@@ -1429,7 +1484,22 @@ pub fn prepare_tts_request(
             })
         }
         "qwen" => build_qwen_request(tts, &resolved, &context, trimmed_text, lang, mode),
-        "fish" => build_fish_request(tts, &resolved, &context, trimmed_text, lang, mode),
+        "fish" => {
+            if is_openai_audio_endpoint(&resolved.base_url) {
+                let mut openai_resolved = resolved.clone();
+                openai_resolved.wire_style = TtsWireStyle::Speech;
+                build_openai_speech_request(
+                    tts,
+                    &openai_resolved,
+                    &context,
+                    trimmed_text,
+                    mode,
+                    assets,
+                )
+            } else {
+                build_fish_request(tts, &resolved, &context, trimmed_text, lang, mode)
+            }
+        }
         "openai" => match resolved.wire_style {
             TtsWireStyle::ChatAudio => {
                 build_openai_chat_request(tts, &resolved, &context, trimmed_text, mode, assets)
@@ -1632,15 +1702,22 @@ fn build_openai_speech_request(
     let adaptation = resolve_emotion_adaptation(context, base);
     let spoken_text = adaptation.text.clone().unwrap_or_else(|| text.to_owned());
 
+    let preferred_format = if audio_cpp || is_local_endpoint(&resolved.base_url) {
+        "wav"
+    } else {
+        "mp3"
+    };
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(resolved.model.clone()));
     body.insert("input".to_owned(), Value::String(spoken_text.clone()));
     body.insert(
         "response_format".to_owned(),
-        Value::String("wav".to_owned()),
+        Value::String(preferred_format.to_owned()),
     );
     if !resolved.voice.is_empty() {
         body.insert("voice".to_owned(), Value::String(resolved.voice.clone()));
+    } else if tts.mode != "clone" {
+        body.insert("voice".to_owned(), Value::String("default".to_owned()));
     }
     if tts.mode == "clone" {
         let data = clone_reference_data(tts, assets, audio_cpp)?;
@@ -1686,7 +1763,7 @@ fn build_openai_speech_request(
         emotion_params: adaptation.cache_params(),
         spoken_text,
         request: TtsRequest::Http(TtsHttpRequest {
-            url: join_url(&resolved.base_url, "/audio/speech"),
+            url: openai_speech_url(&resolved.base_url),
             headers: json_auth_headers(&resolved.api_key),
             body: Value::Object(body),
             response: TtsResponseKind::Binary,
@@ -1736,7 +1813,7 @@ fn build_openai_chat_request(
         emotion_params: adaptation.cache_params(),
         spoken_text,
         request: TtsRequest::Http(TtsHttpRequest {
-            url: join_url(&resolved.base_url, "/chat/completions"),
+            url: openai_chat_url(&resolved.base_url),
             headers: json_auth_headers(&resolved.api_key),
             body,
             response: TtsResponseKind::ChatAudioBase64,
@@ -1813,6 +1890,30 @@ impl HttpTtsBackend {
     }
 
     async fn send_http(&self, request: TtsHttpRequest) -> TtsResult<Vec<u8>> {
+        match self.send_http_once(&request).await {
+            Ok(bytes) => Ok(bytes),
+            Err(TtsError::Http { status, message })
+                if request.response == TtsResponseKind::Binary
+                    && matches!(status, 400 | 422)
+                    && is_format_rejection(&message) =>
+            {
+                let mut last_err = TtsError::Http { status, message };
+                for fallback in fallback_audio_formats(&request.body) {
+                    let mut retry = request.clone();
+                    if set_request_audio_format(&mut retry.body, fallback) {
+                        match self.send_http_once(&retry).await {
+                            Ok(bytes) => return Ok(bytes),
+                            Err(err) => last_err = err,
+                        }
+                    }
+                }
+                Err(last_err)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn send_http_once(&self, request: &TtsHttpRequest) -> TtsResult<Vec<u8>> {
         let auth = request
             .headers
             .iter()
@@ -1820,6 +1921,12 @@ impl HttpTtsBackend {
             .map(|(_, value)| value.clone());
         let mut builder = self.http.post(&request.url).json(&request.body);
         for (name, value) in &request.headers {
+            // `.json()` already sets `Content-Type: application/json`; adding it
+            // again sends a duplicate header that breaks strict JSON parsers
+            // (e.g. OpenRouter's Zod body validation).
+            if name.eq_ignore_ascii_case("content-type") {
+                continue;
+            }
             builder = builder.header(name, value);
         }
         let response = builder
@@ -1829,6 +1936,14 @@ impl HttpTtsBackend {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            let model = request
+                .body
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            let fmt = request_audio_format(&request.body).unwrap_or("-");
+            let ctx = format!("model={model}, format={fmt}");
+            crate::diag::log_http_error("tts", "POST", &request.url, status.as_u16(), &ctx, &body);
             return Err(TtsError::Http {
                 status: status.as_u16(),
                 message: error_message_from_body(&body),
@@ -1836,6 +1951,13 @@ impl HttpTtsBackend {
         }
         match request.response {
             TtsResponseKind::Binary => {
+                let is_pcm_content = response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("pcm"));
+                let requested_pcm = request_audio_format(&request.body)
+                    .is_some_and(|fmt| fmt.eq_ignore_ascii_case("pcm"));
                 let bytes = response
                     .bytes()
                     .await
@@ -1844,6 +1966,10 @@ impl HttpTtsBackend {
                     return Err(TtsError::InvalidResponse(
                         "empty audio response body".to_owned(),
                     ));
+                }
+                if (is_pcm_content || requested_pcm) && !bytes.starts_with(b"RIFF") {
+                    // OpenAI-compatible `pcm` output is 24 kHz 16-bit mono signed LE PCM.
+                    return Ok(pcm_to_wav(&bytes, 24_000, 1, 16));
                 }
                 Ok(bytes.to_vec())
             }
@@ -1973,17 +2099,50 @@ impl TtsBackend for HttpTtsBackend {
     }
 }
 
-fn error_message_from_body(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body)
-        && let Some(message) = value
-            .pointer("/error/message")
-            .or_else(|| value.pointer("/message"))
-            .and_then(Value::as_str)
-    {
-        return message.to_owned();
+fn request_audio_format(body: &Value) -> Option<&str> {
+    body.get("response_format")
+        .or_else(|| body.get("format"))
+        .and_then(Value::as_str)
+}
+
+fn set_request_audio_format(body: &mut Value, format: &str) -> bool {
+    let Some(obj) = body.as_object_mut() else {
+        return false;
+    };
+    if obj.contains_key("response_format") {
+        obj.insert(
+            "response_format".to_owned(),
+            Value::String(format.to_owned()),
+        );
+        true
+    } else if obj.contains_key("format") {
+        obj.insert("format".to_owned(), Value::String(format.to_owned()));
+        true
+    } else {
+        false
     }
-    let snippet: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    snippet.chars().take(180).collect()
+}
+
+fn is_format_rejection(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("response_format")
+        || lower.contains("format")
+        || lower.contains("wav")
+        || lower.contains("mp3")
+        || lower.contains("pcm")
+        || lower.contains("unsupported")
+}
+
+fn fallback_audio_formats(body: &Value) -> Vec<&'static str> {
+    let current = request_audio_format(body).unwrap_or("");
+    ["mp3", "wav", "pcm"]
+        .into_iter()
+        .filter(|candidate| !candidate.eq_ignore_ascii_case(current))
+        .collect()
+}
+
+fn error_message_from_body(body: &str) -> String {
+    crate::diag::lean_http_message(body)
 }
 
 // --- Ordered concurrent sentence queue --------------------------------------

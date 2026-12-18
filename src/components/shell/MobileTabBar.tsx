@@ -2,10 +2,16 @@
 // which opens the secondary-route drawer. Phones get the system's `TabBar`
 // (`nsh/mobile`); a narrow desktop window and headless runs get the same tabs
 // drawn with `nsh/base`.
-import { Text, View } from "nsh";
+import { View } from "nsh";
 import { Icon as TabIcon, isAvailable, TabBar } from "nsh/mobile";
 import { t } from "../../i18n";
-import { activeView, drawerOpen, isPrimaryView, PRIMARY_VIEWS, setView } from "../../state/app-state";
+import {
+  activeView,
+  drawerOpen,
+  isPrimaryView,
+  PRIMARY_VIEWS,
+  setView,
+} from "../../state/app-state";
 import { Button, Icon, iconSvg } from "../../ui";
 import { NAV } from "./nav";
 
@@ -38,19 +44,26 @@ function NativeTabs() {
   );
 }
 
-function Tab(props: { testID: string; label: string; icon: "ellipsis" | (typeof NAV)[keyof typeof NAV]["icon"]; selected: boolean; onPress: () => void }) {
+function Tab(props: {
+  testID: string;
+  label: string;
+  icon: "ellipsis" | (typeof NAV)[keyof typeof NAV]["icon"];
+  selected: boolean;
+  onPress: () => void;
+}) {
   return (
     <Button
       testID={props.testID}
       selected={props.selected}
       accessibilityLabel={props.label}
-      class="h-14 flex-1 flex-col gap-0.5 px-1"
+      class="h-12 flex-1 flex-col gap-0.5 px-1"
       onPress={props.onPress}
     >
-      <Icon name={props.icon} size={22} color={props.selected ? "primary" : "muted-foreground"} />
-      <Text class={`line-clamp-1 text-[11px] font-medium ${props.selected ? "text-primary" : "text-muted-foreground"}`}>
-        {props.label}
-      </Text>
+      <Icon
+        name={props.icon}
+        size={18}
+        color={props.selected ? "primary" : "muted-foreground"}
+      />
     </Button>
   );
 }
@@ -72,13 +85,6 @@ function FallbackTabs() {
           onPress={() => setView(view)}
         />
       ))}
-      <Tab
-        testID="tab-more"
-        label={t("shell.more")}
-        icon="ellipsis"
-        selected={selectedIndex() === MORE_INDEX}
-        onPress={() => drawerOpen.set(true)}
-      />
     </View>
   );
 }

@@ -36,7 +36,7 @@ use crate::ai::parsers::StateDelta;
 use crate::ai::prompt::{PromptContext, ScreenTags, compile_system_prompt};
 use crate::ai::providers::ProviderKind;
 use crate::audio::decoder::decode_bytes;
-use crate::audio::mixer::{AudioMixer, Clip, MixerControl};
+use crate::audio::mixer::{AudioMixer, Bus, Clip, MixerControl};
 use crate::audio::voice_player::{PlaybackFx, VoiceSink};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
@@ -614,7 +614,11 @@ pub async fn run_speech(
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(%error, index = sentence.index, "sentence synthesis failed");
+                    crate::diag::log_error(
+                        "tts",
+                        &format!("sentence {} synthesis failed", sentence.index),
+                        &error.to_string(),
+                    );
                 }
             }
         }
@@ -628,7 +632,11 @@ pub async fn run_speech(
             let clip = match decode_bytes(&audio, None, output.sample_rate) {
                 Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
                 Err(error) => {
-                    tracing::warn!(%error, "synthesized sentence failed to decode");
+                    crate::diag::log_error(
+                        "tts",
+                        "synthesized sentence failed to decode",
+                        &error.to_string(),
+                    );
                     continue;
                 }
             };
@@ -708,7 +716,23 @@ pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
         let mut mixer = cell.borrow_mut();
         if mixer.is_none() {
             match AudioMixer::start() {
-                Ok(started) => *mixer = Some(started),
+                Ok(started) => {
+                    let control = started.control();
+                    let settings = global::<Settings>().with(Clone::clone);
+                    let unit = |v: f32| {
+                        if v.is_finite() {
+                            v.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        }
+                    };
+                    control.set_master_volume(unit(settings.app.volume));
+                    control.set_volume(Bus::Bgm, unit(settings.audio.bgm));
+                    control.set_volume(Bus::Ambient, unit(settings.audio.ambient));
+                    control.set_volume(Bus::Voice, unit(settings.audio.voice));
+                    control.set_volume(Bus::Sfx, unit(settings.audio.se));
+                    *mixer = Some(started);
+                }
                 Err(error) => {
                     tracing::warn!(%error, "audio output unavailable; speech disabled");
                     return None;
@@ -761,7 +785,7 @@ fn tts_queue() -> Option<SentenceTtsQueue> {
 }
 
 /// Speech language: the voice locale, else the reply language, else `ja`.
-fn speech_lang(settings: &Settings) -> String {
+pub(crate) fn speech_lang(settings: &Settings) -> String {
     let voice = settings.voice.lang.trim();
     if !voice.is_empty() && !voice.eq_ignore_ascii_case("auto") {
         return voice.to_owned();
@@ -821,17 +845,6 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         sink,
     });
     accepted
-}
-
-/// Speaks a one-off settings test line on the Voice bus, interrupting any
-/// active speech. Returns `false` when voice is off or no output/runtime is
-/// available.
-pub(crate) fn speak_test_line(text: &str) -> bool {
-    stop_active_speech();
-    enqueue_sentence(
-        &format!("test-{}", now_ms()),
-        TtsSentence::new(0, text, None),
-    )
 }
 
 // --- NSH module ---------------------------------------------------------------

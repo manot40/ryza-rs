@@ -763,20 +763,7 @@ fn parse_model_ids(body: &Value) -> Vec<String> {
 }
 
 fn error_message_from_body(body: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(body)
-        && let Some(message) = value
-            .pointer("/error/message")
-            .or_else(|| value.pointer("/message"))
-            .and_then(Value::as_str)
-    {
-        return message.to_owned();
-    }
-    body.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(180)
-        .collect()
+    crate::diag::lean_http_message(body)
 }
 
 async fn list_llm_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
@@ -792,9 +779,8 @@ async fn list_llm_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|error| format!("transport error: {error}"))?;
-    let mut request = client
-        .get(models_url(base))
-        .header("Accept", "application/json");
+    let url = models_url(base);
+    let mut request = client.get(&url).header("Accept", "application/json");
     if !key.is_empty() {
         request = request.header("Authorization", format!("Bearer {key}"));
     }
@@ -805,6 +791,7 @@ async fn list_llm_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
+        crate::diag::log_http_error("llm", "GET", &url, status.as_u16(), "list models", &body);
         return Err(format!(
             "http error {}: {}",
             status.as_u16(),
@@ -943,6 +930,63 @@ impl RyzaSettings {
         list_llm_models(&base_url, &key).await
     }
 
+    /// Sends a minimal non-streaming completion request to verify the LLM
+    /// endpoint, credentials and model id. Resolves `"ok"` without touching
+    /// the network in headless test mode.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `missing-base-url`, `missing-model`, `missing-api-key`
+    /// (for a non-local hosted endpoint), or a transport/HTTP/parse error.
+    pub async fn test_llm_connection(
+        base_url: String,
+        api_key: String,
+        use_saved_key: bool,
+        model: String,
+    ) -> Result<String, String> {
+        ensure_initialized();
+        let base = base_url.trim();
+        if base.is_empty() {
+            return Err("missing-base-url".to_owned());
+        }
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("missing-model".to_owned());
+        }
+        let key = resolve_llm_key(&api_key, use_saved_key);
+        let kind = crate::ai::providers::ProviderKind::detect(base, model);
+        if kind.requires_api_key() && key.is_empty() && !is_local_endpoint(base) {
+            return Err("missing-api-key".to_owned());
+        }
+        if crate::audio::headless() {
+            return Ok("ok".to_owned());
+        }
+        let request = crate::ai::llm::ChatRequest {
+            turn_id: "settings-test".to_owned(),
+            kind,
+            base_url: base.to_owned(),
+            api_key: key,
+            model: model.to_owned(),
+            system_prompt: "Reply briefly with OK.".to_owned(),
+            user_text: "ping".to_owned(),
+            history: Vec::new(),
+            temperature: 0.0,
+            max_tokens: 256,
+        };
+        let client = crate::ai::llm::LlmClient::new(Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
+        let reply = client
+            .chat_once(&request, &tokio_util::sync::CancellationToken::new())
+            .await
+            .map_err(|error| error.to_string())?;
+        let trimmed = reply.trim();
+        if trimmed.is_empty() {
+            Ok("ok".to_owned())
+        } else {
+            Ok(trimmed.chars().take(80).collect())
+        }
+    }
+
     /// Probes an `OpenAI`-compatible TTS `/models` endpoint and reports the
     /// models plus the detected wire style, falling back to the saved
     /// `tts.api_key` when `api_key` is empty and `use_saved_key` is set.
@@ -965,34 +1009,55 @@ impl RyzaSettings {
     }
 
     /// Speaks a test line (a localized default when blank) through the TTS
-    /// and Voice-bus path. Resolves `"ok"` without touching audio hardware in
-    /// headless test mode.
+    /// backend and Voice-bus path, awaiting synthesis and audio decoding so
+    /// endpoint/configuration errors surface directly. Resolves `"ok"` without
+    /// touching network or audio hardware in headless test mode.
     ///
     /// # Errors
     ///
-    /// Rejects with `voice-disabled` when voice replies are off, or
-    /// `tts-unavailable` when no audio output or synthesis runtime is
-    /// available.
-    pub fn test_tts_voice(sample_text: String, _cx: &mut ModuleCx) -> Result<String, String> {
+    /// Rejects with `voice-disabled` when voice replies are off, a validation
+    /// or TTS synthesis/HTTP/decode error, or `tts-unavailable` when no audio
+    /// output is available.
+    pub async fn test_tts_voice(draft: Option<TtsSettingsInput>) -> Result<String, String> {
         ensure_initialized();
         if crate::audio::headless() {
             return Ok("ok".to_owned());
         }
-        let settings = global::<Settings>().with(Clone::clone);
+        let mut settings = global::<Settings>().with(Clone::clone);
+
         if !settings.app.voice {
             return Err("voice-disabled".to_owned());
         }
-        let text = sample_text.trim();
-        let spoken = if text.is_empty() {
-            default_sample(&settings.app.lang)
-        } else {
-            text
-        };
-        if crate::talk::speak_test_line(spoken) {
-            Ok("ok".to_owned())
-        } else {
-            Err("tts-unavailable".to_owned())
+        if let Some(input) = draft.as_ref() {
+            apply_tts(&mut settings, input)?;
         }
+        let text = default_sample(&settings.voice.lang).to_owned();
+        let lang = crate::talk::speech_lang(&settings);
+        let assets = shared::FsAssetStore::new(shared::FsAssetStore::discover());
+        let prepared = crate::tts::prepare_tts_request(
+            &settings.tts,
+            &text,
+            &lang,
+            &settings.state.mode,
+            None,
+            Some(&assets),
+        )
+        .map_err(|error| error.to_string())?;
+        let control = crate::talk::mixer_control().ok_or_else(|| "tts-unavailable".to_owned())?;
+        let backend = crate::tts::HttpTtsBackend::with_timeout(Duration::from_secs(60))
+            .map_err(|error| error.to_string())?;
+        let audio = crate::tts::TtsBackend::synthesize(&backend, prepared.request)
+            .await
+            .map_err(|error| error.to_string())?;
+        let clip = control.load_clip_bytes(&audio, None).map_err(|error| {
+            crate::diag::log_error("tts", "test audio decode failed", &error.to_string());
+            error.to_string()
+        })?;
+        crate::talk::interrupt_speech();
+        control
+            .play_voice(clip)
+            .map_err(|error| error.to_string())?;
+        Ok("ok".to_owned())
     }
 
     /// Counts the cached synthesized voice clips and their total size on disk.

@@ -435,6 +435,8 @@ impl LlmClient {
         let status = response.status();
         let text = read_body_text(response, cancel).await?;
         if !status.is_success() {
+            let ctx = format!("model={}", request.model);
+            crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
             return Err(http_error(status.as_u16(), &text));
         }
         extract_non_stream_text(request.kind, &text)
@@ -473,6 +475,8 @@ impl LlmClient {
         }
         if !status.is_success() {
             let text = read_body_text(response, cancel).await?;
+            let ctx = format!("model={}, stream=true", request.model);
+            crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
             return Err(http_error(status.as_u16(), &text));
         }
         let content_type = response
@@ -1065,8 +1069,19 @@ fn extract_non_stream_text(kind: ProviderKind, body: &str) -> Result<String, Llm
             .and_then(Value::as_array)
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("content"))
-            .and_then(content_text)
+            .and_then(|message| {
+                message
+                    .get("content")
+                    .and_then(content_text)
+                    .filter(|text| !text.trim().is_empty())
+                    .or_else(|| {
+                        message
+                            .get("reasoning_content")
+                            .or_else(|| message.get("reasoning"))
+                            .and_then(content_text)
+                            .filter(|text| !text.trim().is_empty())
+                    })
+            })
             .or_else(|| {
                 value
                     .get("choices")
@@ -1159,9 +1174,9 @@ fn http_error(status: u16, body: &str) -> LlmError {
     let message = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|value| provider_error_message(&value))
+        .map(|msg| crate::diag::summarize_message(&msg))
         .unwrap_or_else(|| {
-            let snippet: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-            let snippet: String = snippet.chars().take(180).collect();
+            let snippet = crate::diag::lean_http_message(body);
             if snippet.is_empty() {
                 format!("HTTP {status}")
             } else {

@@ -7,11 +7,11 @@ pub mod listen;
 pub mod mixer;
 pub mod voice_player;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use nsh_core::prelude::*;
-use shared::{LipSyncBus, TimeOfDay};
+use shared::{AssetStore, FsAssetStore, LipSyncBus, TimeOfDay};
 
 use self::capture::MicLevelMeter;
 
@@ -140,6 +140,132 @@ impl nsh_core::fake::Fake for HeadlessAudio {
     }
 }
 
+/// Parses a route name from TSX (`title`, `prologue`, `world`, or anything else as `talk`).
+#[must_use]
+pub fn parse_audio_route(raw: &str) -> AudioRoute {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "title" => AudioRoute::Title,
+        "prologue" => AudioRoute::Prologue,
+        "world" => AudioRoute::World,
+        _ => AudioRoute::Talk,
+    }
+}
+
+#[derive(Default)]
+struct SceneAudioState {
+    bgm_path: Option<String>,
+    ambient_path: Option<String>,
+    duck: Option<f32>,
+}
+
+static SCENE_AUDIO: OnceLock<Mutex<SceneAudioState>> = OnceLock::new();
+static BGM_GEN: AtomicU64 = AtomicU64::new(0);
+static AMBIENT_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn scene_audio_store() -> Arc<FsAssetStore> {
+    static STORE: OnceLock<Arc<FsAssetStore>> = OnceLock::new();
+    Arc::clone(STORE.get_or_init(|| Arc::new(FsAssetStore::new(FsAssetStore::discover()))))
+}
+
+fn sync_scene_audio_inner(route: AudioRoute, stage_id: &str, tod: TimeOfDay) {
+    if headless() {
+        return;
+    }
+    let Some(control) = crate::talk::mixer_control() else {
+        return;
+    };
+    let next_bgm = bgm_asset_path(route).map(str::to_owned);
+    let next_ambient = ambient_asset_path(stage_id, tod);
+    let next_duck = if route == AudioRoute::World {
+        WORLD_AMBIENT_DUCK
+    } else {
+        1.0
+    };
+
+    let (bgm_changed, ambient_changed, duck_changed) = {
+        let mut state = SCENE_AUDIO
+            .get_or_init(|| Mutex::new(SceneAudioState::default()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bgm_changed = state.bgm_path != next_bgm;
+        let ambient_changed = state.ambient_path != next_ambient;
+        let duck_changed = state
+            .duck
+            .is_none_or(|prev| (prev - next_duck).abs() > 1.0e-4);
+        if bgm_changed {
+            state.bgm_path.clone_from(&next_bgm);
+        }
+        if ambient_changed {
+            state.ambient_path.clone_from(&next_ambient);
+        }
+        if duck_changed {
+            state.duck = Some(next_duck);
+        }
+        (bgm_changed, ambient_changed, duck_changed)
+    };
+
+    if duck_changed {
+        let _ = control.set_ambient_duck(next_duck);
+    }
+
+    if bgm_changed {
+        let generation = BGM_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        match next_bgm {
+            None => {
+                let _ = control.play_bgm(None);
+            }
+            Some(path) => {
+                let control = Arc::clone(&control);
+                let store = scene_audio_store();
+                if let Some(runtime) = crate::ai::llm::shared_runtime() {
+                    runtime.spawn_blocking(move || {
+                        if !store.exists(&path) {
+                            return;
+                        }
+                        match control.load_clip(store.as_ref(), &path) {
+                            Ok(clip) if BGM_GEN.load(Ordering::Acquire) == generation => {
+                                let _ = control.play_bgm(Some(clip));
+                            }
+                            Ok(_) => {}
+                            Err(error) => tracing::warn!(%error, %path, "bgm decode failed"),
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    if ambient_changed {
+        let generation = AMBIENT_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+        match next_ambient {
+            None => {
+                let _ = control.play_ambient(None);
+            }
+            Some(path) => {
+                let control = Arc::clone(&control);
+                let store = scene_audio_store();
+                if let Some(runtime) = crate::ai::llm::shared_runtime() {
+                    runtime.spawn_blocking(move || {
+                        if !store.exists(&path) {
+                            if AMBIENT_GEN.load(Ordering::Acquire) == generation {
+                                let _ = control.play_ambient(None);
+                            }
+                            return;
+                        }
+                        match control.load_clip(store.as_ref(), &path) {
+                            Ok(clip) if AMBIENT_GEN.load(Ordering::Acquire) == generation => {
+                                let _ = control.play_ambient(Some(clip));
+                            }
+                            Ok(_) => {}
+                            Err(error) => tracing::warn!(%error, %path, "ambient decode failed"),
+                        }
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// The `RyzaAudio` NSH module: zero-JS-turn mic meter binding and lock-free
 /// Voice/lip-sync status reads.
 #[module]
@@ -195,6 +321,12 @@ impl RyzaAudio {
     /// Subscribes to speech-to-text transcripts of the player's utterances. Returns a function that stops listening for them; it also runs when the subscribing component unmounts.
     pub fn on_transcript(#[args(text)] cb: Callback<String>, _cx: &mut ModuleCx) -> Stop {
         listen::on_transcript(cb)
+    }
+
+    /// Synchronizes looping BGM, stage ambient audio and world-map ambient ducking for the active route, stage and time of day. No-op when tracks are unchanged or in headless test mode.
+    pub fn sync_scene_audio(route: String, stage_id: String, tod: String, _cx: &mut ModuleCx) {
+        crate::nsh_exports::ensure_initialized();
+        sync_scene_audio_inner(parse_audio_route(&route), &stage_id, TimeOfDay::parse(&tod));
     }
 }
 

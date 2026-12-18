@@ -253,7 +253,7 @@ export interface TalkViewProps {
 export function TalkView(props: TalkViewProps) {
   const loop = props.loop ?? talkLoop();
   const draft = signal("");
-  const collapsed = signal(false);
+  const collapsed = signal(true);
   /** Open reasoning sections by row id: data keyed by id, never per-cell signals. */
   const expanded = signal<Record<string, boolean>>({});
 

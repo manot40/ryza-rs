@@ -3,9 +3,9 @@
 // Android's `SurfaceView` stays layered behind all UI). Everything over it uses
 // `pointerEvents: "box-none"`: children take presses, empty space passes taps and
 // drags through to the stage's own hit-testing.
-import { platform, View, windowSize } from "nsh";
+import { effect, platform, View, windowSize } from "nsh";
 import { BackHandler } from "nsh/mobile";
-import { RyzaRpg } from "core";
+import { RyzaAudio, RyzaRpg } from "core";
 import { announceVariantMiss } from "../../views/CharaView";
 import { AvatarStage } from "../AvatarStage";
 import {
@@ -47,6 +47,21 @@ function stageMaxFps(raw: string): "60" | "120" | "native" {
 export function AppShell() {
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
 
+  // Keep looping BGM and stage ambient audio in sync with the active route,
+  // stage and time of day (Rust deduplicates unchanged tracks and decodes off
+  // the UI thread).
+  effect(() => {
+    const overlay = activeOverlay();
+    const route =
+      overlay?.kind === "title" || overlay?.kind === "prologue"
+        ? overlay.kind
+        : activeView() === "world"
+          ? "world"
+          : "talk";
+    const s = shell();
+    void RyzaAudio.syncSceneAudio(route, s.stage, timeOfDayCode(s.tod));
+  });
+
   // Android hardware/gesture back: unwind transient UI before leaving the app.
   BackHandler.on("press", () => {
     if (activeOverlay()) {
@@ -85,7 +100,11 @@ export function AppShell() {
         interactive={stage.state().interactive}
         maxFps={stageMaxFps(config().maxFps)}
         onVariantMiss={announceVariantMiss}
-        onTapZone={() => void RyzaRpg.recordTouch().catch(() => undefined)}
+        onTapZone={(event) => {
+          void RyzaRpg.playSfx("touch_start");
+          void RyzaRpg.playTapVoice(event.overlay ?? "");
+          void RyzaRpg.recordTouch().catch(() => undefined);
+        }}
       />
       <View class="absolute inset-0 flex-row" style={PASS_THROUGH}>
         <If when={wide()}>

@@ -8,6 +8,7 @@
 pub mod ai;
 pub mod audio;
 pub mod dev_config;
+pub mod diag;
 pub mod journal;
 pub mod nsh_exports;
 pub mod rpg;

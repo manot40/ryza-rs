@@ -16,10 +16,11 @@ rust-version = "1.100"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+log = "0.4"
 tracing = "0.1"
 toml = "0.9"
 # Exact: must equal `nsh --version` (`cargo xtask check-nsh`).
-nsh-core = "=0.10.0"
+nsh-core = "=0.10.1"
 
 # Warnings are errors in CI via `cargo clippy --workspace --all-targets -- -D warnings`;
 # these lints make the common cases stick even when the flag is forgotten.
