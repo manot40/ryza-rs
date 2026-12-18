@@ -3,7 +3,8 @@
 import { Text, View } from "nsh";
 import { RyzaRpg, type DailyBoard } from "core";
 import { t } from "../i18n";
-import { daily } from "../state/app-state";
+import { daily, showOverlay } from "../state/app-state";
+import { triggerConfetti } from "../state/fx";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
@@ -22,7 +23,15 @@ export function DailyView() {
       .then((result) => {
         void RyzaRpg.playSfx("quest_clear");
         const cell = board.value().days[result.day - 1];
-        toast.show(t("rpg.daily_claimed_0_1", { p0: result.day, p1: cell ? dailyRewardText(cell) : "" }));
+        const reward = cell ? dailyRewardText(cell) : "";
+        toast.show(t("rpg.daily_claimed_0_1", { p0: result.day, p1: reward }));
+        triggerConfetti();
+        showOverlay({
+          kind: "questClear",
+          heading: t("dailyview.claimed"),
+          title: t("dailyview.day_0", { p0: result.day }),
+          rewardSummary: reward,
+        });
       })
       .catch(toastRejection);
   };

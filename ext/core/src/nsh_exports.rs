@@ -18,7 +18,7 @@ use shared::TimeOfDay;
 use crate::dev_config;
 use crate::state::alarm::{AlarmItem, AlarmState};
 use crate::state::config::Settings;
-use crate::state::game::{BagSize, GameState, ItemStack};
+use crate::state::game::{BagOwner, BagSize, GameState, ItemStack, item_def};
 use crate::state::longmem::{EntryStatus, LongMemEntry, LongMemState};
 use crate::state::memory::{MemoryCard, MemoryState};
 use crate::state::misc::{DailyState, NsfwState, OnboardingStage, OnboardingState, WelcomeState};
@@ -34,14 +34,21 @@ use crate::{RyzaSaveBundle, SaveSnapshot};
 pub struct ItemStackSnapshot {
     /// Item id.
     pub id: String,
+    /// Localized display name (the id for an item outside the catalog).
+    pub name: String,
     /// Stack size.
     pub count: u32,
 }
 
-impl From<&ItemStack> for ItemStackSnapshot {
-    fn from(stack: &ItemStack) -> Self {
+impl ItemStackSnapshot {
+    /// Snapshot of `stack` with its name localized into `lang`.
+    fn localized(stack: &ItemStack, lang: &str) -> Self {
         Self {
             id: stack.id.clone(),
+            name: item_def(&stack.id).map_or_else(
+                || stack.id.clone(),
+                |def| localize_canonical(lang, def.name),
+            ),
             count: stack.count,
         }
     }
@@ -65,12 +72,20 @@ pub struct GameSnapshot {
     pub level: u32,
     /// Total accumulated exp.
     pub exp_total: u32,
+    /// Exp earned inside the current level.
+    pub exp_into: u32,
+    /// Exp the current level spans (`exp_into` / `exp_span` is the progress bar).
+    pub exp_span: u32,
     /// Has sailed off Kurken Island.
     pub sailed: bool,
     /// Player bag tier (`small`, `normal`, `large`, `huge`).
     pub bag_you: String,
     /// Ryza bag tier.
     pub bag_ryza: String,
+    /// Slot capacity of the player bag.
+    pub bag_you_cap: u32,
+    /// Slot capacity of Ryza's bag.
+    pub bag_ryza_cap: u32,
     /// Player inventory stacks.
     pub inventory: Vec<ItemStackSnapshot>,
     /// Ryza inventory stacks.
@@ -107,18 +122,33 @@ impl GameSnapshot {
         stage: &str,
         stage_name: &str,
         location: &StageLocation,
+        lang: &str,
     ) -> Self {
+        let (exp_into, exp_span) = game.exp_into_level();
+        let capacity = |owner| u32::try_from(game.bag_capacity(owner)).unwrap_or(u32::MAX);
         Self {
             stamina: game.stamina,
             max_stamina: game.max_stamina(),
             money: game.money,
             level: game.level(),
             exp_total: game.exp_total,
+            exp_into,
+            exp_span,
             sailed: game.sailed,
             bag_you: bag_code(game.bag_you).to_owned(),
             bag_ryza: bag_code(game.bag_ryza).to_owned(),
-            inventory: game.inventory.iter().map(Into::into).collect(),
-            ryza_inventory: game.ryza_inventory.iter().map(Into::into).collect(),
+            bag_you_cap: capacity(BagOwner::You),
+            bag_ryza_cap: capacity(BagOwner::Ryza),
+            inventory: game
+                .inventory
+                .iter()
+                .map(|stack| ItemStackSnapshot::localized(stack, lang))
+                .collect(),
+            ryza_inventory: game
+                .ryza_inventory
+                .iter()
+                .map(|stack| ItemStackSnapshot::localized(stack, lang))
+                .collect(),
             met_charas: game.met_charas.clone(),
             stage: stage.to_owned(),
             stage_name: stage_name.to_owned(),
@@ -304,6 +334,18 @@ pub struct ConfigSnapshot {
     pub welcome_day: u32,
     /// Onboarding finished.
     pub onboarding_done: bool,
+    /// Frame-rate cap preference (`auto`, `60`, `120`, `native`).
+    pub max_fps: String,
+    /// Force the Android low-RAM 2048px texture cap.
+    pub low_ram_texture_cap: bool,
+    /// Recorded-voice language (`settings.voice.lang`).
+    pub voice_lang: String,
+    /// Ryza reply language (`settings.llm.lang`).
+    pub llm_lang: String,
+    /// TTS speech language (`settings.tts.lang`).
+    pub tts_lang: String,
+    /// Working-memory summaries enabled (`settings.memory.enabled`).
+    pub memory_enabled: bool,
 }
 
 impl From<&Settings> for ConfigSnapshot {
@@ -338,6 +380,12 @@ impl From<&Settings> for ConfigSnapshot {
             style: settings.state.style.clone(),
             welcome_day: settings.state.welcome_day,
             onboarding_done: settings.state.onboarding_done,
+            max_fps: app.max_fps.clone(),
+            low_ram_texture_cap: app.low_ram_texture_cap,
+            voice_lang: settings.voice.lang.clone(),
+            llm_lang: settings.llm.lang.clone(),
+            tts_lang: settings.tts.lang.clone(),
+            memory_enabled: settings.memory.enabled,
         }
     }
 }
@@ -791,8 +839,15 @@ pub(crate) fn publish_derived() {
             &location.name,
         )
     };
-    let game = global::<GameState>()
-        .with(|game| GameSnapshot::from_parts(game, &settings.state.stage, &stage_name, &location));
+    let game = global::<GameState>().with(|game| {
+        GameSnapshot::from_parts(
+            game,
+            &settings.state.stage,
+            &stage_name,
+            &location,
+            &settings.app.lang,
+        )
+    });
     let mut shell = global::<GameState>().with(|game| {
         global::<NsfwState>()
             .with(|nsfw| ShellSnapshot::from_parts(&settings, game, nsfw, stage_name))
@@ -919,7 +974,7 @@ pub(crate) fn stage_skin_id(skin: &str, posture: &str, rigs: &[String]) -> Strin
     }
 }
 
-fn publish_snapshot(snapshot: &SaveSnapshot) {
+pub(crate) fn publish_snapshot(snapshot: &SaveSnapshot) {
     global::<Settings>().set(snapshot.settings.clone());
     global::<GameState>().set(snapshot.game.clone());
     global::<QuestState>().set(snapshot.quests.clone());
@@ -992,9 +1047,9 @@ fn use_headless_data_dir(dir: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Test helper: persists every store regardless of whether it changed.
-#[cfg(test)]
-fn persist_snapshot(store: &JsonStore, snapshot: &SaveSnapshot) -> Result<(), String> {
+/// Persists every store regardless of whether it changed (used by the
+/// factory reset, which writes each state file).
+pub(crate) fn persist_snapshot(store: &JsonStore, snapshot: &SaveSnapshot) -> Result<(), String> {
     macro_rules! each {
         ($($name:expr => $field:ident),+ $(,)?) => {
             $(store
@@ -1016,6 +1071,28 @@ fn persist_snapshot(store: &JsonStore, snapshot: &SaveSnapshot) -> Result<(), St
         "nsfw" => nsfw,
     }
     Ok(())
+}
+
+/// Factory reset: writes every default store and republishes every signal
+/// (`Settings`, snapshots, `uiLanguage`, and the derived shell/game/config
+/// snapshots).
+pub(crate) fn reset_all_stores() -> Result<(), String> {
+    ensure_initialized();
+    let snapshot = SaveSnapshot::default();
+    persist_snapshot(&store(), &snapshot)?;
+    publish_snapshot(&snapshot);
+    Ok(())
+}
+
+/// The TTS voice cache root (`data_dir()/tts-cache`, or the headless isolated
+/// data root when the engine has none).
+pub(crate) fn tts_cache_dir() -> std::path::PathBuf {
+    if let Some(dir) = nsh_core::data_dir() {
+        return dir.join("tts-cache");
+    }
+    let state_dir = store().dir().to_path_buf();
+    let root = state_dir.parent().unwrap_or(state_dir.as_path());
+    root.join("tts-cache")
 }
 
 /// Persists only the stores that changed between `before` and `after`, so a
@@ -1918,11 +1995,42 @@ mod tests {
             field_id: "field_001".to_owned(),
             name: "ライザの家".to_owned(),
         };
-        let snapshot = GameSnapshot::from_parts(&game, "stage_01_001_04", "Ryza’s Home", &location);
+        let snapshot =
+            GameSnapshot::from_parts(&game, "stage_01_001_04", "Ryza’s Home", &location, "en");
         assert_eq!(snapshot.stage_name, "Ryza’s Home", "localized stage name");
         assert_eq!(snapshot.area_id, "area_01", "area id");
         assert_eq!(snapshot.bag_you, "normal", "default bag tier");
         assert_eq!(snapshot.inventory.len(), game.inventory.len(), "inventory");
+        assert_eq!(snapshot.bag_you_cap, 12, "normal bag capacity");
+        assert_eq!(
+            (snapshot.exp_into, snapshot.exp_span),
+            game.exp_into_level(),
+            "exp progress inside the level"
+        );
+    }
+
+    #[test]
+    fn item_snapshots_name_catalog_items_and_fall_back_to_the_id() {
+        let known = ItemStackSnapshot::localized(
+            &ItemStack {
+                id: "emeralia".to_owned(),
+                count: 3,
+            },
+            "ja",
+        );
+        assert_eq!(
+            known.name, "エメラリア草",
+            "canonical name without a catalog"
+        );
+        assert_eq!(known.count, 3);
+        let unknown = ItemStackSnapshot::localized(
+            &ItemStack {
+                id: "mystery".to_owned(),
+                count: 1,
+            },
+            "en",
+        );
+        assert_eq!(unknown.name, "mystery", "unknown ids name themselves");
     }
 
     #[test]

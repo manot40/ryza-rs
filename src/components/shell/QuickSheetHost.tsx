@@ -1,13 +1,18 @@
-// The quick sheets the top bar opens (status, inventory, mode, npc, language).
-// Their real content lands with Tasks 4.3–4.4; this hosts them with a placeholder.
-import { Text } from "nsh";
+// The quick sheets the top bar and world view open (status, inventory, mode,
+// guests, language). One `Sheet` hosts them all; the content follows the last
+// opened kind so it stays put while the sheet animates closed.
+import { activeSheet, closeSheet, shownSheet, type SheetKind } from "../../state/app-state";
 import { t } from "../../i18n";
-import { activeSheet, closeSheet, type SheetKind } from "../../state/app-state";
 import { Sheet } from "../../ui";
+import { InventorySheet } from "../sheets/InventorySheet";
+import { LanguageSheet } from "../sheets/LanguageSheet";
+import { ModeSheet } from "../sheets/ModeSheet";
+import { NpcSheet } from "../sheets/NpcSheet";
+import { StatusSheet } from "../sheets/StatusSheet";
 
 const TITLE: Record<SheetKind, () => string> = {
-  mode: () => t("modesheet.mode"),
-  inv: () => t("shell.gold"),
+  mode: () => t("modesheet.dialogue_mode"),
+  inv: () => t("inventorysheet.inventory"),
   status: () => t("statussheet.adventure_status"),
   npc: () => t("shell.location"),
   lang: () => t("drawer.language"),
@@ -21,9 +26,23 @@ export function QuickSheetHost() {
       onOpenChange={(open) => {
         if (!open) closeSheet();
       }}
-      title={TITLE[activeSheet() ?? "status"]()}
+      title={TITLE[shownSheet()]()}
     >
-      <Text class="text-sm text-muted-foreground">{t("shell.coming_soon")}</Text>
+      <If when={shownSheet() === "status"}>
+        <StatusSheet onClose={closeSheet} />
+      </If>
+      <If when={shownSheet() === "inv"}>
+        <InventorySheet />
+      </If>
+      <If when={shownSheet() === "mode"}>
+        <ModeSheet onClose={closeSheet} />
+      </If>
+      <If when={shownSheet() === "npc"}>
+        <NpcSheet onClose={closeSheet} />
+      </If>
+      <If when={shownSheet() === "lang"}>
+        <LanguageSheet />
+      </If>
     </Sheet>
   );
 }

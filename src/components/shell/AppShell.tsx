@@ -14,6 +14,7 @@ import {
   activeView,
   closeOverlay,
   closeSheet,
+  config,
   drawerOpen,
   setView,
   shell,
@@ -21,7 +22,10 @@ import {
 } from "../../state/app-state";
 import { stage } from "../../state/stage-handle";
 import { renderView } from "../../views/registry";
-import { ConfirmHost } from "./ConfirmHost";
+import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
+import { OverlayHost } from "../overlays/OverlayHost";
+import { ConfettiCanvas } from "../fx/ConfettiCanvas";
+import { FireCanvas } from "../fx/FireCanvas";
 import { Drawer } from "./Drawer";
 import { MobileTabBar } from "./MobileTabBar";
 import { QuickSheetHost } from "./QuickSheetHost";
@@ -33,6 +37,12 @@ import { TopBar } from "./TopBar";
 export const WIDE_BREAKPOINT = 768;
 
 const PASS_THROUGH = { pointerEvents: "box-none" } as const;
+
+/** Resolves the persisted `maxFps` preference to the stage prop (`auto` picks the platform default). */
+function stageMaxFps(raw: string): "60" | "120" | "native" {
+  if (raw === "60" || raw === "120" || raw === "native") return raw;
+  return platform.os === "android" ? "60" : "native";
+}
 
 export function AppShell() {
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
@@ -73,7 +83,7 @@ export function AppShell() {
         poseType={stage.state().poseType}
         hidden={stage.state().hidden}
         interactive={stage.state().interactive}
-        maxFps={platform.os === "android" ? "60" : "native"}
+        maxFps={stageMaxFps(config().maxFps)}
         onVariantMiss={announceVariantMiss}
         onTapZone={() => void RyzaRpg.recordTouch().catch(() => undefined)}
       />
@@ -95,8 +105,11 @@ export function AppShell() {
         <Drawer />
       </If>
       <QuickSheetHost />
+      <OverlayHost />
       <ToastHost />
-      <ConfirmHost />
+      <ConfirmOverlay />
+      <FireCanvas />
+      <ConfettiCanvas />
     </View>
   );
 }

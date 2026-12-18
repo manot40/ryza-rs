@@ -11,7 +11,7 @@ import { Button, Icon } from "../ui";
 import { ViewPanel, Section } from "./ViewPanel";
 import { WorldView } from "./WorldView";
 
-const EMPTY_MAP: WorldMapInfo = {
+export const EMPTY_MAP: WorldMapInfo = {
   available: false,
   areas: [],
   currentStage: "",

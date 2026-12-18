@@ -13,17 +13,18 @@ import { DailyView } from "./DailyView";
 import { HistoryView } from "./HistoryView";
 import { MemoryView } from "./MemoryView";
 import { QuestView } from "./QuestView";
+import { SettingsView } from "./SettingsView";
 import { SkinView } from "./SkinView";
 import { TalkView } from "./TalkView";
 import { WelcomeView } from "./WelcomeView";
 import { WorldMapView } from "./WorldMapView";
 
-// `settings` lands with Task 4.4 and keeps its placeholder until then.
 const registered: Partial<Record<AppView, () => JSX.Element>> = {
   talk: () => <TalkView />,
   world: () => <WorldMapView />,
   quest: () => <QuestView />,
   chara: () => <CharaView />,
+  settings: () => <SettingsView />,
   skin: () => <SkinView />,
   daily: () => <DailyView />,
   welcome: () => <WelcomeView />,

@@ -22,7 +22,7 @@ use crate::state::config::TtsConfig;
 
 use voicebank::asset_rel_path;
 
-pub use cache::{VoiceCache, VoiceCacheError, VoiceCacheKey, normalize_text};
+pub use cache::{VoiceCache, VoiceCacheError, VoiceCacheKey, VoiceCacheStats, normalize_text};
 pub use profiles::{
     EmotionStrategy, SpeechOptionInput, TTS_MODEL_PROFILES, TtsModelProfile, TtsProfileKey,
     profile_for,

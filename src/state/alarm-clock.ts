@@ -4,9 +4,32 @@
 // owner. (Background/OS-scheduled alarms are a platform feature for later.)
 import { cleanup } from "nsh";
 import { RyzaJournal } from "core";
-import { showOverlay } from "./app-state";
+import { showOverlay, type ActiveOverlay } from "./app-state";
 
 const POLL_MS = 15_000;
+/** Snooze length when an alarm does not say. */
+const DEFAULT_SNOOZE_MIN = 5;
+
+type AlarmOverlay = Extract<ActiveOverlay, { kind: "alarm" }>;
+const snoozed = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Raises `alarm` again after its snooze length. Foreground only, like the
+ * checker; snoozing the same alarm twice replaces its pending timer.
+ */
+export function snoozeAlarm(alarm: AlarmOverlay): void {
+  const key = alarm.id ?? alarm.time;
+  const pending = snoozed.get(key);
+  if (pending !== undefined) clearTimeout(pending);
+  const minutes = Math.max(1, alarm.snoozeMin ?? DEFAULT_SNOOZE_MIN);
+  snoozed.set(
+    key,
+    setTimeout(() => {
+      snoozed.delete(key);
+      showOverlay(alarm);
+    }, minutes * 60_000),
+  );
+}
 
 /** Starts the checker for the current owner; returns the check for tests. */
 export function useAlarmClock(now: () => Date = () => new Date()): () => Promise<void> {
@@ -19,7 +42,13 @@ export function useAlarmClock(now: () => Date = () => new Date()): () => Promise
     const first = due[0];
     if (!first) return;
     lastFired = minuteKey;
-    showOverlay({ kind: "alarm", time: first.time, alarmType: first.alarmType });
+    showOverlay({
+      kind: "alarm",
+      id: first.id,
+      time: first.time,
+      alarmType: first.alarmType,
+      snoozeMin: first.snoozeMin ?? undefined,
+    });
   };
   // Check right away too: an alarm a few seconds before the next minute
   // boundary would otherwise be missed until the first poll.

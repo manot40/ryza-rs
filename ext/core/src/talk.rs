@@ -719,6 +719,13 @@ pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
     })
 }
 
+/// Returns the live mixer control only if an output device is already open;
+/// never opens the device. Settings volume changes use this so saving an
+/// audio tab does not start hardware.
+pub(crate) fn live_mixer_control() -> Option<Arc<MixerControl>> {
+    MIXER.with(|cell| cell.borrow().as_ref().map(AudioMixer::control))
+}
+
 /// The Voice-bus output, opening the default device on first use.
 fn voice_output(mode: &str) -> Option<SpeechOutput> {
     let control = mixer_control()?;
@@ -814,6 +821,17 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         sink,
     });
     accepted
+}
+
+/// Speaks a one-off settings test line on the Voice bus, interrupting any
+/// active speech. Returns `false` when voice is off or no output/runtime is
+/// available.
+pub(crate) fn speak_test_line(text: &str) -> bool {
+    stop_active_speech();
+    enqueue_sentence(
+        &format!("test-{}", now_ms()),
+        TtsSentence::new(0, text, None),
+    )
 }
 
 // --- NSH module ---------------------------------------------------------------

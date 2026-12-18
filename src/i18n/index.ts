@@ -3,7 +3,7 @@
 import { availableLocales, setLocale, t, type TranslationKey } from "nsh/i18n";
 import { RyzaCore } from "core";
 
-export { availableLocales, t };
+export { availableLocales, setLocale, t };
 
 /**
  * Switches the UI catalog and persists the choice in Rust-owned state.

@@ -1,7 +1,7 @@
 // Persistent, collapsible navigation of the wide (desktop) layout: every route.
 import { Text, View } from "nsh";
 import { t } from "../../i18n";
-import { activeView, setView, sideMenuCollapsed, VIEWS, type AppView } from "../../state/app-state";
+import { activeView, openSheet, setView, sideMenuCollapsed, VIEWS, type AppView } from "../../state/app-state";
 import { Button, Icon } from "../../ui";
 import { NAV } from "./nav";
 
@@ -42,6 +42,17 @@ export function SideMenu() {
         </If>
       </View>
       <View class="flex-1 gap-1">{VIEWS.map((view) => <Row view={view} />)}</View>
+      <Button
+        testID="nav-language"
+        accessibilityLabel={t("drawer.language")}
+        class="w-full justify-start"
+        onPress={() => openSheet("lang")}
+      >
+        <Icon name="languages" color="sidebar-foreground" />
+        <If when={!sideMenuCollapsed()}>
+          <Text class="line-clamp-1 text-sm font-medium text-sidebar-foreground">{t("drawer.language")}</Text>
+        </If>
+      </Button>
       <Button
         testID="side-menu-toggle"
         accessibilityLabel={sideMenuCollapsed() ? t("shell.expand_menu") : t("shell.collapse_menu")}

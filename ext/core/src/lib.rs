@@ -11,6 +11,7 @@ pub mod dev_config;
 pub mod journal;
 pub mod nsh_exports;
 pub mod rpg;
+pub mod settings;
 pub mod state;
 pub mod storage;
 pub mod talk;
@@ -27,6 +28,7 @@ fn native(registry: &mut Registry) {
     registry.module::<talk::RyzaTalk>();
     registry.module::<rpg::RyzaRpg>();
     registry.module::<journal::RyzaJournal>();
+    registry.module::<settings::RyzaSettings>();
     registry.fake("ryza-audio", std::sync::Arc::new(audio::HeadlessAudio));
 }
 

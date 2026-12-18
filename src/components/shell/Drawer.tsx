@@ -2,7 +2,7 @@
 // Welcome) for the narrow layout.
 import { Text } from "nsh";
 import { t } from "../../i18n";
-import { activeView, drawerOpen, SECONDARY_VIEWS, setView } from "../../state/app-state";
+import { activeView, drawerOpen, openLanguageSheet, SECONDARY_VIEWS, setView } from "../../state/app-state";
 import { Button, Icon, Sheet } from "../../ui";
 import { NAV } from "./nav";
 
@@ -26,6 +26,15 @@ export function Drawer() {
           <Text class="text-sm font-medium text-foreground">{NAV[view].label()}</Text>
         </Button>
       ))}
+      <Button
+        testID="drawer-language"
+        accessibilityLabel={t("drawer.language")}
+        class="w-full justify-start"
+        onPress={openLanguageSheet}
+      >
+        <Icon name="languages" color="foreground" />
+        <Text class="text-sm font-medium text-foreground">{t("drawer.language")}</Text>
+      </Button>
     </Sheet>
   );
 }

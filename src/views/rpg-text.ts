@@ -4,6 +4,7 @@ import type { DailyDayInfo, QuestClaim } from "core";
 import { RyzaRpg } from "core";
 import { t } from "../i18n";
 import { showOverlay } from "../state/app-state";
+import { triggerConfetti } from "../state/fx";
 import { errorCode } from "../state/live-query";
 import { toast } from "../state/toast";
 
@@ -62,10 +63,12 @@ export function dailyRewardText(day: DailyDayInfo): string {
 export function celebrateQuest(claim: QuestClaim): void {
   void RyzaRpg.playSfx("quest_clear");
   void RyzaRpg.playWellDone();
+  triggerConfetti();
   showOverlay({
     kind: "questClear",
     title: claim.title,
     praise: t("questclearoverlay.incredible_job_another_adventure_well_spent"),
+    rewardSummary: `${t("questview.0_exp", { p0: claim.exp })} · ${t("questview.0_g", { p0: claim.money })}`,
   });
   toast.show(t("gamecontent.cleared_0_1_exp_2_g", { p0: claim.title, p1: claim.exp, p2: claim.money }));
   if (claim.sailed) toast.show(t("gamecontent.you_sailed_the_world_map_is_open"));

@@ -432,6 +432,10 @@ pub struct AppConfig {
     pub flow_speed: f64,
     /// Cheat mode (unlimited stamina/money).
     pub cheat: bool,
+    /// Frame-rate cap preference (`auto`, `60`, `120`, `native`).
+    pub max_fps: String,
+    /// Force the Android low-RAM 2048px texture cap.
+    pub low_ram_texture_cap: bool,
 }
 
 impl Default for AppConfig {
@@ -456,6 +460,8 @@ impl Default for AppConfig {
             time_mode: "real".to_owned(),
             flow_speed: 60.0,
             cheat: false,
+            max_fps: "auto".to_owned(),
+            low_ram_texture_cap: false,
         }
     }
 }

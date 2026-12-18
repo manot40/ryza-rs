@@ -92,6 +92,15 @@ pub enum RpgError {
     /// The posture id is not one the stage knows.
     #[error("invalid-posture")]
     InvalidPosture,
+    /// The conversation mode id is not one of [`MODES`].
+    #[error("invalid-mode")]
+    InvalidMode,
+    /// The output style id is not one of [`STYLES`].
+    #[error("invalid-style")]
+    InvalidStyle,
+    /// Onboarding needs a non-empty player name.
+    #[error("empty-name")]
+    EmptyName,
 }
 
 impl From<RpgError> for String {
@@ -1071,6 +1080,88 @@ pub fn set_posture(stores: &mut SaveSnapshot, posture: &str) -> Result<(), RpgEr
     Ok(())
 }
 
+/// Conversation modes the mode sheet offers (`legacy/.../ModeSheet.svelte`).
+pub const MODES: [&str; 4] = ["chat", "story", "immersive", "asmr"];
+/// Output styles: spoken replies or text only.
+pub const STYLES: [&str; 2] = ["voice", "text"];
+
+/// Sets the conversation mode.
+///
+/// # Errors
+///
+/// [`RpgError::InvalidMode`] for an id outside [`MODES`].
+pub fn set_mode(stores: &mut SaveSnapshot, mode: &str) -> Result<(), RpgError> {
+    let mode = mode.trim();
+    if !MODES.contains(&mode) {
+        return Err(RpgError::InvalidMode);
+    }
+    mode.clone_into(&mut stores.settings.state.mode);
+    Ok(())
+}
+
+/// Sets the output style (`voice` or `text`).
+///
+/// # Errors
+///
+/// [`RpgError::InvalidStyle`] for an id outside [`STYLES`].
+pub fn set_style(stores: &mut SaveSnapshot, style: &str) -> Result<(), RpgError> {
+    let style = style.trim();
+    if !STYLES.contains(&style) {
+        return Err(RpgError::InvalidStyle);
+    }
+    style.clone_into(&mut stores.settings.state.style);
+    Ok(())
+}
+
+/// What the onboarding wizard collects.
+///
+/// Modernized from legacy's nine-question flow (`OnboardingOverlay.svelte`):
+/// the name and how Ryza should address the player are required for her
+/// prompts; interests are free text. Everything else stays editable in
+/// Settings and the character view.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct OnboardingInput {
+    /// Player display name (required).
+    pub name: String,
+    /// How Ryza addresses the player; the name when blank.
+    pub call_me: String,
+    /// Interests and hobbies, free text (may be empty).
+    pub interests: String,
+}
+
+/// Saves the onboarding answers into the profile and persona and marks the
+/// onboarding finished.
+///
+/// # Errors
+///
+/// [`RpgError::EmptyName`] when the name is blank.
+pub fn complete_onboarding(
+    stores: &mut SaveSnapshot,
+    input: &OnboardingInput,
+) -> Result<(), RpgError> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(RpgError::EmptyName);
+    }
+    let call_me = input.call_me.trim();
+    name.clone_into(&mut stores.settings.profile.name);
+    (if call_me.is_empty() { name } else { call_me })
+        .clone_into(&mut stores.settings.chara.call_me);
+    input
+        .interests
+        .trim()
+        .clone_into(&mut stores.settings.profile.interest);
+    stores.settings.state.onboarding_done = true;
+    stores.onboarding.skip();
+    Ok(())
+}
+
+/// Skips the onboarding without saving answers.
+pub fn skip_onboarding(stores: &mut SaveSnapshot) {
+    stores.settings.state.onboarding_done = true;
+    stores.onboarding.skip();
+}
+
 /// One row of `_index/skins.json`.
 #[derive(Debug, Clone, Default, Deserialize)]
 struct SkinRow {
@@ -1426,6 +1517,48 @@ impl RyzaRpg {
     /// then unchanged.
     pub fn set_posture(posture: String, _cx: &mut ModuleCx) -> Result<(), String> {
         transact(|stores| set_posture(stores, &posture).map_err(String::from))
+    }
+
+    /// Sets the conversation mode (`chat`, `story`, `immersive` or `asmr`); the shell snapshot republishes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `invalid-mode`, or a storage error; the live state is
+    /// then unchanged.
+    pub fn set_mode(mode: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        transact(|stores| set_mode(stores, &mode).map_err(String::from))
+    }
+
+    /// Sets the output style (`voice` or `text`); the config snapshot republishes.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `invalid-style`, or a storage error; the live state is
+    /// then unchanged.
+    pub fn set_style(style: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        transact(|stores| set_style(stores, &style).map_err(String::from))
+    }
+
+    /// Finishes onboarding: saves the player's name, how Ryza addresses them and their interests, and marks onboarding done. Persists and republishes the config and onboarding snapshots.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `empty-name`, or a storage error; the live state is then
+    /// unchanged.
+    pub fn complete_onboarding(input: OnboardingInput, _cx: &mut ModuleCx) -> Result<(), String> {
+        transact(|stores| complete_onboarding(stores, &input).map_err(String::from))
+    }
+
+    /// Skips onboarding without saving answers and marks it done.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with a storage error; the live state is then unchanged.
+    pub fn skip_onboarding(_cx: &mut ModuleCx) -> Result<(), String> {
+        transact(|stores| {
+            skip_onboarding(stores);
+            Ok(())
+        })
     }
 
     /// Plays UI sound `name` (`quest_clear`, `skin_change`, `touch_start`) on the SFX bus. Resolves `false` when the clip or an audio output is unavailable.

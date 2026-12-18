@@ -64,20 +64,56 @@ export function setView(next: AppView): void {
 
 export type SheetKind = "mode" | "inv" | "status" | "npc" | "lang";
 const sheet = signal<SheetKind | null>(null);
+const lastSheet = signal<SheetKind>("status");
 /** The quick sheet open over the shell, if any (reactive). */
 export const activeSheet: Accessor<SheetKind | null> = sheet;
+/** The last quick sheet opened; its content stays while the sheet animates closed (reactive). */
+export const shownSheet: Accessor<SheetKind> = lastSheet;
 export function openSheet(kind: SheetKind): void {
-  sheet.set(kind);
+  batch(() => {
+    if (kind !== "npc") npcFocus.set(null);
+    lastSheet.set(kind);
+    sheet.set(kind);
+  });
 }
 export function closeSheet(): void {
   sheet.set(null);
 }
 
-/** Full-screen moments that interrupt the shell (rendered by the views that own them). */
+/** Closes the drawer and opens the language sheet over the shell. */
+export function openLanguageSheet(): void {
+  batch(() => {
+    drawerOpen.set(false);
+    openSheet("lang");
+  });
+}
+
+/** What the guests sheet shows: a stage's guests, optionally with one highlighted. */
+export interface NpcFocus {
+  stageId: string;
+  /** The guest whose badge was tapped, if any. */
+  npcId?: string;
+}
+const npcFocus = signal<NpcFocus | null>(null);
+/** The stage the guests sheet was opened for; `null` means the current stage (reactive). */
+export const activeNpc: Accessor<NpcFocus | null> = npcFocus;
+/** Opens the guests sheet for `stageId` (and highlights `npcId`). */
+export function openNpcSheet(stageId: string, npcId?: string): void {
+  batch(() => {
+    npcFocus.set({ stageId, npcId });
+    lastSheet.set("npc");
+    sheet.set("npc");
+  });
+}
+
+/** Full-screen moments that interrupt the shell (rendered by `OverlayHost`). */
 export type ActiveOverlay =
+  | { kind: "title" }
+  | { kind: "prologue" }
+  | { kind: "onboarding" }
   | { kind: "faint" }
-  | { kind: "alarm"; time: string; alarmType: string }
-  | { kind: "questClear"; title: string; praise?: string };
+  | { kind: "alarm"; id?: string; time: string; alarmType: string; snoozeMin?: number }
+  | { kind: "questClear"; heading?: string; title: string; praise?: string; rewardSummary?: string };
 const overlay = signal<ActiveOverlay | null>(null);
 export const activeOverlay: Accessor<ActiveOverlay | null> = overlay;
 export function showOverlay(next: ActiveOverlay): void {
@@ -145,6 +181,12 @@ const configState = rustState<ConfigSnapshot>({
   timeMode: "real",
   flowSpeed: 1,
   cheat: false,
+  maxFps: "auto",
+  lowRamTextureCap: false,
+  voiceLang: "auto",
+  llmLang: "auto",
+  ttsLang: "auto",
+  memoryEnabled: true,
   bgmVolume: 0,
   ambientVolume: 0,
   voiceVolume: 0,
@@ -164,9 +206,13 @@ const gameState = rustState<GameSnapshot>({
   money: 0,
   level: 1,
   expTotal: 0,
+  expInto: 0,
+  expSpan: 1,
   sailed: false,
   bagYou: "normal",
   bagRyza: "normal",
+  bagYouCap: 12,
+  bagRyzaCap: 12,
   inventory: [],
   ryzaInventory: [],
   metCharas: [],

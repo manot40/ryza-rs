@@ -5,6 +5,7 @@ import { Dialog as BaseDialog } from "nsh/base";
 
 /** A modal over the window; the footer holds `Button`s, Cancel first. */
 export function Dialog(props: {
+  testID?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -15,6 +16,7 @@ export function Dialog(props: {
 }) {
   return (
     <BaseDialog
+      testID={props.testID}
       open={props.open}
       onOpenChange={(event) => props.onOpenChange(event.open)}
       accessibilityLabel={props.title}

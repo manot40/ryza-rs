@@ -420,3 +420,72 @@ fn stage_skin_follows_the_posture_when_the_rig_exists() {
         "crf_skn_002_0001"
     );
 }
+
+#[test]
+fn mode_and_style_accept_only_known_ids() {
+    let mut stores = stores();
+    set_mode(&mut stores, "story").expect("story is a mode");
+    assert_eq!(stores.settings.state.mode, "story");
+    assert_eq!(
+        set_mode(&mut stores, "battle"),
+        Err(RpgError::InvalidMode),
+        "unknown modes are refused"
+    );
+    assert_eq!(
+        stores.settings.state.mode, "story",
+        "refusal keeps the mode"
+    );
+    set_style(&mut stores, "text").expect("text is a style");
+    assert_eq!(stores.settings.state.style, "text");
+    assert_eq!(set_style(&mut stores, "sign"), Err(RpgError::InvalidStyle));
+}
+
+#[test]
+fn completing_onboarding_saves_the_profile_and_marks_it_done() {
+    let mut stores = stores();
+    let input = OnboardingInput {
+        name: "  Kevin ".to_owned(),
+        call_me: " Kev ".to_owned(),
+        interests: " baking, fishing ".to_owned(),
+    };
+    complete_onboarding(&mut stores, &input).expect("complete");
+    assert_eq!(stores.settings.profile.name, "Kevin");
+    assert_eq!(stores.settings.chara.call_me, "Kev");
+    assert_eq!(stores.settings.profile.interest, "baking, fishing");
+    assert!(stores.settings.state.onboarding_done);
+    assert!(stores.onboarding.done, "the onboarding store finishes too");
+}
+
+#[test]
+fn onboarding_call_me_falls_back_to_the_name_and_the_name_is_required() {
+    let mut stores = stores();
+    let blank = OnboardingInput {
+        name: "   ".to_owned(),
+        ..OnboardingInput::default()
+    };
+    assert_eq!(
+        complete_onboarding(&mut stores, &blank),
+        Err(RpgError::EmptyName)
+    );
+    assert!(
+        !stores.settings.state.onboarding_done,
+        "refusal saves nothing"
+    );
+
+    let named = OnboardingInput {
+        name: "Kevin".to_owned(),
+        ..OnboardingInput::default()
+    };
+    complete_onboarding(&mut stores, &named).expect("complete");
+    assert_eq!(stores.settings.chara.call_me, "Kevin");
+}
+
+#[test]
+fn skipping_onboarding_finishes_without_touching_the_profile() {
+    let mut stores = stores();
+    let name_before = stores.settings.profile.name.clone();
+    skip_onboarding(&mut stores);
+    assert!(stores.settings.state.onboarding_done);
+    assert!(stores.onboarding.done);
+    assert_eq!(stores.settings.profile.name, name_before);
+}

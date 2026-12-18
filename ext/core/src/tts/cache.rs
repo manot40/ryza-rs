@@ -90,6 +90,19 @@ fn update_field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+/// Aggregate size of the on-disk voice cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VoiceCacheStats {
+    /// Number of cached `*.audio` entries.
+    pub entry_count: u64,
+    /// Total bytes of those entries.
+    pub total_bytes: u64,
+}
+
+fn is_audio_entry(entry: &std::fs::DirEntry) -> bool {
+    entry.file_name().to_string_lossy().ends_with(".audio")
+}
+
 /// Disk cache rooted at `cache_dir()/voice/`.
 #[derive(Debug, Clone)]
 pub struct VoiceCache {
@@ -186,6 +199,84 @@ impl VoiceCache {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(source) => Err(VoiceCacheError::Io { path, source }),
         }
+    }
+
+    /// Counts cached `*.audio` entries and sums their sizes. A missing cache
+    /// directory reports `0` entries and `0` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceCacheError::Io`] when the cache directory or an entry
+    /// cannot be read.
+    pub fn stats(&self) -> VoiceCacheResult<VoiceCacheStats> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(VoiceCacheStats::default());
+            }
+            Err(source) => {
+                return Err(VoiceCacheError::Io {
+                    path: self.dir.clone(),
+                    source,
+                });
+            }
+        };
+        let mut stats = VoiceCacheStats::default();
+        for entry in entries {
+            let entry = entry.map_err(|source| VoiceCacheError::Io {
+                path: self.dir.clone(),
+                source,
+            })?;
+            if !is_audio_entry(&entry) {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = entry
+                .metadata()
+                .map_err(|source| VoiceCacheError::Io { path, source })?;
+            if metadata.is_file() {
+                stats.entry_count += 1;
+                stats.total_bytes += metadata.len();
+            }
+        }
+        Ok(stats)
+    }
+
+    /// Deletes every cached `*.audio` entry and returns how many files were
+    /// removed. A missing cache directory removes `0` files.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceCacheError::Io`] when the cache directory or an entry
+    /// cannot be read, or an entry cannot be removed.
+    pub fn clear(&self) -> VoiceCacheResult<u64> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(source) => {
+                return Err(VoiceCacheError::Io {
+                    path: self.dir.clone(),
+                    source,
+                });
+            }
+        };
+        let mut removed = 0_u64;
+        for entry in entries {
+            let entry = entry.map_err(|source| VoiceCacheError::Io {
+                path: self.dir.clone(),
+                source,
+            })?;
+            if !is_audio_entry(&entry) {
+                continue;
+            }
+            let path = entry.path();
+            match std::fs::remove_file(&path) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(VoiceCacheError::Io { path, source }),
+            }
+        }
+        Ok(removed)
     }
 }
 

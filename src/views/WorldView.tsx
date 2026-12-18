@@ -4,7 +4,8 @@
 import { Text, View, type Accessor } from "nsh";
 import { RyzaRpg, type GuestInfo, type StageInfo, type WorldMapInfo } from "core";
 import { t } from "../i18n";
-import { openSheet, setView } from "../state/app-state";
+import { openNpcSheet, setView, showOverlay } from "../state/app-state";
+import { errorCode } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
 import { toastRejection } from "./rpg-text";
@@ -25,23 +26,20 @@ function travel(stage: StageInfo): void {
       if (result.questReady) toast.show(t("rpg.quest_goal_reached"));
       setView("talk");
     })
-    .catch(toastRejection);
+    .catch((error: unknown) => {
+      toastRejection(error);
+      if (errorCode(error) === "no-stamina") showOverlay({ kind: "faint" });
+    });
 }
 
-function GuestBadge(props: { guest: GuestInfo; here: boolean }) {
+function GuestBadge(props: { guest: GuestInfo; stageId: string }) {
   return (
     <Button
       testID={`guest-${props.guest.id}`}
       size="sm"
       variant="outline"
       accessibilityLabel={props.guest.name}
-      onPress={() => {
-        if (props.here) {
-          openSheet("npc");
-        } else {
-          toast.show(props.guest.met ? props.guest.name : `${props.guest.name} · ${t("npcsheet.unmet")}`);
-        }
-      }}
+      onPress={() => openNpcSheet(props.stageId, props.guest.id)}
     >
       <Icon name="users" size={12} color={props.guest.met ? "leaf" : "muted-foreground"} />
       <Text class="text-xs text-card-foreground">{props.guest.name}</Text>
@@ -83,7 +81,7 @@ export function WorldView(props: WorldViewProps) {
                   <If when={stage().guests.length > 0}>
                     <View class="flex-row flex-wrap gap-1">
                       <Each of={stage().guests} key={(guest) => guest.id}>
-                        {(guest) => <GuestBadge guest={guest()} here={stage().current} />}
+                        {(guest) => <GuestBadge guest={guest()} stageId={stage().id} />}
                       </Each>
                     </View>
                   </If>

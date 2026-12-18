@@ -4,7 +4,8 @@
 import { Text, View } from "nsh";
 import { RyzaRpg, type WelcomeBoard } from "core";
 import { t } from "../i18n";
-import { game, setView, welcome, type AppView } from "../state/app-state";
+import { game, setView, showOverlay, welcome, type AppView } from "../state/app-state";
+import { triggerConfetti } from "../state/fx";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
@@ -40,7 +41,15 @@ export function WelcomeView() {
     void RyzaRpg.claimWelcome(groupId)
       .then((result) => {
         void RyzaRpg.playSfx("quest_clear");
-        toast.show(t("welcomeview.claimed_0_gold_1_exp", { p0: result.money, p1: result.exp }));
+        const reward = t("welcomeview.claimed_0_gold_1_exp", { p0: result.money, p1: result.exp });
+        toast.show(reward);
+        triggerConfetti();
+        showOverlay({
+          kind: "questClear",
+          heading: t("dailyview.claimed"),
+          title: t("drawer.welcome_missions"),
+          rewardSummary: reward,
+        });
       })
       .catch(toastRejection);
   };
