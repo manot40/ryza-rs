@@ -72,8 +72,7 @@ impl Settings {
 
     /// One-time fixes for saves written by older builds: strip the
     /// posture suffix from bundled skin ids (imported `.crf` ids stay
-    /// verbatim), and reset an un-migrated posture
-    /// to standing exactly once.
+    /// verbatim) and reset an un-migrated posture to standing exactly once.
     pub fn apply_migrations(&mut self) {
         // The outfit id is always a prefix of the skin id.
         let outfit_len = outfit_id(&self.state.skin).len();
@@ -213,20 +212,20 @@ impl Default for SttConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TtsConfig {
-    /// Active provider id.
+    /// Active provider id (`openai`, `qwen`, `fish`, `voicevox`, `aivis`).
     pub provider: String,
-    /// Provider style (`default`).
-    pub provider_style: String,
+    /// OpenAI-compatible wire protocol flavor (`auto`, `audio-cpp`, `speech`, `chat-audio`).
+    pub wire_style: String,
     /// Primary base URL.
     pub base_url: String,
     /// API key.
     pub api_key: String,
     /// Voice mode (`clone`, `preset`, `off`).
     pub mode: String,
-    /// Cloned-voice model.
-    pub model_clone: String,
-    /// Preset-voice model.
-    pub model_preset: String,
+    /// Model id for the OpenAI-compatible provider.
+    pub model: String,
+    /// Cached model family reported by `/models` (for example `irodori_tts_v5`).
+    pub model_family: String,
     /// Preset voice name.
     pub preset_voice: String,
     /// Reference audio path for cloning.
@@ -265,12 +264,12 @@ impl Default for TtsConfig {
     fn default() -> Self {
         Self {
             provider: "openai".to_owned(),
-            provider_style: "default".to_owned(),
+            wire_style: "auto".to_owned(),
             base_url: String::new(),
             api_key: String::new(),
             mode: "clone".to_owned(),
-            model_clone: "voice-clone-model".to_owned(),
-            model_preset: "tts-model".to_owned(),
+            model: String::new(),
+            model_family: String::new(),
             preset_voice: "Chloe".to_owned(),
             reference: "assets/voice/ryza_wav/prologue_08.wav".to_owned(),
             style_hint: "明るく元気な若い女性の声。親しみやすい口調で。".to_owned(),

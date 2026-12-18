@@ -26,6 +26,7 @@ use crate::state::quests::QuestState;
 use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::WorldHierarchy;
 use crate::storage::JsonStore;
+use crate::tts::{ProbedTtsModel, TtsProbeResult, probe_openai_tts_models};
 use crate::{RyzaSaveBundle, SaveSnapshot};
 
 /// One inventory stack.
@@ -683,6 +684,45 @@ impl From<&OnboardingState> for OnboardingSnapshot {
     }
 }
 
+/// One model entry reported by an OpenAI-compatible `/models` endpoint.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct TtsProbedModelSnapshot {
+    /// Model id.
+    pub id: String,
+    /// `owned_by` reported by the server, if any.
+    pub owned_by: Option<String>,
+    /// Model family reported by the server (for example `irodori_tts_v5`), if any.
+    pub family: Option<String>,
+}
+
+impl From<&ProbedTtsModel> for TtsProbedModelSnapshot {
+    fn from(model: &ProbedTtsModel) -> Self {
+        Self {
+            id: model.id.clone(),
+            owned_by: model.owned_by.clone(),
+            family: model.family.clone(),
+        }
+    }
+}
+
+/// Result of probing an OpenAI-compatible `/models` endpoint.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct TtsProbeSnapshot {
+    /// Models advertised by the endpoint.
+    pub models: Vec<TtsProbedModelSnapshot>,
+    /// Detected wire style (`audio-cpp` or `auto`).
+    pub detected_wire_style: String,
+}
+
+impl From<&TtsProbeResult> for TtsProbeSnapshot {
+    fn from(result: &TtsProbeResult) -> Self {
+        Self {
+            models: result.models.iter().map(Into::into).collect(),
+            detected_wire_style: result.detected_wire_style.as_str().to_owned(),
+        }
+    }
+}
+
 /// Collection length or index as a JS-safe `u32` (saturating).
 fn count_u32(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
@@ -1256,6 +1296,22 @@ impl RyzaCore {
     pub fn nsfw_state(_cx: &mut ModuleCx) -> Signal<NsfwSnapshot> {
         ensure_initialized();
         global::<NsfwSnapshot>()
+    }
+
+    /// Lists the models exposed by an `OpenAI`-compatible `/models` endpoint and detects whether it speaks audio.cpp's wire format (`audio-cpp`) or the standard `OpenAI` shape (`auto`).
+    ///
+    /// # Errors
+    ///
+    /// Rejects when the base URL is empty, a non-local endpoint has a blank API
+    /// key, or the request or response fails.
+    pub async fn probe_tts_models(
+        base_url: String,
+        api_key: String,
+    ) -> Result<TtsProbeSnapshot, String> {
+        probe_openai_tts_models(&base_url, &api_key)
+            .await
+            .map(|result| TtsProbeSnapshot::from(&result))
+            .map_err(|error| error.to_string())
     }
 
     /// Spends stamina (no-op under cheat), persists, and resolves with

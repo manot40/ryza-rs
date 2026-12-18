@@ -16,8 +16,7 @@
 //! [tts]
 //! base_url = "https://example.invalid/v1"
 //! api_key = ""
-//! model_clone = "your-clone-model"
-//! model_preset = "your-preset-model"
+//! model = "your-tts-model"
 //! reference = "assets/voice/ryza_wav/prologue_08.wav"
 //! ```
 
@@ -69,9 +68,7 @@ struct DevTts {
     #[serde(default)]
     api_key: String,
     #[serde(default)]
-    model_clone: String,
-    #[serde(default)]
-    model_preset: String,
+    model: String,
     #[serde(default)]
     reference: String,
 }
@@ -122,12 +119,8 @@ fn seed_into(settings: &mut Settings, file: &DevFile) -> usize {
                 settings.tts.api_key = tts.api_key.clone();
                 seeded += 1;
             }
-            if !tts.model_clone.is_empty() {
-                settings.tts.model_clone = tts.model_clone.clone();
-                seeded += 1;
-            }
-            if !tts.model_preset.is_empty() {
-                settings.tts.model_preset = tts.model_preset.clone();
+            if !tts.model.is_empty() {
+                settings.tts.model.clone_from(&tts.model);
                 seeded += 1;
             }
             if !tts.reference.is_empty() {
@@ -193,8 +186,7 @@ temperature = 0.5
 [tts]
 base_url = "https://tts.example.com/v1"
 api_key = "tts-key"
-model_clone = "clone-x"
-model_preset = "preset-y"
+model = "tts-x"
 reference = "assets/voice/ref.wav"
 "#;
 
@@ -202,10 +194,10 @@ reference = "assets/voice/ref.wav"
     fn seeds_llm_and_tts_into_empty_settings() {
         let mut settings = Settings::default();
         let seeded = seed_from_toml(&mut settings, SAMPLE).expect("seed");
-        assert_eq!(seeded, 9);
+        assert_eq!(seeded, 8);
         assert_eq!(settings.llm.model, "dev-model");
         assert_eq!(settings.llm.api_key, "sk-dev");
-        assert_eq!(settings.tts.model_clone, "clone-x");
+        assert_eq!(settings.tts.model, "tts-x");
     }
 
     #[test]
@@ -216,14 +208,27 @@ reference = "assets/voice/ref.wav"
         settings.llm.model = "keep-me".to_owned();
         let seeded = seed_from_toml(&mut settings, SAMPLE).expect("seed");
         assert_eq!(settings.llm.model, "keep-me");
-        // Only TTS fields seed (5).
-        assert_eq!(seeded, 5);
+        // Only TTS fields seed (4).
+        assert_eq!(seeded, 4);
     }
 
     #[test]
     fn invalid_toml_is_an_error_not_a_panic() {
         let mut settings = Settings::default();
         assert!(seed_from_toml(&mut settings, "[llm\n").is_err());
+    }
+
+    #[test]
+    fn seeds_unified_tts_model_field() {
+        let mut settings = Settings::default();
+        let seeded = seed_from_toml(
+            &mut settings,
+            "[tts]\nbase_url = \"http://127.0.0.1:8080/v1\"\napi_key = \"\"\nmodel = \"irodori-tts-v5\"\n",
+        )
+        .expect("seed");
+        assert_eq!(seeded, 2);
+        assert_eq!(settings.tts.base_url, "http://127.0.0.1:8080/v1");
+        assert_eq!(settings.tts.model, "irodori-tts-v5");
     }
 
     #[test]

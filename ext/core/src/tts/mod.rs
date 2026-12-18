@@ -7,6 +7,7 @@
 //! plays).
 
 pub mod cache;
+pub mod profiles;
 pub mod voicebank;
 
 use std::collections::BTreeMap;
@@ -22,6 +23,10 @@ use crate::state::config::TtsConfig;
 use voicebank::asset_rel_path;
 
 pub use cache::{VoiceCache, VoiceCacheError, VoiceCacheKey, normalize_text};
+pub use profiles::{
+    EmotionStrategy, SpeechOptionInput, TTS_MODEL_PROFILES, TtsModelProfile, TtsProfileKey,
+    profile_for,
+};
 pub use voicebank::{
     LoadedVoiceClip, RECORDED_VOICE_LOCALES, VoiceBank, VoiceBankError, VoiceBankIndex,
     VoiceLocaleConfig, load_clip, load_envelope, parse_envelope_json, prologue_path,
@@ -45,6 +50,9 @@ pub const FISH_LEGACY_DEFAULT_MODEL: &str = "fishaudio-s21pro-flash";
 
 /// Default HTTP timeout for synthesis requests (legacy uses 180 s).
 pub const DEFAULT_TTS_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Default HTTP timeout for `GET /models` probing.
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// TTS failures.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -85,6 +93,193 @@ pub enum TtsError {
 
 /// Result alias for TTS operations.
 pub type TtsResult<T> = Result<T, TtsError>;
+
+// --- Wire styles & endpoint probing -----------------------------------------
+
+/// Wire protocol flavor of an `OpenAI`-compatible TTS endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TtsWireStyle {
+    /// Resolve from the model id / family heuristic.
+    #[default]
+    Auto,
+    /// `audio.cpp` server (`/audio/speech` with `options` and `voice_ref`).
+    AudioCpp,
+    /// Standard `OpenAI` `/audio/speech`.
+    Speech,
+    /// `OpenAI` chat-completions audio (`/chat/completions`).
+    ChatAudio,
+}
+
+impl TtsWireStyle {
+    /// Parses a configured wire-style string; blank or unknown values become
+    /// [`TtsWireStyle::Auto`].
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "audio-cpp" => Self::AudioCpp,
+            "speech" => Self::Speech,
+            "chat-audio" => Self::ChatAudio,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Canonical config/TSX string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::AudioCpp => "audio-cpp",
+            Self::Speech => "speech",
+            Self::ChatAudio => "chat-audio",
+        }
+    }
+}
+
+/// One model entry returned by an OpenAI-compatible `/models` endpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbedTtsModel {
+    /// Model id.
+    pub id: String,
+    /// `owned_by` reported by the server, if any.
+    pub owned_by: Option<String>,
+    /// Cached model family (for example `irodori_tts_v5`), if any.
+    pub family: Option<String>,
+}
+
+/// Result of probing an OpenAI-compatible `/models` endpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TtsProbeResult {
+    /// Listed models.
+    pub models: Vec<ProbedTtsModel>,
+    /// Detected wire style (`AudioCpp` for `audio.cpp` servers, else `Auto`).
+    pub detected_wire_style: TtsWireStyle,
+}
+
+/// Whether `base_url` is a loopback/local-host endpoint that may omit an API
+/// key: `localhost`, `127.0.0.1`, `[::1]` or `*.local`.
+#[must_use]
+pub fn is_local_endpoint(base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    let authority = trimmed
+        .split_once("://")
+        .map_or(trimmed, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let host = host.trim().to_ascii_lowercase();
+    host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".local")
+}
+
+fn non_empty_string(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Parses an OpenAI-compatible `/models` response (`{ data: [...] }` or
+/// `{ models: [...] }`). `detected_wire_style` is [`TtsWireStyle::AudioCpp`]
+/// when any model has `owned_by == "engine"` or a non-empty `family`, else
+/// [`TtsWireStyle::Auto`].
+#[must_use]
+pub fn parse_openai_tts_models(json: &Value) -> TtsProbeResult {
+    let entries = json
+        .get("data")
+        .and_then(Value::as_array)
+        .or_else(|| json.get("models").and_then(Value::as_array));
+    let mut models = Vec::new();
+    if let Some(entries) = entries {
+        for entry in entries {
+            let Some(id) = entry
+                .get("id")
+                .and_then(Value::as_str)
+                .or_else(|| entry.get("name").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            models.push(ProbedTtsModel {
+                id: id.to_owned(),
+                owned_by: non_empty_string(entry.get("owned_by").and_then(Value::as_str)),
+                family: non_empty_string(entry.get("family").and_then(Value::as_str)),
+            });
+        }
+    }
+    let audio_cpp = models.iter().any(|model| {
+        model
+            .owned_by
+            .as_deref()
+            .is_some_and(|owner| owner.eq_ignore_ascii_case("engine"))
+            || model.family.is_some()
+    });
+    TtsProbeResult {
+        models,
+        detected_wire_style: if audio_cpp {
+            TtsWireStyle::AudioCpp
+        } else {
+            TtsWireStyle::Auto
+        },
+    }
+}
+
+/// Queries `GET {base_url}/models` on an OpenAI-compatible endpoint.
+///
+/// # Errors
+///
+/// Returns [`TtsError::InvalidRequest`] for an empty base URL,
+/// [`TtsError::MissingApiKey`] when `api_key` is blank and the endpoint is not
+/// local, [`TtsError::Transport`] on a request failure, [`TtsError::Http`] on
+/// a non-success status, and [`TtsError::InvalidResponse`] when the body is
+/// not JSON.
+pub async fn probe_openai_tts_models(base_url: &str, api_key: &str) -> TtsResult<TtsProbeResult> {
+    let base = base_url.trim();
+    if base.is_empty() {
+        return Err(TtsError::InvalidRequest(
+            "missing base url for openai".to_owned(),
+        ));
+    }
+    let key = api_key.trim();
+    if key.is_empty() && !is_local_endpoint(base) {
+        return Err(TtsError::MissingApiKey("openai".to_owned()));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(DEFAULT_PROBE_TIMEOUT)
+        .build()
+        .map_err(|error| TtsError::Transport(error.to_string()))?;
+    let url = join_url(base, "models");
+    let mut request = client.get(&url).header("Accept", "application/json");
+    if !key.is_empty() {
+        request = request
+            .header("Authorization", format!("Bearer {key}"))
+            .header("api-key", key);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| TtsError::Transport(error.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(TtsError::Http {
+            status: status.as_u16(),
+            message: error_message_from_body(&body),
+        });
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
+    Ok(parse_openai_tts_models(&body))
+}
 
 // --- Emotion mapping --------------------------------------------------------
 
@@ -181,6 +376,10 @@ pub struct EmotionContext<'a> {
     pub model: &'a str,
     /// Provider id.
     pub provider: &'a str,
+    /// Model family cached from `/models` (empty when unknown).
+    pub model_family: &'a str,
+    /// Resolved wire style (`Auto` when called outside a prepared request).
+    pub wire_style: TtsWireStyle,
 }
 
 /// VOICEVOX / AivisSpeech acoustic-query adjustment for an emotion.
@@ -344,25 +543,47 @@ pub fn is_qwen_family(provider: &str, model: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
-/// OpenAI chat-completions audio family (not the `/audio/speech` endpoint).
+/// `OpenAI` chat-completions audio model heuristic (`gpt-4o*audio*` or
+/// `gpt-audio*`).
 #[must_use]
-pub fn is_openai_audio_family(provider: &str, model: &str) -> bool {
-    if provider.eq_ignore_ascii_case("openai-speech") {
-        return false;
-    }
-    if provider.eq_ignore_ascii_case("openai") {
+pub fn is_openai_chat_audio_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    if lower.contains("gpt-audio") {
         return true;
     }
-    let lower = model.to_ascii_lowercase();
     lower
         .find("gpt-4o")
         .is_some_and(|position| lower[position + 6..].contains("audio"))
+}
+
+/// `OpenAI` chat-completions audio family (not the `/audio/speech` endpoint).
+#[must_use]
+pub fn is_openai_audio_family(provider: &str, model: &str) -> bool {
+    if provider.eq_ignore_ascii_case("openai-chat-audio") {
+        return true;
+    }
+    is_openai_chat_audio_model(model)
 }
 
 /// Irodori TTS (`audio.cpp` instruction option).
 #[must_use]
 pub fn is_irodori_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("irodori")
+}
+
+/// Whether `model_family` or `model` identifies an Irodori-TTS model
+/// (`audio.cpp` wire style).
+#[must_use]
+pub fn is_irodori_family(model_family: &str, model: &str) -> bool {
+    if model_family
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("irodori")
+    {
+        return true;
+    }
+    let lower = model.to_ascii_lowercase();
+    lower.contains("irodori-tts") || lower.contains("irodori_tts")
 }
 
 /// VOICEVOX / AivisSpeech local engines.
@@ -508,106 +729,21 @@ pub fn format_drama3_text(text: &str, emotion: Option<&str>, mode: Option<&str>)
     }
 }
 
-/// Resolves the emotion adaptation strategy for `context` (legacy strategy
-/// order: Irodori, Fish Drama 3, MiniMax/Fish, VOICEVOX, Qwen/CosyVoice,
-/// OpenAI audio, Default).
+/// Resolves the emotion adaptation strategy for `context` from the ordered
+/// [`TTS_MODEL_PROFILES`] registry.
 #[must_use]
 pub fn resolve_emotion_adaptation(
     context: &EmotionContext<'_>,
     base_instruction: Option<&str>,
 ) -> EmotionAdaptation {
-    let lang = context.lang.unwrap_or("ja");
-    let emotion = context.emotion.unwrap_or("");
-
-    if is_irodori_model(context.model) {
-        let directive = match normalize_emotion(emotion) {
-            "happy" => "元気に",
-            "laughing" => "楽しそうに笑いながら",
-            "tease" => "いたずらっぽくからかって",
-            "shy" => "照れながら",
-            "cuddle" => "甘えるように優しく",
-            "sad" => "悲しそうに",
-            "crying" => "泣きそうに",
-            "angry" => "怒って",
-            _ => "",
-        };
-        return EmotionAdaptation {
-            instruction: combine_instruction(base_instruction, directive),
-            ..EmotionAdaptation::default()
-        };
-    }
-
-    if is_fish_drama3_model(context.model) {
-        let prompt = emotion_prompt(emotion, lang);
-        let instruction = combine_instruction(base_instruction, prompt);
-        let raw = context.text.trim();
-        let directed = format_drama3_text(raw, context.emotion, context.mode);
-        let text = (!raw.is_empty() && directed != raw).then_some(directed);
-        return EmotionAdaptation {
-            text,
-            instruction,
-            ..EmotionAdaptation::default()
-        };
-    }
-
-    if is_fish_or_minimax(context.provider, context.model) {
-        let mut payload = BTreeMap::new();
-        if is_minimax_model(context.model) {
-            let mapped = match normalize_emotion(emotion) {
-                "happy" | "laughing" => "happy",
-                "tease" => "surprised",
-                "shy" | "cuddle" | "neutral" => "calm",
-                "sad" | "crying" => "sad",
-                "angry" => "angry",
-                _ => "calm",
-            };
-            payload.insert("emotion".to_owned(), mapped.to_owned());
-        }
-        let prompt = emotion_prompt(emotion, lang);
-        return EmotionAdaptation {
-            text: None,
-            instruction: combine_instruction(base_instruction, prompt),
-            payload,
-            voicevox: None,
-        };
-    }
-
-    if is_voicevox_family(context.provider) {
-        return EmotionAdaptation {
-            voicevox: voicevox_adjustment(emotion),
-            ..EmotionAdaptation::default()
-        };
-    }
-
-    if is_qwen_family(context.provider, context.model) {
-        let prompt = emotion_prompt(emotion, lang);
-        return EmotionAdaptation {
-            instruction: combine_instruction(base_instruction, prompt),
-            ..EmotionAdaptation::default()
-        };
-    }
-
-    if is_openai_audio_family(context.provider, context.model) {
-        let prompt = emotion_prompt(emotion, lang);
-        let base = base_instruction.unwrap_or(
-            "You are a text-to-speech engine. Output ONLY the audio for the user input without preamble.",
-        );
-        let directive = if prompt.is_empty() {
-            String::new()
-        } else {
-            format!("Tone/emotion directive: {prompt}.")
-        };
-        return EmotionAdaptation {
-            instruction: combine_instruction(Some(base), &directive),
-            ..EmotionAdaptation::default()
-        };
-    }
-
-    let prompt = emotion_prompt(emotion, lang);
-    EmotionAdaptation {
-        instruction: combine_instruction(base_instruction, prompt),
-        ..EmotionAdaptation::default()
-    }
+    let key = TtsProfileKey {
+        provider: context.provider,
+        model: context.model,
+        model_family: context.model_family,
+        wire_style: context.wire_style,
+    };
+    let profile = profile_for(&key);
+    profiles::adapt_emotion(profile.emotion, context, base_instruction)
 }
 
 // --- Legacy provider helpers (`tts.ts`) -------------------------------------
@@ -1003,7 +1139,7 @@ pub fn voice_bank_transcript(reference: &str) -> Option<&'static str> {
 /// Provider credentials resolved from [`TtsConfig`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTts {
-    /// Provider id (`openai`, `openai-speech`, `qwen`, `fish`, `voicevox`, `aivis`).
+    /// Provider id (`openai`, `qwen`, `fish`, `voicevox`, `aivis`).
     pub provider: String,
     /// Base URL.
     pub base_url: String,
@@ -1013,18 +1149,40 @@ pub struct ResolvedTts {
     pub model: String,
     /// Voice / speaker id.
     pub voice: String,
+    /// Resolved `OpenAI` wire style (`Auto` for non-`OpenAI` providers).
+    pub wire_style: TtsWireStyle,
+    /// Cached model family from `/models` (empty when unknown).
+    pub model_family: String,
 }
 
-/// Resolves provider credentials from the modernized [`TtsConfig`]
-/// (legacy `Providers.credentials` + `openai-speech` special case).
+/// Resolves the effective `OpenAI` wire style: an explicit `wire_style` first,
+/// then the model heuristic (Irodori → `AudioCpp`,
+/// `gpt-4o*audio*`/`gpt-audio*` → `ChatAudio`, else `Speech`).
+#[must_use]
+pub fn resolve_openai_wire_style(
+    wire_style: &str,
+    model_family: &str,
+    model: &str,
+) -> TtsWireStyle {
+    let configured = TtsWireStyle::parse(wire_style);
+    if configured != TtsWireStyle::Auto {
+        return configured;
+    }
+    if is_irodori_family(model_family, model) {
+        return TtsWireStyle::AudioCpp;
+    }
+    if is_openai_chat_audio_model(model) {
+        return TtsWireStyle::ChatAudio;
+    }
+    TtsWireStyle::Speech
+}
+
+/// Resolves provider credentials from [`TtsConfig`].
 #[must_use]
 pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
     let configured = tts.provider.trim().to_ascii_lowercase();
-    let model_for_mode = if tts.mode == "clone" {
-        tts.model_clone.trim()
-    } else {
-        tts.model_preset.trim()
-    };
+    let model = tts.model.trim();
+    let model_family = tts.model_family.trim().to_owned();
     match configured.as_str() {
         "qwen" => ResolvedTts {
             provider: "qwen".to_owned(),
@@ -1036,6 +1194,8 @@ pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
                 tts.qwen_model.trim().to_owned()
             },
             voice: tts.qwen_voice.trim().to_owned(),
+            wire_style: TtsWireStyle::Auto,
+            model_family: String::new(),
         },
         "fish" => ResolvedTts {
             provider: "fish".to_owned(),
@@ -1043,6 +1203,8 @@ pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
             api_key: tts.api_key.trim().to_owned(),
             model: tts.fish_model.trim().to_owned(),
             voice: tts.fish_voice.trim().to_owned(),
+            wire_style: TtsWireStyle::Auto,
+            model_family: String::new(),
         },
         "voicevox" => ResolvedTts {
             provider: "voicevox".to_owned(),
@@ -1054,6 +1216,8 @@ pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
             } else {
                 tts.voicevox_voice.trim().to_owned()
             },
+            wire_style: TtsWireStyle::Auto,
+            model_family: String::new(),
         },
         "aivis" => ResolvedTts {
             provider: "aivis".to_owned(),
@@ -1065,26 +1229,29 @@ pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
             } else {
                 tts.aivis_voice.trim().to_owned()
             },
+            wire_style: TtsWireStyle::Auto,
+            model_family: String::new(),
         },
-        "openai-speech" => ResolvedTts {
-            provider: "openai-speech".to_owned(),
-            base_url: tts.base_url.trim().to_owned(),
-            api_key: tts.api_key.trim().to_owned(),
-            model: model_for_mode.to_owned(),
-            voice: tts.preset_voice.trim().to_owned(),
-        },
-        // `openai`, empty, and unknown ids fall back to the OpenAI row.
-        _ => ResolvedTts {
-            provider: "openai".to_owned(),
-            base_url: tts.base_url.trim().to_owned(),
-            api_key: tts.api_key.trim().to_owned(),
-            model: model_for_mode.to_owned(),
-            voice: if tts.preset_voice.trim().is_empty() {
-                "Chloe".to_owned()
-            } else {
-                tts.preset_voice.trim().to_owned()
-            },
-        },
+        // `openai`, empty, and unknown ids all resolve to the unified
+        // OpenAI-compatible row.
+        _ => {
+            let wire_style = resolve_openai_wire_style(&tts.wire_style, &model_family, model);
+            ResolvedTts {
+                provider: "openai".to_owned(),
+                base_url: tts.base_url.trim().to_owned(),
+                api_key: tts.api_key.trim().to_owned(),
+                model: model.to_owned(),
+                voice: if tts.preset_voice.trim().is_empty()
+                    && wire_style == TtsWireStyle::ChatAudio
+                {
+                    "Chloe".to_owned()
+                } else {
+                    tts.preset_voice.trim().to_owned()
+                },
+                wire_style,
+                model_family,
+            }
+        }
     }
 }
 
@@ -1163,7 +1330,11 @@ fn join_url(base_url: &str, path: &str) -> String {
     )
 }
 
-fn clone_reference_data(tts: &TtsConfig, assets: Option<&dyn AssetStore>) -> TtsResult<String> {
+fn clone_reference_data(
+    tts: &TtsConfig,
+    assets: Option<&dyn AssetStore>,
+    raw_base64: bool,
+) -> TtsResult<String> {
     let reference = tts.reference.trim();
     if reference.is_empty() {
         return Err(TtsError::InvalidRequest(
@@ -1176,11 +1347,20 @@ fn clone_reference_data(tts: &TtsConfig, assets: Option<&dyn AssetStore>) -> Tts
         .read(asset_rel_path(reference))
         .map_err(|error| TtsError::Asset(error.to_string()))?;
     let encoded = base64_encode(&bytes);
-    if tts.provider_style == "audio.cpp" {
+    if raw_base64 {
         Ok(encoded)
     } else {
         Ok(format!("data:audio/wav;base64,{encoded}"))
     }
+}
+
+/// Rejects a blank API key for the unified OpenAI-compatible provider unless
+/// `base_url` is a local endpoint.
+fn ensure_openai_api_key(resolved: &ResolvedTts) -> TtsResult<()> {
+    if resolved.api_key.trim().is_empty() && !is_local_endpoint(&resolved.base_url) {
+        return Err(TtsError::MissingApiKey("openai".to_owned()));
+    }
+    Ok(())
 }
 
 fn apply_payload(body: &mut Map<String, Value>, adaptation: &EmotionAdaptation) {
@@ -1221,6 +1401,8 @@ pub fn prepare_tts_request(
         lang: Some(lang),
         model: &resolved.model,
         provider: &resolved.provider,
+        model_family: &resolved.model_family,
+        wire_style: resolved.wire_style,
     };
 
     match resolved.provider.as_str() {
@@ -1248,10 +1430,15 @@ pub fn prepare_tts_request(
         }
         "qwen" => build_qwen_request(tts, &resolved, &context, trimmed_text, lang, mode),
         "fish" => build_fish_request(tts, &resolved, &context, trimmed_text, lang, mode),
-        "openai-speech" => {
-            build_openai_speech_request(tts, &resolved, &context, trimmed_text, assets)
-        }
-        "openai" => build_openai_chat_request(tts, &resolved, &context, trimmed_text, mode, assets),
+        "openai" => match resolved.wire_style {
+            TtsWireStyle::ChatAudio => {
+                build_openai_chat_request(tts, &resolved, &context, trimmed_text, mode, assets)
+            }
+            // `Auto` never escapes `resolve_tts_config`; treat it as `Speech`.
+            TtsWireStyle::AudioCpp | TtsWireStyle::Speech | TtsWireStyle::Auto => {
+                build_openai_speech_request(tts, &resolved, &context, trimmed_text, mode, assets)
+            }
+        },
         other => Err(TtsError::UnsupportedProvider(other.to_owned())),
     }
 }
@@ -1421,16 +1608,27 @@ fn build_openai_speech_request(
     resolved: &ResolvedTts,
     context: &EmotionContext<'_>,
     text: &str,
+    mode: &str,
     assets: Option<&dyn AssetStore>,
 ) -> TtsResult<PreparedTts> {
-    if resolved.api_key.is_empty() {
-        return Err(TtsError::MissingApiKey("openai-speech".to_owned()));
-    }
+    ensure_openai_api_key(resolved)?;
     if resolved.model.is_empty() {
         return Err(TtsError::InvalidRequest("missing tts model".to_owned()));
     }
-    let style_hint = tts.style_hint.trim();
-    let base = (!style_hint.is_empty()).then_some(style_hint);
+    let audio_cpp = resolved.wire_style == TtsWireStyle::AudioCpp;
+    let profile_key = TtsProfileKey {
+        provider: &resolved.provider,
+        model: &resolved.model,
+        model_family: &resolved.model_family,
+        wire_style: resolved.wire_style,
+    };
+    let profile = profile_for(&profile_key);
+    let base_owned = if profile.include_mode_style {
+        tts_style_for(mode, tts)
+    } else {
+        tts.style_hint.trim().to_owned()
+    };
+    let base = (!base_owned.is_empty()).then_some(base_owned.as_str());
     let adaptation = resolve_emotion_adaptation(context, base);
     let spoken_text = adaptation.text.clone().unwrap_or_else(|| text.to_owned());
 
@@ -1445,32 +1643,15 @@ fn build_openai_speech_request(
         body.insert("voice".to_owned(), Value::String(resolved.voice.clone()));
     }
     if tts.mode == "clone" {
-        let audio_cpp = tts.provider_style == "audio.cpp";
-        let data = clone_reference_data(tts, assets)?;
+        let data = clone_reference_data(tts, assets, audio_cpp)?;
         if audio_cpp {
             body.insert(
                 "voice_ref".to_owned(),
                 json!({ "type": "base64", "data": data }),
             );
-            let is_irodori = tts
-                .model_clone
-                .trim()
-                .to_ascii_lowercase()
-                .starts_with("irodori-tts");
-            if is_irodori {
-                let adaptation = resolve_emotion_adaptation(context, base);
-                let mut options = Map::new();
-                let instruction = adaptation
-                    .instruction
-                    .or_else(|| (!style_hint.is_empty()).then(|| style_hint.to_owned()));
-                if let Some(instruction) = instruction {
-                    options.insert("instruction".to_owned(), Value::String(instruction));
-                }
-                options.insert("duration_scale".to_owned(), json!(1.05));
-                options.insert("num_inference_steps".to_owned(), json!(50));
-                body.insert("options".to_owned(), Value::Object(options));
-            }
-            if !is_irodori && let Some(transcript) = voice_bank_transcript(tts.reference.trim()) {
+            if !profile.omit_reference_text
+                && let Some(transcript) = voice_bank_transcript(tts.reference.trim())
+            {
                 body.insert(
                     "reference_text".to_owned(),
                     Value::String(transcript.to_owned()),
@@ -1485,6 +1666,18 @@ fn build_openai_speech_request(
                 references.push(json!({ "type": "text", "text": transcript }));
             }
             body.insert("input_references".to_owned(), Value::Array(references));
+        }
+    }
+    if audio_cpp {
+        let options = (profile.audio_cpp_options)(&SpeechOptionInput {
+            tts,
+            mode,
+            context,
+            adaptation: &adaptation,
+            model: &resolved.model,
+        });
+        if !options.is_empty() {
+            body.insert("options".to_owned(), Value::Object(options));
         }
     }
     Ok(PreparedTts {
@@ -1509,9 +1702,7 @@ fn build_openai_chat_request(
     mode: &str,
     assets: Option<&dyn AssetStore>,
 ) -> TtsResult<PreparedTts> {
-    if resolved.api_key.is_empty() {
-        return Err(TtsError::MissingApiKey("openai".to_owned()));
-    }
+    ensure_openai_api_key(resolved)?;
     if resolved.model.is_empty() {
         return Err(TtsError::InvalidRequest("missing tts model".to_owned()));
     }
@@ -1524,7 +1715,7 @@ fn build_openai_chat_request(
     let spoken_text = adaptation.text.clone().unwrap_or_else(|| text.to_owned());
 
     let voice_field = if tts.mode == "clone" {
-        clone_reference_data(tts, assets)?
+        clone_reference_data(tts, assets, resolved.wire_style == TtsWireStyle::AudioCpp)?
     } else {
         resolved.voice.clone()
     };

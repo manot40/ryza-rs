@@ -466,11 +466,12 @@ impl VoiceSink for RecordingSink {
 fn speech_settings() -> SpeechSettings {
     SpeechSettings {
         tts: TtsConfig {
-            provider: "openai-speech".to_owned(),
+            provider: "openai".to_owned(),
+            wire_style: "speech".to_owned(),
             base_url: "http://localhost:1234/v1".to_owned(),
             api_key: "test-key".to_owned(),
             mode: "preset".to_owned(),
-            model_preset: "tts-model".to_owned(),
+            model: "tts-model".to_owned(),
             preset_voice: "Chloe".to_owned(),
             ..TtsConfig::default()
         },
