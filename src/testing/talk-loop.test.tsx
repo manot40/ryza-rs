@@ -39,10 +39,15 @@ function fakeBackend() {
   const records: JsTurnRecord[] = [];
   const beginArgs: { turnId: string; text: string; emotion: string; attitude: string }[] = [];
   let listener: ((event: JsStreamEvent) => void) | undefined;
+  let live = 0;
   const backend: TalkBackend = {
     onStream: (cb) => {
       listener = cb;
-      return Promise.resolve(() => (listener = undefined));
+      live += 1;
+      return Promise.resolve(() => {
+        listener = undefined;
+        live -= 1;
+      });
     },
     beginTurn: (turnId, text, emotion, attitude) => {
       calls.push(`begin:${turnId}:${text}`);
@@ -70,7 +75,7 @@ function fakeBackend() {
       calls.push("stop-speech");
     },
   };
-  return { backend, calls, records, beginArgs, emit: (event: JsStreamEvent) => listener?.(event) };
+  return { backend, calls, records, beginArgs, listeners: () => live, emit: (event: JsStreamEvent) => listener?.(event) };
 }
 
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -134,6 +139,7 @@ test("a scripted turn drives the stage, typewriter, speech and history record", 
   loop.handle({ kind: "text", turnId: "turn-a", text: "Hi!" });
   loop.handle({ kind: "sentence", turnId: "turn-a", text: "Hi!", sentenceIndex: 0, emotion: "happy" });
   loop.handle({ kind: "state", turnId: "turn-a", stateJson: '{"quest":{"step_add":1}}' });
+  await settle();
   expect(stagePatches).toEqual(["happy/agree"]);
   expect(fake.calls).toContain("speak:0:Hi!");
   expect(loop.live()?.thinking).toBe("hmm");
@@ -277,29 +283,133 @@ test("a rejected start reports no-key without recording history", async () => {
   expect(fake.records.length).toBe(0);
 });
 
+test("every ended turn releases its stream subscription", async () => {
+  const fake = fakeBackend();
+  let turn = 0;
+  const loop = new TalkLoop({
+    backend: fake.backend,
+    stage: { set: () => undefined },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => `turn-${(turn += 1)}`,
+  });
+  await loop.send("one");
+  expect(fake.listeners()).toBe(1);
+  fake.emit({ kind: "done", turnId: "turn-1" });
+  await settle();
+  expect(fake.listeners()).toBe(0);
+
+  await loop.send("two");
+  fake.emit({ kind: "error", turnId: "turn-2", error: "HTTP 500" });
+  await settle();
+  expect(fake.listeners()).toBe(0);
+
+  const rejecting = new TalkLoop({
+    backend: { ...fake.backend, beginTurn: () => Promise.reject(new Error("no-stamina")) },
+    stage: { set: () => undefined },
+  });
+  await rejecting.send("three");
+  expect(fake.listeners()).toBe(0);
+});
+
+test("aborting before the start resolves cancels the turn and re-aborts a late start", async () => {
+  const fake = fakeBackend();
+  const begin = deferred<boolean>();
+  const aborts: string[] = [];
+  const loop = new TalkLoop({
+    backend: {
+      ...fake.backend,
+      beginTurn: () => begin.promise,
+      abortTurn: (turnId) => {
+        aborts.push(turnId);
+        return Promise.resolve(false);
+      },
+    },
+    stage: { set: () => undefined },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => "turn-p",
+  });
+  const sending = loop.send("hi");
+  await settle();
+  expect(loop.live()?.status).toBe("pending");
+  await loop.abort();
+  begin.resolve(true);
+  await sending;
+  await settle();
+  expect(loop.live()?.status).toBe("cancelled");
+  expect(aborts).toEqual(["turn-p", "turn-p"]);
+  expect(fake.records.map((record) => record.completed)).toEqual([false]);
+  expect(loop.busy()).toBe(false);
+});
+
+test("a failing state delta still finishes and records the turn", async () => {
+  const fake = fakeBackend();
+  const loop = new TalkLoop({
+    backend: { ...fake.backend, applyState: () => Promise.reject(new Error("bad delta")) },
+    stage: { set: () => undefined },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => "turn-s",
+  });
+  await loop.send("hi");
+  loop.handle({ kind: "text", turnId: "turn-s", text: "Hello" });
+  loop.handle({ kind: "state", turnId: "turn-s", stateJson: '{"exp_delta":1}' });
+  loop.handle({ kind: "done", turnId: "turn-s" });
+  await settle();
+  await settle();
+  expect(fake.records).toEqual([
+    { userText: "hi", replyText: "Hello", emotion: "", attitude: "", completed: true, questReported: false },
+  ]);
+  expect(loop.live()?.rewards).toEqual([]);
+});
+
+test("a throwing event handler ends the turn as an error instead of hanging", async () => {
+  const fake = fakeBackend();
+  const loop = new TalkLoop({
+    backend: fake.backend,
+    stage: {
+      set: () => {
+        throw new Error("stage gone");
+      },
+    },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => "turn-t",
+  });
+  await loop.send("hi");
+  loop.handle({ kind: "tags", turnId: "turn-t", emotion: "happy", attitude: "" });
+  await settle();
+  await settle();
+  expect(loop.busy()).toBe(false);
+  expect(loop.live()?.status).toBe("error");
+  expect(fake.listeners()).toBe(0);
+  expect(fake.records.map((record) => record.completed)).toEqual([false]);
+});
+
 test("the talk view renders in the shell over a single avatar stage", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:view-talk");
+    await app.press("id:toggle-log");
     await app.waitFor("id:chat-list");
     await app.waitFor("id:talk-input");
     await app.waitFor("text:stage-mounts:1");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
   });
 });
 
 test("sending a message streams a reply with reasoning, rewards and Markdown", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
+    await app.press("id:toggle-log");
     const message = `hello ${Date.now()}`;
     await app.type("id:talk-input", message);
     await app.press("id:send-message");
     await app.waitFor("id:abort-turn");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
     await app.waitFor(`text:${message}`);
     await app.press("id:probe-stream-reply");
     await app.waitUntil(() => app.texts().some((text) => text.includes("emotion:happy|attitude:agree")));
     await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
     expect(app.texts().some((text) => text.includes("spoken:1"))).toBe(true);
     await app.waitFor("id:send-message");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
     await app.waitFor("id:reward-badges");
     await app.press("id:reasoning-toggle");
     await app.waitFor("id:reasoning-text");
@@ -311,6 +421,7 @@ test("sending a message streams a reply with reasoning, rewards and Markdown", a
 test("an in-flight turn can be aborted", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
+    await app.press("id:toggle-log");
     await app.type("id:talk-input", `stop me ${Date.now()}`);
     await app.press("id:send-message");
     await app.press("id:abort-turn");
@@ -324,6 +435,7 @@ test("an in-flight turn can be aborted", async () => {
 test("a stream error shows the failure with a retry", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
+    await app.press("id:toggle-log");
     await app.type("id:talk-input", `fail me ${Date.now()}`);
     await app.press("id:send-message");
     await app.waitFor("id:abort-turn");
@@ -333,7 +445,7 @@ test("a stream error shows the failure with a retry", async () => {
   });
 });
 
-test("switching away from an in-flight turn aborts and settles it on return", async () => {
+test("a turn keeps streaming after switching away and is in history on return", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
     await app.type("id:talk-input", `leave mid-turn ${Date.now()}`);
@@ -341,11 +453,15 @@ test("switching away from an in-flight turn aborts and settles it on return", as
     await app.waitFor("id:abort-turn");
     await app.press("id:tab-world");
     await app.waitFor("id:view-world");
+    await app.press("id:probe-stream-reply");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
+    expect(app.texts().some((text) => text.includes("aborts:0"))).toBe(true);
     await app.press("id:tab-talk");
-    await app.waitFor("id:talk-input");
     await app.waitFor("id:send-message");
-    await app.waitFor("text:Reply stopped.");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
+    await app.waitFor("id:toggle-log");
+    await app.press("id:toggle-log");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
+    expect(app.texts()).not.toContain("Reply stopped.");
   });
 });
 
