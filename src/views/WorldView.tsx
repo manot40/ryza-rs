@@ -9,7 +9,7 @@ import {
   type WorldMapInfo,
 } from "core";
 import { t } from "../i18n";
-import { openNpcSheet, showOverlay } from "../state/views";
+import { closeView, openNpcSheet, showOverlay } from "../state/views";
 import { errorCode } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
@@ -30,6 +30,7 @@ function travel(stage: StageInfo): void {
       if (result.met.length > 0)
         toast.show(t("rpg.met_0", { p0: result.met.join(", ") }));
       if (result.questReady) toast.show(t("rpg.quest_goal_reached"));
+      closeView();
     })
     .catch((error: unknown) => {
       toastRejection(error);

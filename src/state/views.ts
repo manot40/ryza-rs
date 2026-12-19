@@ -86,6 +86,7 @@ export const shownSheet: Accessor<SheetKind | null> = sheet.shown;
 /** Opens the quick sheet `kind` and closes the sidebar without closing the active view. */
 export function openSheet(kind: SheetKind): void {
   batch(() => {
+    if (kind !== "npc") npcFocus.set(null);
     sheet.open(kind);
     sidebarOpen.set(false);
   });

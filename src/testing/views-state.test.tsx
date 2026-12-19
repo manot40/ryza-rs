@@ -66,3 +66,11 @@ test("open_npc_sheet_records_the_focus", () => {
   expect(activeNpc()).toEqual({ stageId: "s1", npcId: "n2" });
   expect(activeSheet()).toBe("npc");
 });
+
+test("open_sheet_for_another_kind_clears_the_npc_focus", () => {
+  resetViewsState();
+  openNpcSheet("s1", "n2");
+  openSheet("status");
+  openSheet("npc");
+  expect(activeNpc()).toBe(null);
+});
