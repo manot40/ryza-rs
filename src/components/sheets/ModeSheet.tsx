@@ -11,10 +11,11 @@ import { toastRejection } from "../../views/rpg-text";
 import { SheetRow } from "./SheetRow";
 
 const MODES = ["chat", "story", "immersive", "asmr"] as const;
-type Mode = (typeof MODES)[number];
+export type Mode = (typeof MODES)[number];
 type Style = "voice" | "text";
 
-function modeLabel(mode: Mode): string {
+/** Localized conversation-mode label (shared with the dialogue box's mode chip). */
+export function modeLabel(mode: Mode): string {
   switch (mode) {
     case "story":
       return t("topbar.story");
@@ -28,7 +29,7 @@ function modeLabel(mode: Mode): string {
 }
 
 /** Narrows the persisted mode; anything unknown reads as chat, as Rust does. */
-function currentMode(raw: string): Mode {
+export function currentMode(raw: string): Mode {
   return MODES.find((mode) => mode === raw) ?? "chat";
 }
 

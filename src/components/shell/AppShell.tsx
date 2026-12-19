@@ -20,7 +20,7 @@ import {
   sidebarOpen,
 } from "../../state/views";
 import { stage } from "../../state/stage-handle";
-import { TalkView } from "../../views/TalkView";
+import { DialogueBox } from "../talk/DialogueBox";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
 import { ConfettiCanvas } from "../fx/ConfettiCanvas";
@@ -117,11 +117,10 @@ export function AppShell() {
       <View class="absolute inset-0 flex-col" style={PASS_THROUGH}>
         <TopBar />
         <RailMenu />
-        {/* `TalkView` fills the rest with its own pass-through `talk-stage-area`;
-            Task 5 swaps it for `DialogueBox` in this same bottom wrapper and
-            adds the flex-1 spacer above it. */}
-        <View class="flex-1" style={bottomStyle}>
-          <TalkView />
+        {/* Empty stage surface above the dialogue box: taps pass through. */}
+        <View class="flex-1" style={PASS_THROUGH} />
+        <View style={bottomStyle}>
+          <DialogueBox />
         </View>
       </View>
       <If when={hudHidden()}>

@@ -3,14 +3,17 @@
 // shared `TalkLoop` switched to a scripted backend. Stream events are fed by
 // probe buttons instead of a live LLM; `applyState`/`finishTurn` stay real so
 // the Rust signals (session history, game) update as in the app.
-import { mount, signal, Text, View, type AnimatedValue } from "nsh";
+import { host, mount, signal, Text, View, type AnimatedValue } from "nsh";
 import { Window } from "nsh/desktop";
 import { RyzaCore, RyzaTalk, type JsStreamEvent } from "core";
 import { AppShell } from "../components/shell/AppShell";
 import { VoiceToggle, type VoiceListener } from "../components/fx/VoiceToggle";
+import { dialogueTurns } from "../components/talk/dialogue-turns";
+import { replayCalls } from "../components/talk/replay";
 import { talkLoop, type TalkBackend } from "../loop/talk-loop";
 import { bindCoreState, game, session } from "../state/game-loop";
 import { stage, stageMounts } from "../state/stage-handle";
+import { closeView } from "../state/views";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
 
@@ -85,6 +88,35 @@ function streamReply() {
   emit({ kind: "done" });
 }
 
+function streamReply2() {
+  emit({ kind: "thinking", text: "Second thought" });
+  emit({ kind: "tags", emotion: "shy", attitude: "nod" });
+  emit({ kind: "text", text: "Second answer here." });
+  emit({
+    kind: "sentence",
+    text: "Second answer here.",
+    sentenceIndex: 0,
+    emotion: "shy",
+  });
+  emit({ kind: "done" });
+}
+
+/** A slow reply that streams part of its text and stays open until `probe-stream-done`. */
+function streamPartial() {
+  emit({ kind: "thinking", text: "Partial thinking" });
+  emit({ kind: "text", text: "Partial reply" });
+}
+
+function streamDone() {
+  emit({ kind: "done" });
+}
+
+// The view sheet modal covers the probe column, so the "switch away" test
+// drives the stream and closes the sheet through `host` events.
+host.on("probe-stream-reply", streamReply);
+host.on("probe-stream-reply-2", streamReply2);
+host.on("probe-close-view", closeView);
+
 function Harness() {
   const micMounted = signal(false);
   const bound = signal(false);
@@ -104,7 +136,7 @@ function Harness() {
         style={{ pointerEvents: "box-none" }}
       >
         <Text testID="probe-state" class="text-xs text-foreground">
-          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}`}
+          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}|replays:${replayCalls()}|turns:${dialogueTurns(session().history, talkLoop().live()).length}|live:${talkLoop().live()?.status ?? "none"}`}
         </Text>
         <Text testID="probe-stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
@@ -141,6 +173,38 @@ function Harness() {
           onPress={streamReply}
         >
           <Text class="text-xs">Stream reply</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-stream-reply-2"
+          onPress={streamReply2}
+        >
+          <Text class="text-xs">Stream reply 2</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-stream-partial"
+          onPress={streamPartial}
+        >
+          <Text class="text-xs">Stream partial</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-stream-done"
+          onPress={streamDone}
+        >
+          <Text class="text-xs">Stream done</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-close-view"
+          onPress={closeView}
+        >
+          <Text class="text-xs">Close view</Text>
         </Button>
         <Button
           variant="outline"

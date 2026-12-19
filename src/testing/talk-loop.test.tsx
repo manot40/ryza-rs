@@ -383,34 +383,76 @@ test("a throwing event handler ends the turn as an error instead of hanging", as
   expect(fake.records.map((record) => record.completed)).toEqual([false]);
 });
 
-test("the talk view renders in the shell over a single avatar stage", async () => {
+/** `probe-state` fields as a map (`emotion`, `attitude`, `spoken`, `subs`, `replays`, `turns`, `live`, ...). */
+function stateOf(app: App): Record<string, string> {
+  const line = app.texts().find((text) => text.startsWith("emotion:")) ?? "";
+  return Object.fromEntries(
+    line.split("|").map((pair) => {
+      const at = pair.indexOf(":");
+      return [pair.slice(0, at), pair.slice(at + 1)];
+    }),
+  );
+}
+
+/** How many turns the dialogue box currently holds (history + live, capped at 5). */
+function turnsOf(app: App): number {
+  return Number(stateOf(app).turns ?? "0");
+}
+
+function replyTextHas(app: App, needle: string): boolean {
+  return app.texts().some((text) => text.includes(needle));
+}
+
+/** Typed a message and pressed send; resolves once the turn is busy. */
+async function send(app: App, text: string): Promise<void> {
+  await app.type("id:talk-input", text);
+  await app.press("id:send-message");
+  await app.waitFor("id:abort-turn");
+}
+
+/** Waits until the live turn has handed over to history (no live turn left). */
+async function waitSettled(app: App): Promise<void> {
+  await app.waitUntil(() => stateOf(app).live === "none", { timeout: 8000 });
+}
+
+/** Sends a message, streams the scripted reply and waits for it to settle into history. */
+async function exchange(app: App, prompt: string, probe: string): Promise<void> {
+  await send(app, prompt);
+  await app.press(probe);
+  await waitSettled(app);
+}
+
+test("the dialogue box renders once over a single avatar stage", async () => {
   await withHarness(async (app) => {
-    await app.waitFor("id:view-talk");
-    await app.press("id:toggle-log");
-    await app.waitFor("id:chat-list");
+    await app.waitFor("id:dialogue-box");
+    expect(app.count("id:dialogue-box")).toBe(1);
     await app.waitFor("id:talk-input");
+    await app.waitFor("id:speaker-name");
     await app.waitFor("text:stage-mounts:1");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
+    expect(stateOf(app).subs).toBe("0");
   });
 });
 
-test("sending a message streams a reply with reasoning, rewards and Markdown", async () => {
+test("sending a message streams the whole reply with reasoning and rewards", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
-    await app.press("id:toggle-log");
     const message = `hello ${Date.now()}`;
     await app.type("id:talk-input", message);
     await app.press("id:send-message");
     await app.waitFor("id:abort-turn");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:1")));
-    await app.waitFor(`text:${message}`);
+    await app.waitFor("id:pending-prompt");
+    expect(app.texts()).toContain(message);
     await app.press("id:probe-stream-reply");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("emotion:happy|attitude:agree")));
-    await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
-    expect(app.texts().some((text) => text.includes("spoken:1"))).toBe(true);
-    await app.waitFor("id:send-message");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
+    await app.waitUntil(() => {
+      const state = stateOf(app);
+      return state.emotion === "happy" && state.attitude === "agree";
+    });
+    await app.waitUntil(() => replyTextHas(app, "traveler"), { timeout: 8000 });
+    expect(stateOf(app).spoken).toBe("1");
     await app.waitFor("id:reward-badges");
+    await waitSettled(app);
+    await app.waitFor("id:send-message");
+    expect(replyTextHas(app, "Hello **there**, traveler!")).toBe(true);
     await app.press("id:reasoning-toggle");
     await app.waitFor("id:reasoning-text");
     expect(app.texts()).toContain("Considering apples");
@@ -421,13 +463,11 @@ test("sending a message streams a reply with reasoning, rewards and Markdown", a
 test("an in-flight turn can be aborted", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
-    await app.press("id:toggle-log");
-    await app.type("id:talk-input", `stop me ${Date.now()}`);
-    await app.press("id:send-message");
+    await send(app, `stop me ${Date.now()}`);
     await app.press("id:abort-turn");
     await app.waitFor("id:turn-failure");
     await app.waitFor("text:Reply stopped.");
-    expect(app.texts().some((text) => text.includes("aborts:1"))).toBe(true);
+    expect(stateOf(app).aborts).toBe("1");
     await app.waitFor("id:send-message");
   });
 });
@@ -435,33 +475,109 @@ test("an in-flight turn can be aborted", async () => {
 test("a stream error shows the failure with a retry", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
-    await app.press("id:toggle-log");
-    await app.type("id:talk-input", `fail me ${Date.now()}`);
-    await app.press("id:send-message");
-    await app.waitFor("id:abort-turn");
+    await send(app, `fail me ${Date.now()}`);
     await app.press("id:probe-stream-error");
     await app.waitFor("id:retry-turn");
     await app.waitFor("text:Reply could not be retrieved.");
   });
 });
 
+test("browsing back holds while streaming and send jumps to newest", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    // Two completed turns with distinct replies: newest is "Second answer here."
+    await exchange(app, "first prompt", "id:probe-stream-reply");
+    await exchange(app, "second prompt", "id:probe-stream-reply-2");
+    await app.waitUntil(() => replyTextHas(app, "Second answer here."));
+
+    // Back shows the older reply; Next returns to the newest.
+    await app.waitFor("id:turn-back");
+    await app.press("id:turn-back");
+    await app.waitUntil(() => replyTextHas(app, "Hello **there**, traveler!"));
+    expect(replyTextHas(app, "Second answer here.")).toBe(false);
+    await app.press("id:turn-next");
+    await app.waitUntil(() => replyTextHas(app, "Second answer here."));
+
+    // A slow live turn becomes the newest dot and shows its streaming text.
+    await send(app, "slow prompt");
+    await app.press("id:probe-stream-partial");
+    await app.waitUntil(() => replyTextHas(app, "Partial reply"));
+    const newest = Math.min(turnsOf(app), 5) - 1;
+    expect(app.accessibility(`id:turn-dot-${newest}`)?.selected).toBe(true);
+    expect(replyTextHas(app, "Second answer here.")).toBe(false);
+
+    // Back mid-stream: the older reply stays while the stream continues.
+    await app.press("id:turn-back");
+    await app.waitUntil(() => replyTextHas(app, "Second answer here."));
+    expect(app.accessibility(`id:turn-dot-${newest}`)?.selected).toBe(false);
+    expect(stateOf(app).live).toBe("streaming");
+    expect(stateOf(app).subs).toBe("1");
+    expect(replyTextHas(app, "Partial reply")).toBe(false);
+    await app.press("id:probe-stream-done");
+    await waitSettled(app);
+    expect(replyTextHas(app, "Second answer here.")).toBe(true);
+
+    // Sending again jumps to the newest (live) turn.
+    await send(app, "follow-up prompt");
+    const newestAfter = Math.min(turnsOf(app), 5) - 1;
+    expect(app.accessibility(`id:turn-dot-${newestAfter}`)?.selected).toBe(true);
+    expect(app.shows("id:pending-prompt")).toBe(true);
+    expect(replyTextHas(app, "Second answer here.")).toBe(false);
+    await app.press("id:probe-stream-done");
+    await waitSettled(app);
+  });
+});
+
+test("turn-next is disabled on the newest turn", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await exchange(app, "next one", "id:probe-stream-reply");
+    await exchange(app, "next two", "id:probe-stream-reply-2");
+    expect(app.enabled("id:turn-next")).toBe(false);
+    await app.press("id:turn-back");
+    expect(app.enabled("id:turn-next")).toBe(true);
+    await app.press("id:turn-next");
+    expect(app.enabled("id:turn-next")).toBe(false);
+  });
+});
+
+test("the speaker replays the shown reply", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    // A live turn has nothing recorded to replay.
+    await send(app, "replay prompt");
+    expect(app.shows("id:replay-voice")).toBe(false);
+    await app.press("id:probe-stream-reply");
+    await waitSettled(app);
+    await app.waitFor("id:replay-voice");
+    expect(stateOf(app).replays).toBe("0");
+    await app.press("id:replay-voice");
+    await app.waitUntil(() => stateOf(app).replays === "1", { timeout: 5000 });
+    expect(replyTextHas(app, "Hello **there**, traveler!")).toBe(true);
+  });
+});
+
 test("a turn keeps streaming after switching away and is in history on return", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");
-    await app.type("id:talk-input", `leave mid-turn ${Date.now()}`);
-    await app.press("id:send-message");
-    await app.waitFor("id:abort-turn");
-    await app.press("id:tab-world");
-    await app.waitFor("id:view-world");
-    await app.press("id:probe-stream-reply");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("subs:0")));
-    expect(app.texts().some((text) => text.includes("aborts:0"))).toBe(true);
-    await app.press("id:tab-talk");
+    const before = Number(persistedSnapshot(app).split("|").find((part) => part.startsWith("history="))?.slice("history=".length) ?? "-1");
+    await send(app, `leave mid-turn ${Date.now()}`);
+    await app.press("id:rail-quest");
+    await app.waitFor("id:view-quest");
+    // The view sheet is modal over the probe column, so the stream arrives as a
+    // `host` event while the dialogue box stays mounted underneath.
+    await app.host.send("probe-stream-reply");
+    await app.waitUntil(() => stateOf(app).subs === "0", { timeout: 8000 });
+    expect(stateOf(app).aborts).toBe("0");
+    await app.host.send("probe-close-view");
+    await app.waitUntil(() => !app.shows("id:view-sheet"), { timeout: 8000 });
+    await app.waitFor("id:dialogue-box");
+    await app.waitUntil(() => replyTextHas(app, "traveler"), { timeout: 8000 });
+    await waitSettled(app);
     await app.waitFor("id:send-message");
-    await app.waitFor("id:toggle-log");
-    await app.press("id:toggle-log");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("traveler")), { timeout: 8000 });
     expect(app.texts()).not.toContain("Reply stopped.");
+    const after = Number(persistedSnapshot(app).split("|").find((part) => part.startsWith("history="))?.slice("history=".length) ?? "-1");
+    expect(after).toBe(before + 2);
   });
 });
 

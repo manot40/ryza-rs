@@ -462,6 +462,6 @@ test("the dialogue box stays mounted under an open view sheet", async () => {
   await withSeed(async (app) => {
     await app.press("id:go-settings");
     await app.waitFor("id:view-settings");
-    expect(app.count("id:view-talk")).toBe(1);
+    expect(app.count("id:dialogue-box")).toBe(1);
   });
 });
