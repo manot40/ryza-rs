@@ -2,7 +2,13 @@
 // Welcome) for the narrow layout.
 import { Text } from "nsh";
 import { t } from "../../i18n";
-import { activeView, drawerOpen, openLanguageSheet, SECONDARY_VIEWS, setView } from "../../state/app-state";
+import {
+  activeView,
+  openSheet,
+  setView,
+  sidebarOpen,
+  VIEWS,
+} from "../../state/views";
 import { Button, Icon, Sheet } from "../../ui";
 import { NAV } from "./nav";
 
@@ -10,11 +16,11 @@ export function Drawer() {
   return (
     <Sheet
       testID="drawer"
-      open={drawerOpen()}
-      onOpenChange={(open) => drawerOpen.set(open)}
+      open={sidebarOpen()}
+      onOpenChange={(open) => sidebarOpen.set(open)}
       title={t("shell.more_destinations")}
     >
-      {SECONDARY_VIEWS.map((view) => (
+      {VIEWS.map((view) => (
         <Button
           testID={`drawer-${view}`}
           selected={activeView() === view}
@@ -22,18 +28,25 @@ export function Drawer() {
           class="w-full justify-start"
           onPress={() => setView(view)}
         >
-          <Icon name={NAV[view].icon} color={activeView() === view ? "primary" : "foreground"} />
-          <Text class="text-sm font-medium text-foreground">{NAV[view].label()}</Text>
+          <Icon
+            name={NAV[view].icon}
+            color={activeView() === view ? "primary" : "foreground"}
+          />
+          <Text class="text-sm font-medium text-foreground">
+            {NAV[view].label()}
+          </Text>
         </Button>
       ))}
       <Button
         testID="drawer-language"
         accessibilityLabel={t("drawer.language")}
         class="w-full justify-start"
-        onPress={openLanguageSheet}
+        onPress={() => openSheet("lang")}
       >
         <Icon name="languages" color="foreground" />
-        <Text class="text-sm font-medium text-foreground">{t("drawer.language")}</Text>
+        <Text class="text-sm font-medium text-foreground">
+          {t("drawer.language")}
+        </Text>
       </Button>
     </Sheet>
   );

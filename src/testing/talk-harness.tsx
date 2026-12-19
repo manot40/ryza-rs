@@ -9,7 +9,7 @@ import { RyzaCore, RyzaTalk, type JsStreamEvent } from "core";
 import { AppShell } from "../components/shell/AppShell";
 import { VoiceToggle, type VoiceListener } from "../components/fx/VoiceToggle";
 import { talkLoop, type TalkBackend } from "../loop/talk-loop";
-import { bindCoreState, game, session } from "../state/app-state";
+import { bindCoreState, game, session } from "../state/game-loop";
 import { stage, stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
@@ -41,7 +41,9 @@ const scripted: TalkBackend = {
   abortTurn: (turnId) => {
     aborts.update((n) => n + 1);
     // Rust answers an abort with the turn's `cancelled` event.
-    queueMicrotask(() => emit({ kind: "cancelled", turnId, error: "cancelled" }));
+    queueMicrotask(() =>
+      emit({ kind: "cancelled", turnId, error: "cancelled" }),
+    );
     return Promise.resolve(true);
   },
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
@@ -73,7 +75,12 @@ function streamReply() {
   emit({ kind: "tags", emotion: "happy", attitude: "agree" });
   emit({ kind: "text", text: "Hello " });
   emit({ kind: "text", text: "**there**, traveler!" });
-  emit({ kind: "sentence", text: "Hello there, traveler!", sentenceIndex: 0, emotion: "happy" });
+  emit({
+    kind: "sentence",
+    text: "Hello there, traveler!",
+    sentenceIndex: 0,
+    emotion: "happy",
+  });
   emit({ kind: "state", stateJson: '{"exp_delta":1}' });
   emit({ kind: "done" });
 }
@@ -92,7 +99,10 @@ function Harness() {
   return (
     <View class="flex-1">
       <AppShell />
-      <View class="absolute left-2 top-24 gap-1" style={{ pointerEvents: "box-none" }}>
+      <View
+        class="absolute left-2 top-24 gap-1"
+        style={{ pointerEvents: "box-none" }}
+      >
         <Text testID="probe-state" class="text-xs text-foreground">
           {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}`}
         </Text>
@@ -124,22 +134,38 @@ function Harness() {
         >
           <Text class="text-xs">Restore</Text>
         </Button>
-        <Button variant="outline" size="sm" testID="probe-stream-reply" onPress={streamReply}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-stream-reply"
+          onPress={streamReply}
+        >
           <Text class="text-xs">Stream reply</Text>
         </Button>
         <Button
           variant="outline"
           size="sm"
           testID="probe-stream-error"
-          onPress={() => emit({ kind: "error", error: "HTTP 500: upstream down" })}
+          onPress={() =>
+            emit({ kind: "error", error: "HTTP 500: upstream down" })
+          }
         >
           <Text class="text-xs">Stream error</Text>
         </Button>
-        <Button variant="outline" size="sm" testID="probe-mic-mount" onPress={() => micMounted.update((v) => !v)}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-mic-mount"
+          onPress={() => micMounted.update((v) => !v)}
+        >
           <Text class="text-xs">Toggle mic</Text>
         </Button>
         <If when={micMounted()}>
-          <VoiceToggle testID="probe-voice" listener={fakeVoice} onError={(failure) => toast.error(`voice:${failure}`)} />
+          <VoiceToggle
+            testID="probe-voice"
+            listener={fakeVoice}
+            onError={(failure) => toast.error(`voice:${failure}`)}
+          />
         </If>
       </View>
     </View>

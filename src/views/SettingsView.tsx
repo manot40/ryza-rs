@@ -3,7 +3,7 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { RyzaSettings, type SettingsFormSnapshot } from "core";
 import { t } from "../i18n";
-import { setView } from "../state/app-state";
+import { closeView } from "../state/views";
 import { toast } from "../state/toast";
 import { Segmented } from "../ui";
 import { ViewPanel } from "./ViewPanel";
@@ -39,7 +39,7 @@ export function SettingsView() {
       testID="view-settings"
       layout="full"
       title={t("settings.title")}
-      onClose={() => setView("talk")}
+      onClose={closeView}
     >
       <View testID="settings-tab-strip" class="gap-2">
         <Segmented<SettingsTab>
@@ -49,17 +49,48 @@ export function SettingsView() {
           value={tab()}
           onChange={(value) => tab.set(value)}
           options={[
-            { value: "llm", label: t("settings.tab_llm"), testID: "settings-tab-llm" },
-            { value: "tts", label: t("settings.tab_tts"), testID: "settings-tab-tts" },
-            { value: "stt", label: t("settings.tab_stt"), testID: "settings-tab-stt" },
-            { value: "audio", label: t("settings.tab_audio"), testID: "settings-tab-audio" },
-            { value: "game", label: t("settings.tab_game"), testID: "settings-tab-game" },
-            { value: "lang", label: t("settings.tab_lang"), testID: "settings-tab-lang" },
-            { value: "data", label: t("settings.tab_data"), testID: "settings-tab-data" },
+            {
+              value: "llm",
+              label: t("settings.tab_llm"),
+              testID: "settings-tab-llm",
+            },
+            {
+              value: "tts",
+              label: t("settings.tab_tts"),
+              testID: "settings-tab-tts",
+            },
+            {
+              value: "stt",
+              label: t("settings.tab_stt"),
+              testID: "settings-tab-stt",
+            },
+            {
+              value: "audio",
+              label: t("settings.tab_audio"),
+              testID: "settings-tab-audio",
+            },
+            {
+              value: "game",
+              label: t("settings.tab_game"),
+              testID: "settings-tab-game",
+            },
+            {
+              value: "lang",
+              label: t("settings.tab_lang"),
+              testID: "settings-tab-lang",
+            },
+            {
+              value: "data",
+              label: t("settings.tab_data"),
+              testID: "settings-tab-data",
+            },
           ]}
         />
         <If when={form() === null}>
-          <Text testID="settings-loading" class="p-4 text-center text-sm text-muted-foreground">
+          <Text
+            testID="settings-loading"
+            class="p-4 text-center text-sm text-muted-foreground"
+          >
             {t("settings.loading")}
           </Text>
         </If>

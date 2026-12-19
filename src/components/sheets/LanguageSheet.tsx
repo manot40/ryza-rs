@@ -5,7 +5,7 @@
 import { Text, View } from "nsh";
 import { RyzaSettings } from "core";
 import { t, setLocale } from "../../i18n";
-import { config, shell } from "../../state/app-state";
+import { config, shell } from "../../state/game-loop";
 import { toast } from "../../state/toast";
 import {
   asOption,
@@ -56,7 +56,9 @@ export function LanguageSheet() {
 
   return (
     <View testID="sheet-language" class="gap-3">
-      <Text class="text-xs text-muted-foreground">{t("settings.lang_hint")}</Text>
+      <Text class="text-xs text-muted-foreground">
+        {t("settings.lang_hint")}
+      </Text>
       <ChoiceGroup<UiLang>
         label={t("settings.lang_ui")}
         value={current().uiLang}

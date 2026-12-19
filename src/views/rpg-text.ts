@@ -3,7 +3,7 @@
 import type { DailyDayInfo, QuestClaim } from "core";
 import { RyzaRpg } from "core";
 import { t } from "../i18n";
-import { showOverlay } from "../state/app-state";
+import { showOverlay } from "../state/views";
 import { triggerConfetti } from "../state/fx";
 import { errorCode } from "../state/live-query";
 import { toast } from "../state/toast";
@@ -51,9 +51,15 @@ export function dailyRewardText(day: DailyDayInfo): string {
     case "exp":
       return t("rpg.exp_0", { p0: amount });
     case "big":
-      return t("gamecontent.0_gold_exp_1_full_heal", { p0: amount, p1: day.exp ?? 0 });
+      return t("gamecontent.0_gold_exp_1_full_heal", {
+        p0: amount,
+        p1: day.exp ?? 0,
+      });
     case "chest":
-      return t("gamecontent.treasure_chest_0_gold_1", { p0: amount, p1: day.itemName });
+      return t("gamecontent.treasure_chest_0_gold_1", {
+        p0: amount,
+        p1: day.itemName,
+      });
     default:
       return t("rpg.item_0_1", { p0: day.itemName, p1: day.itemCount });
   }
@@ -70,6 +76,13 @@ export function celebrateQuest(claim: QuestClaim): void {
     praise: t("questclearoverlay.incredible_job_another_adventure_well_spent"),
     rewardSummary: `${t("questview.0_exp", { p0: claim.exp })} · ${t("questview.0_g", { p0: claim.money })}`,
   });
-  toast.show(t("gamecontent.cleared_0_1_exp_2_g", { p0: claim.title, p1: claim.exp, p2: claim.money }));
-  if (claim.sailed) toast.show(t("gamecontent.you_sailed_the_world_map_is_open"));
+  toast.show(
+    t("gamecontent.cleared_0_1_exp_2_g", {
+      p0: claim.title,
+      p1: claim.exp,
+      p2: claim.money,
+    }),
+  );
+  if (claim.sailed)
+    toast.show(t("gamecontent.you_sailed_the_world_map_is_open"));
 }

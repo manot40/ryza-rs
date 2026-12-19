@@ -1,7 +1,12 @@
 // The quick sheets the top bar and world view open (status, inventory, mode,
 // guests, language). One `Sheet` hosts them all; the content follows the last
 // opened kind so it stays put while the sheet animates closed.
-import { activeSheet, closeSheet, shownSheet, type SheetKind } from "../../state/app-state";
+import {
+  activeSheet,
+  closeSheet,
+  shownSheet,
+  type SheetKind,
+} from "../../state/views";
 import { t } from "../../i18n";
 import { Sheet } from "../../ui";
 import { InventorySheet } from "../sheets/InventorySheet";
@@ -26,7 +31,7 @@ export function QuickSheetHost() {
       onOpenChange={(open) => {
         if (!open) closeSheet();
       }}
-      title={TITLE[shownSheet()]()}
+      title={shownSheet() ? TITLE[shownSheet()!]() : ""}
     >
       <If when={shownSheet() === "status"}>
         <StatusSheet onClose={closeSheet} />

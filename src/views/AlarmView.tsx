@@ -5,7 +5,7 @@
 import { signal, Text, View } from "nsh";
 import { RyzaJournal, type AlarmInput, type AlarmItemSnapshot } from "core";
 import { t } from "../i18n";
-import { alarms } from "../state/app-state";
+import { alarms } from "../state/game-loop";
 import { useAlarmClock } from "../state/alarm-clock";
 import { confirmDialog } from "../state/confirm";
 import { toast } from "../state/toast";
@@ -15,7 +15,12 @@ import { ViewPanel } from "./ViewPanel";
 type AlarmType = "goodMorning" | "playWithMe" | "task" | "wellDone";
 type AlarmStyle = "normal" | "whisper";
 
-const TYPES: readonly AlarmType[] = ["goodMorning", "playWithMe", "task", "wellDone"];
+const TYPES: readonly AlarmType[] = [
+  "goodMorning",
+  "playWithMe",
+  "task",
+  "wellDone",
+];
 const SNOOZES = [0, 5, 10] as const;
 
 function typeLabel(type: string): string {
@@ -99,7 +104,11 @@ export function AlarmView() {
   };
   const toggleDay = (day: number) => {
     const days = shown().days;
-    patch({ days: days.includes(day) ? days.filter((d) => d !== day) : [...days, day].sort((a, b) => a - b) });
+    patch({
+      days: days.includes(day)
+        ? days.filter((d) => d !== day)
+        : [...days, day].sort((a, b) => a - b),
+    });
   };
   const save = () => {
     const draft = form();
@@ -112,12 +121,17 @@ export function AlarmView() {
       })
       .catch((error: unknown) => {
         const code = String(error);
-        toast.error(code.includes("invalid-time") ? t("rpg.invalid_time") : code);
+        toast.error(
+          code.includes("invalid-time") ? t("rpg.invalid_time") : code,
+        );
       });
   };
   const remove = (item: AlarmItemSnapshot) => {
     void confirmDialog
-      .ask({ title: t("rpg.delete_alarm_0", { p0: item.time }), destructive: true })
+      .ask({
+        title: t("rpg.delete_alarm_0", { p0: item.time }),
+        destructive: true,
+      })
       .then((confirmed) => {
         if (confirmed) void RyzaJournal.deleteAlarm(item.id).catch(fail);
       });
@@ -128,15 +142,25 @@ export function AlarmView() {
       testID="view-alarm"
       title={t("drawer.alarm_clock")}
       actions={
-        <Button testID="new-alarm" size="sm" variant="default" onPress={() => edit({ ...BLANK, days: [] })}>
+        <Button
+          testID="new-alarm"
+          size="sm"
+          variant="default"
+          onPress={() => edit({ ...BLANK, days: [] })}
+        >
           <Icon name="plus" size={14} color="primary-foreground" />
           <Text class="text-xs">{t("alarmview.new_alarm_2")}</Text>
         </Button>
       }
     >
-      <Text class="text-xs text-muted-foreground">{t("alarmview.set_the_wake_up_time_and_ryza_s_voiced_greeting_s")}</Text>
+      <Text class="text-xs text-muted-foreground">
+        {t("alarmview.set_the_wake_up_time_and_ryza_s_voiced_greeting_s")}
+      </Text>
       <If when={alarms().items.length === 0}>
-        <Text testID="alarm-empty" class="p-4 text-center text-sm text-muted-foreground">
+        <Text
+          testID="alarm-empty"
+          class="p-4 text-center text-sm text-muted-foreground"
+        >
           {t("alarmview.no_alarms_set_yet_tap_new_alarm_to_add_one")}
         </Text>
       </If>
@@ -147,14 +171,18 @@ export function AlarmView() {
             class={`flex-row items-center gap-2 rounded-(--radius) border border-border p-2 ${item().enabled ? "" : "opacity-60"}`}
           >
             <View class="flex-1 gap-0.5">
-              <Text class="text-lg font-semibold text-card-foreground">{item().time}</Text>
+              <Text class="text-lg font-semibold text-card-foreground">
+                {item().time}
+              </Text>
               <Text class="text-xs text-muted-foreground">{`${typeLabel(item().alarmType)} · ${daysText(item().days)}`}</Text>
             </View>
             <Switch
               testID={`alarm-toggle-${item().id}`}
               label={t("rpg.enabled")}
               checked={item().enabled}
-              onChange={(enabled) => void RyzaJournal.toggleAlarm(item().id, enabled).catch(fail)}
+              onChange={(enabled) =>
+                void RyzaJournal.toggleAlarm(item().id, enabled).catch(fail)
+              }
             />
             <Button
               testID={`alarm-edit-${item().id}`}
@@ -182,10 +210,16 @@ export function AlarmView() {
         onOpenChange={(next) => {
           if (!next) form.set(null);
         }}
-        title={shown().id ? t("alarmview.edit_alarm") : t("alarmview.new_alarm_2")}
+        title={
+          shown().id ? t("alarmview.edit_alarm") : t("alarmview.new_alarm_2")
+        }
         footer={
           <>
-            <Button testID="alarm-cancel" variant="outline" onPress={() => form.set(null)}>
+            <Button
+              testID="alarm-cancel"
+              variant="outline"
+              onPress={() => form.set(null)}
+            >
               <Text class="text-sm">{t("alarmview.cancel")}</Text>
             </Button>
             <Button testID="alarm-save" variant="default" onPress={save}>
@@ -196,7 +230,9 @@ export function AlarmView() {
       >
         <View class="gap-3">
           <View class="gap-1">
-            <Text class="text-xs text-muted-foreground">{t("alarmview.time")}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("alarmview.time")}
+            </Text>
             <TextField
               testID="alarm-time"
               value={time()}
@@ -206,14 +242,18 @@ export function AlarmView() {
             />
           </View>
           <View class="gap-1">
-            <Text class="text-xs text-muted-foreground">{t("alarmview.repeat_days")}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("alarmview.repeat_days")}
+            </Text>
             <View class="flex-row flex-wrap gap-1">
               <Each of={weekdays()}>
                 {(label, index) => (
                   <Button
                     testID={`alarm-day-${index()}`}
                     size="sm"
-                    variant={shown().days.includes(index()) ? "default" : "outline"}
+                    variant={
+                      shown().days.includes(index()) ? "default" : "outline"
+                    }
                     selected={shown().days.includes(index())}
                     onPress={() => toggleDay(index())}
                   >
@@ -224,14 +264,20 @@ export function AlarmView() {
             </View>
           </View>
           <View class="gap-1">
-            <Text class="text-xs text-muted-foreground">{t("alarmview.greeting_type")}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("alarmview.greeting_type")}
+            </Text>
             <View class="flex-row flex-wrap gap-1">
               <Each of={[...TYPES]}>
                 {(type) => (
                   <Button
                     testID={`alarm-type-${type()}`}
                     size="sm"
-                    variant={asType(shown().alarmType) === type() ? "default" : "outline"}
+                    variant={
+                      asType(shown().alarmType) === type()
+                        ? "default"
+                        : "outline"
+                    }
                     selected={asType(shown().alarmType) === type()}
                     onPress={() => patch({ alarmType: type() })}
                   >
@@ -247,22 +293,38 @@ export function AlarmView() {
             value={shown().style === "whisper" ? "whisper" : "normal"}
             onChange={(style) => patch({ style })}
             options={[
-              { value: "normal", label: t("alarmview.normal_tone"), testID: "alarm-style-normal" },
-              { value: "whisper", label: t("alarmview.whisper_tone"), testID: "alarm-style-whisper" },
+              {
+                value: "normal",
+                label: t("alarmview.normal_tone"),
+                testID: "alarm-style-normal",
+              },
+              {
+                value: "whisper",
+                label: t("alarmview.whisper_tone"),
+                testID: "alarm-style-whisper",
+              },
             ]}
           />
           <View class="flex-row flex-wrap items-center gap-1">
-            <Text class="text-xs text-muted-foreground">{t("alarmoverlay.snooze")}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("alarmoverlay.snooze")}
+            </Text>
             <Each of={[...SNOOZES]}>
               {(minutes) => (
                 <Button
                   testID={`alarm-snooze-${minutes()}`}
                   size="sm"
-                  variant={shown().snoozeMin === minutes() ? "default" : "outline"}
+                  variant={
+                    shown().snoozeMin === minutes() ? "default" : "outline"
+                  }
                   selected={shown().snoozeMin === minutes()}
                   onPress={() => patch({ snoozeMin: minutes() })}
                 >
-                  <Text class="text-xs">{minutes() === 0 ? t("rpg.off") : t("rpg.minutes_0", { p0: minutes() })}</Text>
+                  <Text class="text-xs">
+                    {minutes() === 0
+                      ? t("rpg.off")
+                      : t("rpg.minutes_0", { p0: minutes() })}
+                  </Text>
                 </Button>
               )}
             </Each>

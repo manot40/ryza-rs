@@ -1,6 +1,6 @@
 // Route metadata shared by the side menu, tab bar and drawer.
 import { t } from "../../i18n";
-import type { AppView } from "../../state/app-state";
+import type { AppView } from "../../state/views";
 import type { IconName } from "../../ui";
 
 export interface NavDestination {
@@ -10,7 +10,6 @@ export interface NavDestination {
 }
 
 export const NAV: Record<AppView, NavDestination> = {
-  talk: { icon: "message-circle", label: () => t("shell.nav_talk") },
   world: { icon: "map", label: () => t("shell.nav_world") },
   quest: { icon: "list-checks", label: () => t("shell.nav_quests") },
   chara: { icon: "user", label: () => t("shell.chara") },

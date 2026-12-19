@@ -3,7 +3,8 @@
 import { Text, View } from "nsh";
 import { RyzaRpg, type DailyBoard } from "core";
 import { t } from "../i18n";
-import { daily, showOverlay } from "../state/app-state";
+import { daily } from "../state/game-loop";
+import { showOverlay } from "../state/views";
 import { triggerConfetti } from "../state/fx";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
@@ -17,7 +18,11 @@ const EMPTY_BOARD: DailyBoard = { days: [], streak: 0, available: false };
 const tzOffset = () => new Date().getTimezoneOffset();
 
 export function DailyView() {
-  const board = liveQuery(() => RyzaRpg.dailyBoard(tzOffset()), EMPTY_BOARD, () => daily());
+  const board = liveQuery(
+    () => RyzaRpg.dailyBoard(tzOffset()),
+    EMPTY_BOARD,
+    () => daily(),
+  );
   const claim = () => {
     void RyzaRpg.claimDaily(tzOffset())
       .then((result) => {
@@ -53,25 +58,41 @@ export function DailyView() {
                 day().today ? "border-ring bg-muted" : "border-border"
               } ${day().claimed && !day().today ? "opacity-60" : ""}`}
             >
-              <Text class="text-xs font-semibold text-gold">{t("dailyview.day_0", { p0: day().day })}</Text>
-              <Text class="text-xs text-card-foreground">{dailyRewardText(day())}</Text>
+              <Text class="text-xs font-semibold text-gold">
+                {t("dailyview.day_0", { p0: day().day })}
+              </Text>
+              <Text class="text-xs text-card-foreground">
+                {dailyRewardText(day())}
+              </Text>
               <If when={day().claimed}>
                 <View class="flex-row items-center gap-1">
                   <Icon name="check" size={12} color="leaf" />
-                  <Text class="text-xs text-leaf">{t("dailyview.claimed")}</Text>
+                  <Text class="text-xs text-leaf">
+                    {t("dailyview.claimed")}
+                  </Text>
                 </View>
               </If>
               <If when={day().today && board.value().available}>
-                <Text class="text-xs font-semibold text-primary">{t("dailyview.ready")}</Text>
+                <Text class="text-xs font-semibold text-primary">
+                  {t("dailyview.ready")}
+                </Text>
               </If>
             </View>
           )}
         </Each>
       </View>
-      <Button testID="claim-daily" variant="default" class="w-full" disabled={!board.value().available} onPress={claim}>
+      <Button
+        testID="claim-daily"
+        variant="default"
+        class="w-full"
+        disabled={!board.value().available}
+        onPress={claim}
+      >
         <Icon name="gift" size={16} color="primary-foreground" />
         <Text class="text-sm font-medium">
-          {board.value().available ? t("dailyview.claim_today_s_reward") : t("dailyview.already_claimed_today")}
+          {board.value().available
+            ? t("dailyview.claim_today_s_reward")
+            : t("dailyview.already_claimed_today")}
         </Text>
       </Button>
     </ViewPanel>

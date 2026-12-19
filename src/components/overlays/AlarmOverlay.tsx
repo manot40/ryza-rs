@@ -4,7 +4,7 @@
 import { Text, View } from "nsh";
 import { t } from "../../i18n";
 import { snoozeAlarm } from "../../state/alarm-clock";
-import { closeOverlay, type ActiveOverlay } from "../../state/app-state";
+import { closeOverlay, type ActiveOverlay } from "../../state/views";
 import { Button, Icon } from "../../ui";
 import { OverlayFrame } from "./OverlayFrame";
 
@@ -28,13 +28,23 @@ function typeLabel(alarmType: string): string {
 export function AlarmOverlay(props: { alarm: AlarmPayload }) {
   const canSnooze = () => props.alarm.snoozeMin !== 0;
   return (
-    <OverlayFrame testID="overlay-alarm" accessibilityLabel={t("drawer.alarm_clock")}>
+    <OverlayFrame
+      testID="overlay-alarm"
+      accessibilityLabel={t("drawer.alarm_clock")}
+    >
       <Icon name="alarm-clock" size={36} color="gold" />
       <View class="items-center gap-1">
-        <Text testID="alarm-time" role="header" class="text-5xl font-extrabold text-gold">
+        <Text
+          testID="alarm-time"
+          role="header"
+          class="text-5xl font-extrabold text-gold"
+        >
           {props.alarm.time}
         </Text>
-        <Text testID="alarm-type" class="text-sm font-semibold text-muted-foreground">
+        <Text
+          testID="alarm-type"
+          class="text-sm font-semibold text-muted-foreground"
+        >
           {typeLabel(props.alarm.alarmType)}
         </Text>
       </View>
@@ -52,7 +62,12 @@ export function AlarmOverlay(props: { alarm: AlarmPayload }) {
             <Text class="text-sm font-medium">{t("alarmoverlay.snooze")}</Text>
           </Button>
         </If>
-        <Button testID="alarm-dismiss" variant="default" class="flex-1" onPress={closeOverlay}>
+        <Button
+          testID="alarm-dismiss"
+          variant="default"
+          class="flex-1"
+          onPress={closeOverlay}
+        >
           <Text class="text-sm font-medium">{t("alarmoverlay.dismiss")}</Text>
         </Button>
       </View>

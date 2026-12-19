@@ -34,95 +34,6 @@ export type {
   WelcomeSnapshot,
 };
 
-export const PRIMARY_VIEWS = ["talk", "world", "quest", "chara", "settings"] as const;
-export const SECONDARY_VIEWS = ["history", "memory", "alarm", "daily", "skin", "welcome"] as const;
-export const VIEWS = [...PRIMARY_VIEWS, ...SECONDARY_VIEWS] as const;
-
-export type AppView = (typeof VIEWS)[number];
-export type PrimaryView = (typeof PRIMARY_VIEWS)[number];
-
-export function isPrimaryView(view: AppView): view is PrimaryView {
-  return (PRIMARY_VIEWS as readonly AppView[]).includes(view);
-}
-
-const view = signal<AppView>("talk");
-/** The route on screen (reactive). */
-export const activeView: Accessor<AppView> = view;
-
-/** The secondary-routes drawer of the narrow layout. */
-export const drawerOpen = signal(false);
-/** The desktop side menu shows icons only. */
-export const sideMenuCollapsed = signal(false);
-
-/** Navigates to `next` and closes the drawer. */
-export function setView(next: AppView): void {
-  batch(() => {
-    view.set(next);
-    drawerOpen.set(false);
-  });
-}
-
-export type SheetKind = "mode" | "inv" | "status" | "npc" | "lang";
-const sheet = signal<SheetKind | null>(null);
-const lastSheet = signal<SheetKind>("status");
-/** The quick sheet open over the shell, if any (reactive). */
-export const activeSheet: Accessor<SheetKind | null> = sheet;
-/** The last quick sheet opened; its content stays while the sheet animates closed (reactive). */
-export const shownSheet: Accessor<SheetKind> = lastSheet;
-export function openSheet(kind: SheetKind): void {
-  batch(() => {
-    if (kind !== "npc") npcFocus.set(null);
-    lastSheet.set(kind);
-    sheet.set(kind);
-  });
-}
-export function closeSheet(): void {
-  sheet.set(null);
-}
-
-/** Closes the drawer and opens the language sheet over the shell. */
-export function openLanguageSheet(): void {
-  batch(() => {
-    drawerOpen.set(false);
-    openSheet("lang");
-  });
-}
-
-/** What the guests sheet shows: a stage's guests, optionally with one highlighted. */
-export interface NpcFocus {
-  stageId: string;
-  /** The guest whose badge was tapped, if any. */
-  npcId?: string;
-}
-const npcFocus = signal<NpcFocus | null>(null);
-/** The stage the guests sheet was opened for; `null` means the current stage (reactive). */
-export const activeNpc: Accessor<NpcFocus | null> = npcFocus;
-/** Opens the guests sheet for `stageId` (and highlights `npcId`). */
-export function openNpcSheet(stageId: string, npcId?: string): void {
-  batch(() => {
-    npcFocus.set({ stageId, npcId });
-    lastSheet.set("npc");
-    sheet.set("npc");
-  });
-}
-
-/** Full-screen moments that interrupt the shell (rendered by `OverlayHost`). */
-export type ActiveOverlay =
-  | { kind: "title" }
-  | { kind: "prologue" }
-  | { kind: "onboarding" }
-  | { kind: "faint" }
-  | { kind: "alarm"; id?: string; time: string; alarmType: string; snoozeMin?: number }
-  | { kind: "questClear"; heading?: string; title: string; praise?: string; rewardSummary?: string };
-const overlay = signal<ActiveOverlay | null>(null);
-export const activeOverlay: Accessor<ActiveOverlay | null> = overlay;
-export function showOverlay(next: ActiveOverlay): void {
-  overlay.set(next);
-}
-export function closeOverlay(): void {
-  overlay.set(null);
-}
-
 /** Shown until Rust publishes the persisted state. */
 export const DEFAULT_SHELL: ShellSnapshot = {
   stamina: 0,
@@ -225,19 +136,36 @@ const gameState = rustState<GameSnapshot>({
 /** Progress, bags and the current location (reactive). */
 export const game = gameState.read;
 
-const nsfwState = rustState<NsfwSnapshot>({ enabled: false, active: false, screenFact: "" });
+const nsfwState = rustState<NsfwSnapshot>({
+  enabled: false,
+  active: false,
+  screenFact: "",
+});
 /** The alternate-texture toggle (reactive). */
 export const nsfw = nsfwState.read;
 
-const questsState = rustState<QuestSnapshot>({ chainNo: 1, step: 0, sideStep: 0 });
+const questsState = rustState<QuestSnapshot>({
+  chainNo: 1,
+  step: 0,
+  sideStep: 0,
+});
 /** Quest progress (reactive). */
 export const quests = questsState.read;
 
-const memoryState = rustState<MemorySnapshot>({ pendingCount: 0, sessions: [], summaries: [] });
+const memoryState = rustState<MemorySnapshot>({
+  pendingCount: 0,
+  sessions: [],
+  summaries: [],
+});
 /** Working memory (reactive). */
 export const memory = memoryState.read;
 
-const longmemState = rustState<LongMemSnapshot>({ updatedAt: "", digest: "", entries: [], pendingCount: 0 });
+const longmemState = rustState<LongMemSnapshot>({
+  updatedAt: "",
+  digest: "",
+  entries: [],
+  pendingCount: 0,
+});
 /** Long-term memory (reactive). */
 export const longmem = longmemState.read;
 
@@ -249,11 +177,19 @@ const alarmState = rustState<AlarmSnapshot>({ items: [] });
 /** Alarms (reactive). */
 export const alarms = alarmState.read;
 
-const dailyState = rustState<DailySnapshot>({ lastDate: "", streak: 0, claimedDays: [] });
+const dailyState = rustState<DailySnapshot>({
+  lastDate: "",
+  streak: 0,
+  claimedDays: [],
+});
 /** Daily-login progress (reactive). */
 export const daily = dailyState.read;
 
-const welcomeState = rustState<WelcomeSnapshot>({ day: 0, claimed: [], milestones: [] });
+const welcomeState = rustState<WelcomeSnapshot>({
+  day: 0,
+  claimed: [],
+  milestones: [],
+});
 /** Welcome-mission progress (reactive). */
 export const welcome = welcomeState.read;
 
@@ -280,24 +216,36 @@ function applyLanguage(lang: string): void {
  * state is live.
  */
 export async function bindCoreState(): Promise<void> {
-  const [shellAccessor, configAccessor, gameAccessor, nsfwAccessor, questsAccessor, memoryAccessor] =
-    await Promise.all([
-      RyzaCore.shellState(),
-      RyzaCore.configState(),
-      RyzaCore.gameState(),
-      RyzaCore.nsfwState(),
-      RyzaCore.questsState(),
-      RyzaCore.memoryState(),
-    ]);
-  const [longmemAccessor, sessionAccessor, alarmAccessor, dailyAccessor, welcomeAccessor, onboardingAccessor] =
-    await Promise.all([
-      RyzaCore.longmemState(),
-      RyzaCore.sessionState(),
-      RyzaCore.alarmState(),
-      RyzaCore.dailyState(),
-      RyzaCore.welcomeState(),
-      RyzaCore.onboardingState(),
-    ]);
+  const [
+    shellAccessor,
+    configAccessor,
+    gameAccessor,
+    nsfwAccessor,
+    questsAccessor,
+    memoryAccessor,
+  ] = await Promise.all([
+    RyzaCore.shellState(),
+    RyzaCore.configState(),
+    RyzaCore.gameState(),
+    RyzaCore.nsfwState(),
+    RyzaCore.questsState(),
+    RyzaCore.memoryState(),
+  ]);
+  const [
+    longmemAccessor,
+    sessionAccessor,
+    alarmAccessor,
+    dailyAccessor,
+    welcomeAccessor,
+    onboardingAccessor,
+  ] = await Promise.all([
+    RyzaCore.longmemState(),
+    RyzaCore.sessionState(),
+    RyzaCore.alarmState(),
+    RyzaCore.dailyState(),
+    RyzaCore.welcomeState(),
+    RyzaCore.onboardingState(),
+  ]);
   batch(() => {
     shellState.bind(shellAccessor);
     configState.bind(configAccessor);
@@ -325,7 +273,10 @@ export function timeOfDayCode(raw: string): TimeOfDayCode {
 
 /** The next bucket in the cycle, wrapping night to morning. */
 export function nextTimeOfDay(current: TimeOfDayCode): TimeOfDayCode {
-  return TIMES_OF_DAY[(TIMES_OF_DAY.indexOf(current) + 1) % TIMES_OF_DAY.length] ?? "aft";
+  return (
+    TIMES_OF_DAY[(TIMES_OF_DAY.indexOf(current) + 1) % TIMES_OF_DAY.length] ??
+    "aft"
+  );
 }
 
 /** Persists the time of day in Rust; the shell snapshot republishes. */

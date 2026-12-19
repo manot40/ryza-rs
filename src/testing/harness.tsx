@@ -4,7 +4,7 @@
 import { host, signal, Text, View, mount } from "nsh";
 import { Window } from "nsh/desktop";
 import { AppShell } from "../components/shell/AppShell";
-import { bindCoreState } from "../state/app-state";
+import { bindCoreState } from "../state/game-loop";
 import { confirmDialog } from "../state/confirm";
 import { stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
@@ -22,9 +22,11 @@ function Harness() {
   // `host.params.dataDir` gives this engine saves of its own: test files run
   // in parallel over one `.ryza-data/`, and other harnesses rewrite its
   // `config.json` every few seconds, which would race a persisted-language test.
-  const dataDir = typeof host.params.dataDir === "string" ? host.params.dataDir : null;
+  const dataDir =
+    typeof host.params.dataDir === "string" ? host.params.dataDir : null;
   const isolated = signal(dataDir === null);
-  const isolate = dataDir === null ? Promise.resolve() : RyzaCore.useTestDataDir(dataDir);
+  const isolate =
+    dataDir === null ? Promise.resolve() : RyzaCore.useTestDataDir(dataDir);
   void isolate
     .then(() => {
       isolated.set(true);
@@ -36,23 +38,41 @@ function Harness() {
       <If when={isolated()}>
         <AppShell />
       </If>
-      <View class="absolute bottom-24 right-2 gap-1" style={{ pointerEvents: "box-none" }}>
+      <View
+        class="absolute bottom-24 right-2 gap-1"
+        style={{ pointerEvents: "box-none" }}
+      >
         <Text testID="stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
         </Text>
         <Text testID="saved-lang" class="text-xs text-foreground">
           saved-lang:{savedLang()}
         </Text>
-        <Button variant="outline" size="sm" testID="probe-lang-id" onPress={() => saveLang("id")}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-lang-id"
+          onPress={() => saveLang("id")}
+        >
           <Text class="text-xs">Save id</Text>
         </Button>
-        <Button variant="outline" size="sm" testID="probe-lang-en" onPress={() => saveLang("en")}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-lang-en"
+          onPress={() => saveLang("en")}
+        >
           <Text class="text-xs">Save en</Text>
         </Button>
         <Text testID="confirm-answer" class="text-xs text-foreground">
           answer:{answer()}
         </Text>
-        <Button variant="outline" size="sm" testID="probe-toast" onPress={() => toast.show("Probe toast")}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-toast"
+          onPress={() => toast.show("Probe toast")}
+        >
           <Text class="text-xs">Fire toast</Text>
         </Button>
         <Button
@@ -61,7 +81,11 @@ function Harness() {
           testID="probe-confirm"
           onPress={() => {
             void confirmDialog
-              .ask({ title: "Delete save?", description: "This cannot be undone.", destructive: true })
+              .ask({
+                title: "Delete save?",
+                description: "This cannot be undone.",
+                destructive: true,
+              })
               .then((confirmed) => answer.set(confirmed ? "yes" : "no"));
           }}
         >

@@ -8,18 +8,20 @@ import { Window } from "nsh/desktop";
 import { RyzaCore, RyzaSettings } from "core";
 import { AppShell } from "../components/shell/AppShell";
 import {
-  activeOverlay,
-  activeSheet,
   bindCoreState,
   config,
   game,
   onboarding,
+  shell,
+} from "../state/game-loop";
+import {
+  activeOverlay,
+  activeSheet,
   openNpcSheet,
   openSheet,
   showOverlay,
-  shell,
   type SheetKind,
-} from "../state/app-state";
+} from "../state/views";
 import { confirmDialog } from "../state/confirm";
 import { setFireActive, triggerConfetti } from "../state/fx";
 import { toast } from "../state/toast";
@@ -34,20 +36,28 @@ function Probe(props: { id: string; children: string }) {
 }
 
 function Harness() {
-  const dataDir = typeof host.params.dataDir === "string" ? host.params.dataDir : null;
+  const dataDir =
+    typeof host.params.dataDir === "string" ? host.params.dataDir : null;
   const ready = signal(dataDir === null);
   const answer = signal("none");
   const isolate =
     dataDir === null
       ? Promise.resolve()
-      : RyzaCore.useTestDataDir(dataDir).then(() => RyzaSettings.resetAllState());
+      : RyzaCore.useTestDataDir(dataDir).then(() =>
+          RyzaSettings.resetAllState(),
+        );
   void isolate
     .then(() => bindCoreState())
     .then(() => ready.set(true))
     .catch((error: unknown) => toast.error(String(error)));
 
   const open = (testID: string, kind: SheetKind) => (
-    <Button variant="outline" size="sm" testID={testID} onPress={() => openSheet(kind)}>
+    <Button
+      variant="outline"
+      size="sm"
+      testID={testID}
+      onPress={() => openSheet(kind)}
+    >
       <Text class="text-xs">{kind}</Text>
     </Button>
   );
@@ -85,21 +95,44 @@ function Harness() {
           {open("probe-open-mode", "mode")}
           {open("probe-open-npc", "npc")}
           {open("probe-open-lang", "lang")}
-          <Button variant="outline" size="sm" testID="probe-open-npc-stage" onPress={() => openNpcSheet("stage_01_001_04")}>
+          <Button
+            size="sm"
+            variant="outline"
+            testID="probe-open-npc-stage"
+            onPress={() => openNpcSheet("stage_01_001_04")}
+          >
             <Text class="text-xs">npc-stage</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-title" onPress={() => showOverlay({ kind: "title" })}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-title"
+            onPress={() => showOverlay({ kind: "title" })}
+          >
             <Text class="text-xs">title</Text>
           </Button>
           <Button
             variant="outline"
             size="sm"
             testID="probe-alarm"
-            onPress={() => showOverlay({ kind: "alarm", id: "a1", time: "07:30", alarmType: "goodMorning", snoozeMin: 5 })}
+            onPress={() =>
+              showOverlay({
+                kind: "alarm",
+                id: "a1",
+                time: "07:30",
+                alarmType: "goodMorning",
+                snoozeMin: 5,
+              })
+            }
           >
             <Text class="text-xs">alarm</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-faint" onPress={() => showOverlay({ kind: "faint" })}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-faint"
+            onPress={() => showOverlay({ kind: "faint" })}
+          >
             <Text class="text-xs">faint</Text>
           </Button>
           <Button
@@ -117,16 +150,36 @@ function Harness() {
           >
             <Text class="text-xs">clear</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-drain" onPress={() => void RyzaCore.spendStamina(game().stamina, false)}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-drain"
+            onPress={() => void RyzaCore.spendStamina(game().stamina, false)}
+          >
             <Text class="text-xs">drain</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-confetti" onPress={triggerConfetti}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-confetti"
+            onPress={triggerConfetti}
+          >
             <Text class="text-xs">confetti</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-fire-on" onPress={() => setFireActive(true)}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-fire-on"
+            onPress={() => setFireActive(true)}
+          >
             <Text class="text-xs">fire on</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="probe-fire-off" onPress={() => setFireActive(false)}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-fire-off"
+            onPress={() => setFireActive(false)}
+          >
             <Text class="text-xs">fire off</Text>
           </Button>
           <Button
@@ -135,7 +188,10 @@ function Harness() {
             testID="probe-confirm"
             onPress={() => {
               void confirmDialog
-                .ask({ title: "Overwrite save?", description: "This cannot be undone." })
+                .ask({
+                  title: "Overwrite save?",
+                  description: "This cannot be undone.",
+                })
                 .then((confirmed) => answer.set(confirmed ? "yes" : "no"));
             }}
           >

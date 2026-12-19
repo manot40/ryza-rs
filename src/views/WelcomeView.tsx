@@ -4,7 +4,13 @@
 import { Text, View } from "nsh";
 import { RyzaRpg, type WelcomeBoard } from "core";
 import { t } from "../i18n";
-import { game, setView, showOverlay, welcome, type AppView } from "../state/app-state";
+import { game, welcome } from "../state/game-loop";
+import {
+  closeView,
+  setView,
+  showOverlay,
+  type AppView,
+} from "../state/views";
 import { triggerConfetti } from "../state/fx";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
@@ -12,7 +18,13 @@ import { Button, Icon } from "../ui";
 import { toastRejection } from "./rpg-text";
 import { Section, ViewPanel } from "./ViewPanel";
 
-const EMPTY_BOARD: WelcomeBoard = { day: 0, groups: [], milestones: [], rewardMoney: 300, rewardExp: 40 };
+const EMPTY_BOARD: WelcomeBoard = {
+  day: 0,
+  groups: [],
+  milestones: [],
+  rewardMoney: 300,
+  rewardExp: 40,
+};
 
 function activityLabel(activity: string): string {
   switch (activity) {
@@ -27,8 +39,11 @@ function activityLabel(activity: string): string {
   }
 }
 
-const MILESTONES: Record<string, { label: () => string; view: AppView }> = {
-  talk: { label: () => t("welcomeview.first_conversation"), view: "talk" },
+const MILESTONES: Record<
+  string,
+  { label: () => string; view: AppView | null }
+> = {
+  talk: { label: () => t("welcomeview.first_conversation"), view: null },
   map: { label: () => t("gamecontent.explore_the_island"), view: "world" },
   alarm: { label: () => t("welcomeview.set_an_alarm"), view: "alarm" },
   skin: { label: () => t("welcomeview.wardrobe_costumes"), view: "skin" },
@@ -36,12 +51,19 @@ const MILESTONES: Record<string, { label: () => string; view: AppView }> = {
 };
 
 export function WelcomeView() {
-  const board = liveQuery(() => RyzaRpg.welcomeBoard(), EMPTY_BOARD, () => [welcome(), game().welcomeActivity]);
+  const board = liveQuery(
+    () => RyzaRpg.welcomeBoard(),
+    EMPTY_BOARD,
+    () => [welcome(), game().welcomeActivity],
+  );
   const claim = (groupId: string) => {
     void RyzaRpg.claimWelcome(groupId)
       .then((result) => {
         void RyzaRpg.playSfx("quest_clear");
-        const reward = t("welcomeview.claimed_0_gold_1_exp", { p0: result.money, p1: result.exp });
+        const reward = t("welcomeview.claimed_0_gold_1_exp", {
+          p0: result.money,
+          p1: result.exp,
+        });
         toast.show(reward);
         triggerConfetti();
         showOverlay({
@@ -64,19 +86,31 @@ export function WelcomeView() {
               class={`gap-2 rounded-(--radius) border border-border p-3 ${group().open ? "" : "opacity-60"}`}
             >
               <View class="flex-row items-center gap-2">
-                <Icon name={group().open ? "gift" : "lock"} size={16} color={group().open ? "gold" : "muted-foreground"} />
-                <Text role="header" class="flex-1 text-sm font-semibold text-card-foreground">
+                <Icon
+                  name={group().open ? "gift" : "lock"}
+                  size={16}
+                  color={group().open ? "gold" : "muted-foreground"}
+                />
+                <Text
+                  role="header"
+                  class="flex-1 text-sm font-semibold text-card-foreground"
+                >
                   {t("gamecontent.mission_step_0", { p0: group().step })}
                 </Text>
                 <Text class="text-xs text-gold">
-                  {t("welcomeview.0_reward", { p0: t("welcomeview.300_gold_40_exp") })}
+                  {t("welcomeview.0_reward", {
+                    p0: t("welcomeview.300_gold_40_exp"),
+                  })}
                 </Text>
               </View>
               <If
                 when={group().open}
                 else={
                   <Text class="text-xs text-muted-foreground">
-                    {t("welcomeview.unlocks_on_day_0_of_your_journey_keep_visiting_r", { p0: group().day })}
+                    {t(
+                      "welcomeview.unlocks_on_day_0_of_your_journey_keep_visiting_r",
+                      { p0: group().day },
+                    )}
                   </Text>
                 }
               >
@@ -84,11 +118,21 @@ export function WelcomeView() {
                   {(mission) => (
                     <View class="flex-row items-center gap-2">
                       <Icon
-                        name={mission().progress >= mission().need ? "circle-check" : "clock"}
+                        name={
+                          mission().progress >= mission().need
+                            ? "circle-check"
+                            : "clock"
+                        }
                         size={14}
-                        color={mission().progress >= mission().need ? "leaf" : "muted-foreground"}
+                        color={
+                          mission().progress >= mission().need
+                            ? "leaf"
+                            : "muted-foreground"
+                        }
                       />
-                      <Text class="flex-1 text-xs text-card-foreground">{activityLabel(mission().activity)}</Text>
+                      <Text class="flex-1 text-xs text-card-foreground">
+                        {activityLabel(mission().activity)}
+                      </Text>
                       <Text class="text-xs text-muted-foreground">{`${mission().progress}/${mission().need}`}</Text>
                     </View>
                   )}
@@ -116,19 +160,28 @@ export function WelcomeView() {
       <Section title={t("welcomeview.milestones")}>
         <Each of={board.value().milestones} key={(milestone) => milestone.id}>
           {(milestone) => (
-            <View testID={`milestone-${milestone().id}`} class="flex-row items-center gap-2">
+            <View
+              testID={`milestone-${milestone().id}`}
+              class="flex-row items-center gap-2"
+            >
               <Icon
                 name={milestone().done ? "circle-check" : "clock"}
                 size={16}
                 color={milestone().done ? "leaf" : "muted-foreground"}
               />
-              <Text class="flex-1 text-sm text-card-foreground">{MILESTONES[milestone().id]?.label() ?? milestone().id}</Text>
+              <Text class="flex-1 text-sm text-card-foreground">
+                {MILESTONES[milestone().id]?.label() ?? milestone().id}
+              </Text>
               <If when={!milestone().done}>
                 <Button
                   testID={`milestone-go-${milestone().id}`}
                   size="sm"
                   variant="outline"
-                  onPress={() => setView(MILESTONES[milestone().id]?.view ?? "talk")}
+                  onPress={() => {
+                    const target = MILESTONES[milestone().id]?.view ?? null;
+                    if (target) setView(target);
+                    else closeView();
+                  }}
                 >
                   <Text class="text-xs">{t("welcomeview.go")}</Text>
                 </Button>

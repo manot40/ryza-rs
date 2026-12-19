@@ -4,7 +4,7 @@
 // is not, so an inactive canvas costs nothing (`draw` reads `fireActive()`,
 // so switching off redraws once, empty, by itself).
 import { Canvas, cleanup, effect, signal, token } from "nsh";
-import { activeOverlay } from "../../state/app-state";
+import { activeOverlay } from "../../state/views";
 import { fireActive } from "../../state/fx";
 
 const EMBERS = 22;
@@ -54,7 +54,8 @@ export function FireCanvas() {
           const speed = 18 + (i % 5) * 7;
           const progress = ((elapsed * speed + i * 31) % rise) / rise;
           const flicker = Math.sin(elapsed * 8 + i * 1.7) * 0.5 + 0.5;
-          const x = size.width * lane + Math.sin(elapsed * 1.6 + i) * (6 + (i % 4) * 4);
+          const x =
+            size.width * lane + Math.sin(elapsed * 1.6 + i) * (6 + (i % 4) * 4);
           const y = size.height - progress * rise;
           const radius = 2 + (i % 3) + flicker * 1.5;
           cx.globalAlpha = (1 - progress) * (0.35 + flicker * 0.4);

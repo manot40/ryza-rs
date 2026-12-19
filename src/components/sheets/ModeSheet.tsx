@@ -4,7 +4,8 @@
 import { Text, View } from "nsh";
 import { RyzaRpg } from "core";
 import { t } from "../../i18n";
-import { config, setView, shell } from "../../state/app-state";
+import { setView } from "../../state/views";
+import { config, shell } from "../../state/game-loop";
 import { Button, Icon, Segmented } from "../../ui";
 import { toastRejection } from "../../views/rpg-text";
 import { SheetRow } from "./SheetRow";
@@ -37,26 +38,42 @@ export function ModeSheet(props: { onClose: () => void }) {
   return (
     <View testID="sheet-mode" class="gap-3">
       <View class="gap-1.5">
-        <Text class="text-xs font-semibold text-muted-foreground">{t("modesheet.mode")}</Text>
+        <Text class="text-xs font-semibold text-muted-foreground">
+          {t("modesheet.mode")}
+        </Text>
         <Segmented<Mode>
           testID="mode-options"
           accessibilityLabel={t("modesheet.dialogue_mode")}
           value={currentMode(shell().mode)}
-          options={MODES.map((mode) => ({ value: mode, label: modeLabel(mode), testID: `mode-${mode}` }))}
+          options={MODES.map((mode) => ({
+            value: mode,
+            label: modeLabel(mode),
+            testID: `mode-${mode}`,
+          }))}
           onChange={(mode) => {
             void RyzaRpg.setMode(mode).catch(toastRejection);
           }}
         />
       </View>
       <View class="gap-1.5">
-        <Text class="text-xs font-semibold text-muted-foreground">{t("modesheet.output_style")}</Text>
+        <Text class="text-xs font-semibold text-muted-foreground">
+          {t("modesheet.output_style")}
+        </Text>
         <Segmented<Style>
           testID="style-options"
           accessibilityLabel={t("modesheet.output_style")}
           value={style()}
           options={[
-            { value: "voice", label: t("modesheet.voice"), testID: "style-voice" },
-            { value: "text", label: t("modesheet.text_only"), testID: "style-text" },
+            {
+              value: "voice",
+              label: t("modesheet.voice"),
+              testID: "style-voice",
+            },
+            {
+              value: "text",
+              label: t("modesheet.text_only"),
+              testID: "style-text",
+            },
           ]}
           onChange={(next) => {
             void RyzaRpg.setStyle(next).catch(toastRejection);
@@ -64,7 +81,11 @@ export function ModeSheet(props: { onClose: () => void }) {
         />
       </View>
       <View class="gap-2 border-t border-border pt-3">
-        <SheetRow label={t("shell.location")} value={shell().stageName || t("topbar.hideout")} testID="mode-stage" />
+        <SheetRow
+          label={t("shell.location")}
+          value={shell().stageName || t("topbar.hideout")}
+          testID="mode-stage"
+        />
         <Button
           testID="mode-open-map"
           variant="outline"
@@ -76,7 +97,9 @@ export function ModeSheet(props: { onClose: () => void }) {
           }}
         >
           <Icon name="map" size={14} color="gold" />
-          <Text class="text-xs font-medium text-gold">{t("modesheet.map")}</Text>
+          <Text class="text-xs font-medium text-gold">
+            {t("modesheet.map")}
+          </Text>
         </Button>
       </View>
     </View>

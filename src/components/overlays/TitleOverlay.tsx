@@ -3,7 +3,8 @@
 // `FireCanvas` derives ember activity from `activeOverlay()?.kind === "title"`.
 import { Text, View } from "nsh";
 import { t } from "../../i18n";
-import { closeOverlay, config, showOverlay } from "../../state/app-state";
+import { config } from "../../state/game-loop";
+import { closeOverlay, showOverlay } from "../../state/views";
 import { Button, Icon } from "../../ui";
 import { OverlayFrame } from "./OverlayFrame";
 
@@ -14,16 +15,28 @@ export function TitleOverlay() {
     else closeOverlay();
   };
   return (
-    <OverlayFrame testID="overlay-title" accessibilityLabel={t("titleoverlay.atelier_ryza")}>
+    <OverlayFrame
+      testID="overlay-title"
+      accessibilityLabel={t("titleoverlay.atelier_ryza")}
+    >
       <View class="items-center gap-2">
         <Icon name="sparkles" size={40} color="gold" />
         <Text role="header" class="text-center text-3xl font-bold text-gold">
           {t("titleoverlay.atelier_ryza")}
         </Text>
-        <Text class="text-center text-sm text-muted-foreground">{t("titleoverlay.text")}</Text>
+        <Text class="text-center text-sm text-muted-foreground">
+          {t("titleoverlay.text")}
+        </Text>
       </View>
-      <Button testID="title-start" variant="default" class="w-full" onPress={start}>
-        <Text class="text-sm font-medium">{firstRun() ? t("titleoverlay.start") : t("overlay.continue")}</Text>
+      <Button
+        testID="title-start"
+        variant="default"
+        class="w-full"
+        onPress={start}
+      >
+        <Text class="text-sm font-medium">
+          {firstRun() ? t("titleoverlay.start") : t("overlay.continue")}
+        </Text>
       </Button>
     </OverlayFrame>
   );

@@ -8,7 +8,8 @@ import { Window } from "nsh/desktop";
 import { RyzaCore } from "core";
 import { RyzaAvatar } from "avatar";
 import { AppShell } from "../components/shell/AppShell";
-import { activeOverlay, alarms, bindCoreState, game, setView, shell, type AppView } from "../state/app-state";
+import { activeOverlay, setView, type AppView } from "../state/views";
+import { alarms, bindCoreState, game, shell } from "../state/game-loop";
 import { stage, stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { announceVariantMiss } from "../views/CharaView";
@@ -17,7 +18,9 @@ import { Button } from "../ui";
 type Json = Record<string, unknown>;
 
 function record(value: unknown): Json {
-  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Json) : {};
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Json)
+    : {};
 }
 
 /**
@@ -33,7 +36,10 @@ function canonicalBaseline(baseline: string): string {
   const bundle = record(JSON.parse(baseline));
   const current = record(bundle.current);
   const settings = record(current.settings);
-  current.settings = { ...settings, app: { ...record(settings.app), lang: TEST_LANG } };
+  current.settings = {
+    ...settings,
+    app: { ...record(settings.app), lang: TEST_LANG },
+  };
   bundle.current = current;
   return JSON.stringify(bundle);
 }
@@ -68,22 +74,53 @@ function seeded(baseline: string): string {
     welcome_activity: { mission_clear: 3, touch: 1, talk: 5, login_bonus: 1 },
   };
   current.quests = { schema_version: 1, chain_no: 1, step: 4, side: null };
-  current.daily = { schema_version: 1, last_date: "", streak: 0, claimed_days: [] };
+  current.daily = {
+    schema_version: 1,
+    last_date: "",
+    streak: 0,
+    claimed_days: [],
+  };
   current.welcome = { schema_version: 1, day: 0, claimed: {}, milestones: {} };
   current.alarms = { schema_version: 1, items: [] };
   current.nsfw = { schema_version: 1, enabled: false, active: false };
   current.session = {
     ...record(current.session),
     history: [
-      { id: "hv-1", role: "user", content: "Shall we bake an apple pie?", at: 1_700_000_000_000, favorite: false },
-      { id: "hv-2", role: "assistant", content: "Honey makes everything sweeter!", at: 1_700_000_001_000, favorite: false },
-      { id: "hv-3", role: "user", content: "Remember the lighthouse", at: 1_700_000_002_000, favorite: true },
+      {
+        id: "hv-1",
+        role: "user",
+        content: "Shall we bake an apple pie?",
+        at: 1_700_000_000_000,
+        favorite: false,
+      },
+      {
+        id: "hv-2",
+        role: "assistant",
+        content: "Honey makes everything sweeter!",
+        at: 1_700_000_001_000,
+        favorite: false,
+      },
+      {
+        id: "hv-3",
+        role: "user",
+        content: "Remember the lighthouse",
+        at: 1_700_000_002_000,
+        favorite: true,
+      },
     ],
   };
   current.memory = {
     schema_version: 1,
     pending: [],
-    sessions: [{ id: "mv-1", layer: "session", text: "We went fishing at dawn", at_ms: 1, n: 2 }],
+    sessions: [
+      {
+        id: "mv-1",
+        layer: "session",
+        text: "We went fishing at dawn",
+        at_ms: 1,
+        n: 2,
+      },
+    ],
     summaries: [],
   };
   current.longmem = {
@@ -138,8 +175,14 @@ function Harness() {
         <Text testID="probe-ready" class="text-xs text-foreground">
           {`ready:${baseline().length > 0 && bound() ? "yes" : "no"}`}
         </Text>
-        <Text testID="probe-seeded" class="text-xs text-foreground">{`seeded:${seededOk() ? "yes" : "no"}`}</Text>
-        <Text testID="probe-restored" class="text-xs text-foreground">{`restored:${restored() ? "yes" : "no"}`}</Text>
+        <Text
+          testID="probe-seeded"
+          class="text-xs text-foreground"
+        >{`seeded:${seededOk() ? "yes" : "no"}`}</Text>
+        <Text
+          testID="probe-restored"
+          class="text-xs text-foreground"
+        >{`restored:${restored() ? "yes" : "no"}`}</Text>
         <Text testID="probe-state" class="text-xs text-foreground">
           {`stage=${shell().stage}|day=${shell().day}|stamina=${game().stamina}|money=${game().money}|posture=${shell().posture}|rim=${shell().rim}|skin=${shell().skin}|emotion=${stage.state().emotion}`}
         </Text>
@@ -148,7 +191,10 @@ function Harness() {
             .items.map((item) => item.id)
             .join(",")}`}
         </Text>
-        <Text testID="probe-crf-removed" class="text-xs text-foreground">{`crf-removed:${crfRemoved() ? "yes" : "no"}`}</Text>
+        <Text
+          testID="probe-crf-removed"
+          class="text-xs text-foreground"
+        >{`crf-removed:${crfRemoved() ? "yes" : "no"}`}</Text>
         <Text testID="probe-overlay" class="text-xs text-foreground">
           {`overlay:${activeOverlay()?.kind ?? "none"}`}
         </Text>
@@ -191,35 +237,85 @@ function Harness() {
         >
           <Text class="text-xs">Remove test crf</Text>
         </Button>
-        <Button variant="outline" size="sm" testID="probe-variant-miss" onPress={announceVariantMiss}>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-variant-miss"
+          onPress={announceVariantMiss}
+        >
           <Text class="text-xs">Variant miss</Text>
         </Button>
         <View class="flex-row flex-wrap gap-1">
-          <Button variant="outline" size="sm" testID="go-world" onPress={() => go("world")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-world"
+            onPress={() => go("world")}
+          >
             <Text class="text-xs">world</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-quest" onPress={() => go("quest")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-quest"
+            onPress={() => go("quest")}
+          >
             <Text class="text-xs">quest</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-chara" onPress={() => go("chara")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-chara"
+            onPress={() => go("chara")}
+          >
             <Text class="text-xs">chara</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-skin" onPress={() => go("skin")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-skin"
+            onPress={() => go("skin")}
+          >
             <Text class="text-xs">skin</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-daily" onPress={() => go("daily")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-daily"
+            onPress={() => go("daily")}
+          >
             <Text class="text-xs">daily</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-welcome" onPress={() => go("welcome")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-welcome"
+            onPress={() => go("welcome")}
+          >
             <Text class="text-xs">welcome</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-history" onPress={() => go("history")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-history"
+            onPress={() => go("history")}
+          >
             <Text class="text-xs">history</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-memory" onPress={() => go("memory")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-memory"
+            onPress={() => go("memory")}
+          >
             <Text class="text-xs">memory</Text>
           </Button>
-          <Button variant="outline" size="sm" testID="go-alarm" onPress={() => go("alarm")}>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-alarm"
+            onPress={() => go("alarm")}
+          >
             <Text class="text-xs">alarm</Text>
           </Button>
         </View>

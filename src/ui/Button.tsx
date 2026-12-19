@@ -15,9 +15,9 @@ const VARIANT: Record<ButtonVariant, string> = {
 };
 
 const SIZE: Record<ButtonSize, string> = {
-  sm: "h-8 gap-1.5 px-3",
+  sm: "h-7 gap-1.5 px-2.5",
   md: "h-11 gap-2 px-4",
-  icon: "size-11 shrink-0",
+  icon: "size-10 shrink-0",
 };
 
 export interface ButtonProps {
@@ -44,7 +44,7 @@ export function Button(props: ButtonProps) {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
       onPress={() => props.onPress?.()}
-      class={`flex-row items-center justify-center rounded-(--radius) focus-visible:border-ring disabled:opacity-50 ${
+      class={`flex-row items-center justify-center rounded-full focus-visible:border-ring disabled:opacity-50 ${
         VARIANT[props.variant ?? "ghost"]
       } ${SIZE[props.size ?? "md"]} ${props.class ?? ""}`}
     >

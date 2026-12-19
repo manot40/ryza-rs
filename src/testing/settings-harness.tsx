@@ -6,18 +6,22 @@ import { host, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { RyzaCore, RyzaSettings } from "core";
 import { AppShell } from "../components/shell/AppShell";
-import { bindCoreState, config, session, setView, shell } from "../state/app-state";
+import { setView } from "../state/views";
+import { bindCoreState, config, session, shell } from "../state/game-loop";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
 
 function Harness() {
-  const dataDir = typeof host.params.dataDir === "string" ? host.params.dataDir : null;
+  const dataDir =
+    typeof host.params.dataDir === "string" ? host.params.dataDir : null;
   const isolated = signal(dataDir === null);
   const formProbe = signal("form:none");
   const isolate =
     dataDir === null
       ? Promise.resolve()
-      : RyzaCore.useTestDataDir(dataDir).then(() => RyzaSettings.resetAllState());
+      : RyzaCore.useTestDataDir(dataDir).then(() =>
+          RyzaSettings.resetAllState(),
+        );
   void isolate
     .then(() => {
       setView("settings");
@@ -70,7 +74,10 @@ function Harness() {
   };
   const sessionProbe = () => {
     const value = session();
-    return { history: value.history.length, slots: value.slots.filter((slot) => slot.filled).length };
+    return {
+      history: value.history.length,
+      slots: value.slots.filter((slot) => slot.filled).length,
+    };
   };
 
   return (
@@ -103,8 +110,12 @@ function Harness() {
           onPress={() => {
             formProbe.set("form:reading");
             void RyzaSettings.getForm()
-              .then((snapshot) => formProbe.set(`form:${JSON.stringify(snapshot)}`))
-              .catch((error: unknown) => formProbe.set(`form-error:${String(error)}`));
+              .then((snapshot) =>
+                formProbe.set(`form:${JSON.stringify(snapshot)}`),
+              )
+              .catch((error: unknown) =>
+                formProbe.set(`form-error:${String(error)}`),
+              );
           }}
         >
           <Text class="text-xs">Read form</Text>

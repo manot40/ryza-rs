@@ -6,7 +6,7 @@
 import { Text, View } from "nsh";
 import { RyzaRpg } from "core";
 import { t } from "../i18n";
-import { nsfw, shell } from "../state/app-state";
+import { nsfw, shell } from "../state/game-loop";
 import { stage } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button, Icon, Segmented, Switch, type IconName } from "../ui";
@@ -14,7 +14,17 @@ import { toastRejection } from "./rpg-text";
 import { Section, ViewPanel } from "./ViewPanel";
 
 /** Expressions every bundled rig ships (`EmotionProfilesV4`). */
-export const EMOTIONS = ["neutral", "happy", "laughing", "shy", "tease", "sad", "crying", "angry", "cuddle"] as const;
+export const EMOTIONS = [
+  "neutral",
+  "happy",
+  "laughing",
+  "shy",
+  "tease",
+  "sad",
+  "crying",
+  "angry",
+  "cuddle",
+] as const;
 /** One-shot motions to try (the rigs' tap-reaction overlays). */
 export const MOTIONS = [
   "motion_touch_A_001_active",
@@ -28,11 +38,41 @@ const PAN_STEP = 40;
 
 type Posture = "posture_standing" | "posture_sitting";
 
-const PAN: readonly { icon: IconName; dx: number; dy: number; key: string; label: () => string }[] = [
-  { icon: "arrow-left", dx: -PAN_STEP, dy: 0, key: "left", label: () => t("rpg.pan_left") },
-  { icon: "arrow-up", dx: 0, dy: -PAN_STEP, key: "up", label: () => t("rpg.pan_up") },
-  { icon: "arrow-down", dx: 0, dy: PAN_STEP, key: "down", label: () => t("rpg.pan_down") },
-  { icon: "arrow-right", dx: PAN_STEP, dy: 0, key: "right", label: () => t("rpg.pan_right") },
+const PAN: readonly {
+  icon: IconName;
+  dx: number;
+  dy: number;
+  key: string;
+  label: () => string;
+}[] = [
+  {
+    icon: "arrow-left",
+    dx: -PAN_STEP,
+    dy: 0,
+    key: "left",
+    label: () => t("rpg.pan_left"),
+  },
+  {
+    icon: "arrow-up",
+    dx: 0,
+    dy: -PAN_STEP,
+    key: "up",
+    label: () => t("rpg.pan_up"),
+  },
+  {
+    icon: "arrow-down",
+    dx: 0,
+    dy: PAN_STEP,
+    key: "down",
+    label: () => t("rpg.pan_down"),
+  },
+  {
+    icon: "arrow-right",
+    dx: PAN_STEP,
+    dy: 0,
+    key: "right",
+    label: () => t("rpg.pan_right"),
+  },
 ];
 
 const EMOTION_LABEL: Record<(typeof EMOTIONS)[number], () => string> = {
@@ -48,7 +88,10 @@ const EMOTION_LABEL: Record<(typeof EMOTIONS)[number], () => string> = {
 };
 
 export function CharaView() {
-  const posture = (): Posture => (shell().posture === "posture_sitting" ? "posture_sitting" : "posture_standing");
+  const posture = (): Posture =>
+    shell().posture === "posture_sitting"
+      ? "posture_sitting"
+      : "posture_standing";
 
   return (
     <ViewPanel testID="view-chara" title={t("shell.chara")} layout="sheet">
@@ -101,10 +144,20 @@ export function CharaView() {
           testID="chara-posture"
           accessibilityLabel={t("talkview.toggle_posture")}
           value={posture()}
-          onChange={(next) => void RyzaRpg.setPosture(next).catch(toastRejection)}
+          onChange={(next) =>
+            void RyzaRpg.setPosture(next).catch(toastRejection)
+          }
           options={[
-            { value: "posture_standing", label: t("talkview.stand"), testID: "posture-standing" },
-            { value: "posture_sitting", label: t("talkview.sit"), testID: "posture-sitting" },
+            {
+              value: "posture_standing",
+              label: t("talkview.stand"),
+              testID: "posture-standing",
+            },
+            {
+              value: "posture_sitting",
+              label: t("talkview.sit"),
+              testID: "posture-sitting",
+            },
           ]}
         />
       </Section>
@@ -115,7 +168,9 @@ export function CharaView() {
               <Button
                 testID={`emotion-${emotion()}`}
                 size="sm"
-                variant={stage.state().emotion === emotion() ? "default" : "outline"}
+                variant={
+                  stage.state().emotion === emotion() ? "default" : "outline"
+                }
                 selected={stage.state().emotion === emotion()}
                 onPress={() => stage.set({ emotion: emotion() })}
               >
@@ -136,7 +191,9 @@ export function CharaView() {
                 onPress={() => stage.handle()?.triggerMotion(motion())}
               >
                 <Icon name="hand" size={12} />
-                <Text class="text-xs">{t("rpg.motion_0", { p0: index() + 1 })}</Text>
+                <Text class="text-xs">
+                  {t("rpg.motion_0", { p0: index() + 1 })}
+                </Text>
               </Button>
             )}
           </Each>
@@ -147,7 +204,9 @@ export function CharaView() {
           testID="chara-rim"
           label={t("rpg.rim_light")}
           checked={shell().rim}
-          onChange={(enabled) => void RyzaRpg.setRimEnabled(enabled).catch(toastRejection)}
+          onChange={(enabled) =>
+            void RyzaRpg.setRimEnabled(enabled).catch(toastRejection)
+          }
         />
         <NsfwSwitch testID="chara-nsfw" />
       </Section>
@@ -164,10 +223,14 @@ export function NsfwSwitch(props: { testID: string }) {
         label={t("rpg.alternate_texture")}
         checked={nsfw().active}
         disabled={!nsfw().enabled}
-        onChange={(active) => void RyzaRpg.setNsfwActive(active).catch(toastRejection)}
+        onChange={(active) =>
+          void RyzaRpg.setNsfwActive(active).catch(toastRejection)
+        }
       />
       <If when={!nsfw().enabled}>
-        <Text class="text-xs text-muted-foreground">{t("rpg.nsfw_disabled")}</Text>
+        <Text class="text-xs text-muted-foreground">
+          {t("rpg.nsfw_disabled")}
+        </Text>
       </If>
     </View>
   );

@@ -6,15 +6,43 @@
 // - the stage area above the panel passes taps through to `<AvatarStage/>`;
 // - the composer rises with the software keyboard (`keyboardFrame`) instead of
 //   legacy's `ime-viewport.ts` DOM hacks.
-import { cleanup, computed, effect, keyboardFrame, List, safeArea, signal, Text, View, type Accessor } from "nsh";
+import {
+  cleanup,
+  computed,
+  effect,
+  keyboardFrame,
+  List,
+  safeArea,
+  signal,
+  Text,
+  View,
+  type Accessor,
+} from "nsh";
 import { RyzaTalk } from "core";
-import { VoiceToggle, type VoiceFailure, type VoiceListener } from "../components/fx/VoiceToggle";
+import {
+  VoiceToggle,
+  type VoiceFailure,
+  type VoiceListener,
+} from "../components/fx/VoiceToggle";
 import { t } from "../i18n";
 import { DEFAULT_TYPE_MS } from "../loop/typewriter";
-import { talkLoop, type LiveTurn, type TalkLoop, type TurnFailure } from "../loop/talk-loop";
-import { config, session, setView, showOverlay } from "../state/app-state";
+import {
+  talkLoop,
+  type LiveTurn,
+  type TalkLoop,
+  type TurnFailure,
+} from "../loop/talk-loop";
+import { config, session } from "../state/game-loop";
+import { setView, showOverlay } from "../state/views";
 import { toast } from "../state/toast";
-import { Button, Disclosure, Icon, Markdown, TextField, type IconName } from "../ui";
+import {
+  Button,
+  Disclosure,
+  Icon,
+  Markdown,
+  TextField,
+  type IconName,
+} from "../ui";
 import { Header } from "./Header";
 
 const PASS_THROUGH = { pointerEvents: "box-none" } as const;
@@ -30,7 +58,15 @@ export interface ChatRow {
 }
 
 /** History rows (minus those the live turn still renders) then the live turn, newest first for the inverted list. */
-export function chatRows(history: readonly { id: string; role: string; text: string; favorite: boolean }[], live: LiveTurn | null): ChatRow[] {
+export function chatRows(
+  history: readonly {
+    id: string;
+    role: string;
+    text: string;
+    favorite: boolean;
+  }[],
+  live: LiveTurn | null,
+): ChatRow[] {
   const hidden = new Set<string>();
   if (live?.recorded) {
     if (live.recorded.userId) hidden.add(live.recorded.userId);
@@ -48,24 +84,44 @@ export function chatRows(history: readonly { id: string; role: string; text: str
     });
   }
   if (live) {
-    rows.push({ id: `${live.id}:user`, kind: "live-user", text: live.userText, entryId: "", favorite: false });
-    rows.push({ id: `${live.id}:reply`, kind: "live-reply", text: "", entryId: live.recorded?.replyId ?? "", favorite: false });
+    rows.push({
+      id: `${live.id}:user`,
+      kind: "live-user",
+      text: live.userText,
+      entryId: "",
+      favorite: false,
+    });
+    rows.push({
+      id: `${live.id}:reply`,
+      kind: "live-reply",
+      text: "",
+      entryId: live.recorded?.replyId ?? "",
+      favorite: false,
+    });
   }
   return rows.reverse();
 }
 
 /** Short label + icon of an applied `<state>` tag (`exp+5`, `money-10`, `inventory_added:uni`, `quest`, ...). */
-export function rewardBadge(tag: string): { icon: IconName; label: string } | null {
+export function rewardBadge(
+  tag: string,
+): { icon: IconName; label: string } | null {
   const amount = /^(exp|money|stamina)([+-]\d+|=\d+)$/.exec(tag);
   if (amount) {
     const [, kind, raw = ""] = amount;
     const n = raw.startsWith("=") ? `= ${raw.slice(1)}` : raw;
-    if (kind === "exp") return { icon: "sparkles", label: t("talk.reward_exp", { n }) };
-    if (kind === "money") return { icon: "coins", label: t("talk.reward_gold", { n }) };
+    if (kind === "exp")
+      return { icon: "sparkles", label: t("talk.reward_exp", { n }) };
+    if (kind === "money")
+      return { icon: "coins", label: t("talk.reward_gold", { n }) };
     return { icon: "zap", label: t("talk.reward_stamina", { n }) };
   }
   const item = /^(?:ryza_)?inventory_add(?:ed)?:(.+)$/.exec(tag);
-  if (item) return { icon: "package", label: t("talk.reward_item", { item: item[1] ?? "" }) };
+  if (item)
+    return {
+      icon: "package",
+      label: t("talk.reward_item", { item: item[1] ?? "" }),
+    };
   if (tag === "quest") return { icon: "trophy", label: t("talk.reward_quest") };
   return null;
 }
@@ -74,8 +130,16 @@ function RewardBadges(props: { tags: Accessor<string[]> }) {
   const badges = computed(() =>
     props
       .tags()
-      .map((tag, index) => ({ key: `${index}:${tag}`, badge: rewardBadge(tag) }))
-      .filter((entry): entry is { key: string; badge: { icon: IconName; label: string } } => entry.badge !== null),
+      .map((tag, index) => ({
+        key: `${index}:${tag}`,
+        badge: rewardBadge(tag),
+      }))
+      .filter(
+        (
+          entry,
+        ): entry is { key: string; badge: { icon: IconName; label: string } } =>
+          entry.badge !== null,
+      ),
   );
   return (
     <If when={badges().length > 0}>
@@ -110,9 +174,14 @@ function Reasoning(props: {
         onToggle={() => props.onToggle(props.rowId())}
         icon="brain"
         label={t("talk.reasoning")}
-        accessibilityLabel={open() ? t("talk.hide_reasoning") : t("talk.show_reasoning")}
+        accessibilityLabel={
+          open() ? t("talk.hide_reasoning") : t("talk.show_reasoning")
+        }
       >
-        <Text testID="reasoning-text" class="text-xs italic text-muted-foreground">
+        <Text
+          testID="reasoning-text"
+          class="text-xs italic text-muted-foreground"
+        >
           {props.text()}
         </Text>
       </Disclosure>
@@ -143,9 +212,16 @@ function ChatBubble(props: {
   const kind = computed(() => props.row().kind);
   const mine = () => kind() === "user" || kind() === "live-user";
   const live = () => (kind() === "live-reply" ? loop.live() : null);
-  const replyText = () => (kind() === "live-reply" ? loop.typewriter.shown() : props.row().text);
-  const thinking = () => (kind() === "live-reply" ? (live()?.thinking ?? "") : loop.thinkingFor(props.row().entryId));
-  const rewards = () => (kind() === "live-reply" ? (live()?.rewards ?? []) : loop.rewardsFor(props.row().entryId));
+  const replyText = () =>
+    kind() === "live-reply" ? loop.typewriter.shown() : props.row().text;
+  const thinking = () =>
+    kind() === "live-reply"
+      ? (live()?.thinking ?? "")
+      : loop.thinkingFor(props.row().entryId);
+  const rewards = () =>
+    kind() === "live-reply"
+      ? (live()?.rewards ?? [])
+      : loop.rewardsFor(props.row().entryId);
   const status = () => live()?.status;
   const failureLabel = () => {
     const turn = live();
@@ -157,38 +233,66 @@ function ChatBubble(props: {
       <If
         when={!mine()}
         else={
-          <View testID="bubble-user" class="max-w-[85%] rounded-(--radius) bg-primary px-3 py-2">
+          <View
+            testID="bubble-user"
+            class="max-w-[85%] rounded-(--radius) bg-primary px-3 py-2"
+          >
             <Text class="text-sm text-primary-foreground">
               {props.row().text}
             </Text>
           </View>
         }
       >
-        <View testID="bubble-reply" class="max-w-[92%] gap-1.5 rounded-(--radius) border border-border bg-card px-3 py-2">
-          <Text class="text-xs font-semibold text-gold">{t("talkview.text")}</Text>
+        <View
+          testID="bubble-reply"
+          class="max-w-[92%] gap-1.5 rounded-(--radius) border border-border bg-card px-3 py-2"
+        >
+          <Text class="text-xs font-semibold text-gold">
+            {t("talkview.text")}
+          </Text>
           <Reasoning
             rowId={() => props.row().id}
             text={thinking}
             expanded={props.expanded}
             onToggle={props.onToggleReasoning}
           />
-          <If when={(status() === "pending" || status() === "streaming") && replyText().length === 0}>
-            <Text testID="thinking-indicator" class="text-sm italic text-muted-foreground">
+          <If
+            when={
+              (status() === "pending" || status() === "streaming") &&
+              replyText().length === 0
+            }
+          >
+            <Text
+              testID="thinking-indicator"
+              class="text-sm italic text-muted-foreground"
+            >
               {t("talkview.ryza_is_thinking")}
             </Text>
           </If>
           <If when={replyText().length > 0}>
             <View onPress={() => loop.skipTypewriter()}>
-              <Markdown testID="reply-text" markdown={replyText()} streaming={kind() === "live-reply"} />
+              <Markdown
+                testID="reply-text"
+                markdown={replyText()}
+                streaming={kind() === "live-reply"}
+              />
             </View>
           </If>
           <If when={status() === "error" || status() === "cancelled"}>
             {(_) => (
               <View class="flex-row items-center gap-2">
-                <Text testID="turn-failure" class="flex-1 text-xs text-destructive">
+                <Text
+                  testID="turn-failure"
+                  class="flex-1 text-xs text-destructive"
+                >
                   {failureLabel()}
                 </Text>
-                <If when={live()?.failure !== "cancelled" && live()?.failure !== "no-key"}>
+                <If
+                  when={
+                    live()?.failure !== "cancelled" &&
+                    live()?.failure !== "no-key"
+                  }
+                >
                   <Button
                     testID="retry-turn"
                     size="sm"
@@ -214,9 +318,11 @@ function ChatBubble(props: {
                 variant="ghost"
                 accessibilityLabel={t("talkview.replay_voice")}
                 onPress={() => {
-                  void RyzaTalk.replayLine(props.row().text, "").then((spoken) => {
-                    if (!spoken) toast.show(t("talk.voice_unavailable"));
-                  });
+                  void RyzaTalk.replayLine(props.row().text, "").then(
+                    (spoken) => {
+                      if (!spoken) toast.show(t("talk.voice_unavailable"));
+                    },
+                  );
                 }}
               >
                 <Icon name="play" size={14} color="muted-foreground" />
@@ -226,12 +332,22 @@ function ChatBubble(props: {
                 size="sm"
                 variant="ghost"
                 selected={props.row().favorite}
-                accessibilityLabel={props.row().favorite ? t("talk.remove_favorite") : t("talkview.favorite_voice")}
+                accessibilityLabel={
+                  props.row().favorite
+                    ? t("talk.remove_favorite")
+                    : t("talkview.favorite_voice")
+                }
                 onPress={() => {
-                  void RyzaTalk.toggleFavorite(props.row().entryId).catch((error: unknown) => toast.error(String(error)));
+                  void RyzaTalk.toggleFavorite(props.row().entryId).catch(
+                    (error: unknown) => toast.error(String(error)),
+                  );
                 }}
               >
-                <Icon name="star" size={14} color={props.row().favorite ? "gold" : "muted-foreground"} />
+                <Icon
+                  name="star"
+                  size={14}
+                  color={props.row().favorite ? "gold" : "muted-foreground"}
+                />
               </Button>
             </View>
           </If>
@@ -241,7 +357,11 @@ function ChatBubble(props: {
   );
 }
 
-const QUICK_REPLIES = ["talk.quick_hello", "talk.quick_today", "talk.quick_gather"] as const;
+const QUICK_REPLIES = [
+  "talk.quick_hello",
+  "talk.quick_today",
+  "talk.quick_gather",
+] as const;
 
 export interface TalkViewProps {
   /** The loop to drive (default: the app's shared loop). */
@@ -257,23 +377,28 @@ export function TalkView(props: TalkViewProps) {
   /** Open reasoning sections by row id: data keyed by id, never per-cell signals. */
   const expanded = signal<Record<string, boolean>>({});
 
-  const previousFailureHandler = loop.setFailureHandler((failure: TurnFailure, message: string) => {
-    if (failure === "no-key") {
-      toast.error(t("gamecontent.api_key_is_not_configured"));
-      setView("settings");
-    } else if (failure === "no-stamina") {
-      toast.error(t("gamecontent.not_enough_stamina"));
-      showOverlay({ kind: "faint" });
-    } else if (failure === "network") {
-      toast.error(t("gamecontent.network_error_0", { p0: message }));
-    }
-  });
+  const previousFailureHandler = loop.setFailureHandler(
+    (failure: TurnFailure, message: string) => {
+      if (failure === "no-key") {
+        toast.error(t("gamecontent.api_key_is_not_configured"));
+        setView("settings");
+      } else if (failure === "no-stamina") {
+        toast.error(t("gamecontent.not_enough_stamina"));
+        showOverlay({ kind: "faint" });
+      } else if (failure === "network") {
+        toast.error(t("gamecontent.network_error_0", { p0: message }));
+      }
+    },
+  );
   cleanup(() => loop.setFailureHandler(previousFailureHandler));
   loop.attach();
-  effect(() => loop.typewriter.setIntervalMs(config().textSpeed || DEFAULT_TYPE_MS));
+  effect(() =>
+    loop.typewriter.setIntervalMs(config().textSpeed || DEFAULT_TYPE_MS),
+  );
 
   const rows = computed(() => chatRows(session().history, loop.live()));
-  const keyboardInset = () => Math.max(0, keyboardFrame().height - safeArea().bottom);
+  const keyboardInset = () =>
+    Math.max(0, keyboardFrame().height - safeArea().bottom);
 
   const send = (text: string) => {
     const message = text.trim();
@@ -281,10 +406,15 @@ export function TalkView(props: TalkViewProps) {
     draft.set("");
     void loop.send(message);
   };
-  const toggleReasoning = (id: string) => expanded.update((map) => ({ ...map, [id]: !map[id] }));
+  const toggleReasoning = (id: string) =>
+    expanded.update((map) => ({ ...map, [id]: !map[id] }));
   const voiceError = (failure: VoiceFailure) => {
     toast.error(
-      failure === "no-stt" ? t("talk.no_stt") : failure === "mic-denied" ? t("talk.mic_denied") : t("talk.mic_unavailable"),
+      failure === "no-stt"
+        ? t("talk.no_stt")
+        : failure === "mic-denied"
+          ? t("talk.mic_denied")
+          : t("talk.mic_unavailable"),
     );
   };
 
@@ -292,7 +422,10 @@ export function TalkView(props: TalkViewProps) {
     <View testID="view-talk" class="flex-1" style={PASS_THROUGH}>
       {/* The stage area: empty space passes taps to the avatar's hit-testing. */}
       <View testID="talk-stage-area" class="flex-1" style={PASS_THROUGH} />
-      <View testID="talk-panel" class="mx-2 mb-2 gap-1 rounded-(--radius) border border-border bg-card py-1">
+      <View
+        testID="talk-panel"
+        class="mx-2 mb-2 gap-1 rounded-(--radius) border border-border bg-card py-1"
+      >
         <Header testID="talk-header" title={t("talk.conversation")}>
           <Button
             testID="toggle-log"
@@ -302,7 +435,10 @@ export function TalkView(props: TalkViewProps) {
             accessibilityLabel={t("talkview.toggle_log_panel")}
             onPress={() => collapsed.update((value) => !value)}
           >
-            <Icon name={collapsed() ? "chevron-up" : "chevron-down"} size={18} />
+            <Icon
+              name={collapsed() ? "chevron-up" : "chevron-down"}
+              size={18}
+            />
           </Button>
         </Header>
         <If when={!collapsed()}>
@@ -315,14 +451,26 @@ export function TalkView(props: TalkViewProps) {
             estimatedItemSize={72}
             keyboardDismissMode="on-drag"
           >
-            {(row) => <ChatBubble row={row} loop={loop} expanded={expanded} onToggleReasoning={toggleReasoning} />}
+            {(row) => (
+              <ChatBubble
+                row={row}
+                loop={loop}
+                expanded={expanded}
+                onToggleReasoning={toggleReasoning}
+              />
+            )}
           </List>
         </If>
         <If when={!loop.busy() && draft().length === 0}>
           <View testID="quick-replies" class="flex-row flex-wrap gap-1.5 px-2">
             <Each of={[...QUICK_REPLIES]}>
               {(key) => (
-                <Button size="sm" variant="outline" testID={`quick-${key()}`} onPress={() => send(t(key()))}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  testID={`quick-${key()}`}
+                  onPress={() => send(t(key()))}
+                >
                   <Text class="text-xs">{t(key())}</Text>
                 </Button>
               )}

@@ -4,7 +4,7 @@
 // owner. (Background/OS-scheduled alarms are a platform feature for later.)
 import { cleanup } from "nsh";
 import { RyzaJournal } from "core";
-import { showOverlay, type ActiveOverlay } from "./app-state";
+import { showOverlay, type ActiveOverlay } from "./views";
 
 const POLL_MS = 15_000;
 /** Snooze length when an alarm does not say. */
@@ -32,13 +32,19 @@ export function snoozeAlarm(alarm: AlarmOverlay): void {
 }
 
 /** Starts the checker for the current owner; returns the check for tests. */
-export function useAlarmClock(now: () => Date = () => new Date()): () => Promise<void> {
+export function useAlarmClock(
+  now: () => Date = () => new Date(),
+): () => Promise<void> {
   let lastFired = "";
   const check = async (): Promise<void> => {
     const date = now();
     const minuteKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`;
     if (minuteKey === lastFired) return;
-    const due = await RyzaJournal.dueAlarms(date.getHours(), date.getMinutes(), date.getDay());
+    const due = await RyzaJournal.dueAlarms(
+      date.getHours(),
+      date.getMinutes(),
+      date.getDay(),
+    );
     const first = due[0];
     if (!first) return;
     lastFired = minuteKey;

@@ -3,15 +3,17 @@
 // Bag upgrades stay with the economy work of a later phase.
 import { signal, Text, View } from "nsh";
 import { t } from "../../i18n";
-import { game } from "../../state/app-state";
+import { game } from "../../state/game-loop";
 import { Segmented } from "../../ui";
 
 type Bag = "you" | "ryza";
 
 export function InventorySheet() {
   const bag = signal<Bag>("you");
-  const items = () => (bag() === "you" ? game().inventory : game().ryzaInventory);
-  const capacity = () => (bag() === "you" ? game().bagYouCap : game().bagRyzaCap);
+  const items = () =>
+    bag() === "you" ? game().inventory : game().ryzaInventory;
+  const capacity = () =>
+    bag() === "you" ? game().bagYouCap : game().bagRyzaCap;
 
   return (
     <View testID="sheet-inventory" class="gap-3">
@@ -20,15 +22,26 @@ export function InventorySheet() {
         accessibilityLabel={t("inventorysheet.inventory")}
         value={bag()}
         options={[
-          { value: "you", label: t("inventorysheet.your_bag"), testID: "bag-you" },
-          { value: "ryza", label: t("inventorysheet.ryza_s_bag"), testID: "bag-ryza" },
+          {
+            value: "you",
+            label: t("inventorysheet.your_bag"),
+            testID: "bag-you",
+          },
+          {
+            value: "ryza",
+            label: t("inventorysheet.ryza_s_bag"),
+            testID: "bag-ryza",
+          },
         ]}
         onChange={(next) => bag.set(next)}
       />
       <If
         when={items().length > 0}
         else={
-          <Text testID="bag-empty" class="py-6 text-center text-sm text-muted-foreground">
+          <Text
+            testID="bag-empty"
+            class="py-6 text-center text-sm text-muted-foreground"
+          >
             {t("inventorysheet.bag_is_empty")}
           </Text>
         }
@@ -40,7 +53,9 @@ export function InventorySheet() {
                 testID={`item-${item().id}`}
                 class="flex-row items-center justify-between rounded-(--radius) border border-border p-2"
               >
-                <Text class="text-sm font-medium text-card-foreground">{item().name}</Text>
+                <Text class="text-sm font-medium text-card-foreground">
+                  {item().name}
+                </Text>
                 <Text class="text-sm text-muted-foreground">{`×${item().count}`}</Text>
               </View>
             )}

@@ -8,30 +8,29 @@ import { BackHandler } from "nsh/mobile";
 import { RyzaAudio, RyzaRpg } from "core";
 import { announceVariantMiss } from "../../views/CharaView";
 import { AvatarStage } from "../AvatarStage";
+import { config, shell, timeOfDayCode } from "../../state/game-loop";
 import {
   activeOverlay,
   activeSheet,
   activeView,
   closeOverlay,
   closeSheet,
-  config,
-  drawerOpen,
-  setView,
-  shell,
-  timeOfDayCode,
-} from "../../state/app-state";
+  closeView,
+  sidebarOpen,
+} from "../../state/views";
 import { stage } from "../../state/stage-handle";
 import { renderView } from "../../views/registry";
+import { TalkView } from "../../views/TalkView";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
 import { ConfettiCanvas } from "../fx/ConfettiCanvas";
 import { FireCanvas } from "../fx/FireCanvas";
 import { Drawer } from "./Drawer";
-import { MobileTabBar } from "./MobileTabBar";
 import { QuickSheetHost } from "./QuickSheetHost";
 import { SideMenu } from "./SideMenu";
 import { ToastHost } from "./ToastHost";
 import { TopBar } from "./TopBar";
+import { RailMenu } from "./RailMenu";
 
 /** Window width (points) from which the persistent side menu replaces the tab bar. */
 export const WIDE_BREAKPOINT = 768;
@@ -72,12 +71,12 @@ export function AppShell() {
       closeSheet();
       return true;
     }
-    if (drawerOpen()) {
-      drawerOpen.set(false);
+    if (sidebarOpen()) {
+      sidebarOpen.set(false);
       return true;
     }
-    if (activeView() !== "talk") {
-      setView("talk");
+    if (activeView() !== null) {
+      closeView();
       return true;
     }
     return false;
@@ -110,14 +109,13 @@ export function AppShell() {
         <If when={wide()}>
           <SideMenu />
         </If>
-        <View class="flex-1" style={PASS_THROUGH}>
+        <View class="flex flex-col flex-1" style={PASS_THROUGH}>
           <TopBar compact={!wide()} />
+          <RailMenu />
           <View testID="view-slot" class="flex-1" style={PASS_THROUGH}>
-            {renderView(activeView())}
+            <TalkView />
+            <If when={activeView()}>{(view) => renderView(view())}</If>
           </View>
-          <If when={!wide()}>
-            <MobileTabBar />
-          </If>
         </View>
       </View>
       <If when={!wide()}>

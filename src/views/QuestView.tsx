@@ -5,7 +5,8 @@
 import { Text, View, type JSX } from "nsh";
 import { RyzaRpg, type QuestBoard, type QuestInfo } from "core";
 import { t } from "../i18n";
-import { config, game, quests, setView, shell } from "../state/app-state";
+import { config, game, quests, shell } from "../state/game-loop";
+import { closeView, setView } from "../state/views";
 import { liveQuery } from "../state/live-query";
 import { toast } from "../state/toast";
 import { Button, Icon } from "../ui";
@@ -15,20 +16,38 @@ import { Section, ViewPanel } from "./ViewPanel";
 const EMPTY_BOARD: QuestBoard = { chainComplete: false, sailed: false };
 
 function ProgressBar(props: { step: number; need: number; testID?: string }) {
-  const percent = () => (props.need > 0 ? Math.min(100, Math.round((props.step / props.need) * 100)) : 0);
+  const percent = () =>
+    props.need > 0
+      ? Math.min(100, Math.round((props.step / props.need) * 100))
+      : 0;
   return (
-    <View testID={props.testID} class="h-2 w-full overflow-hidden rounded-full bg-muted">
-      <View class="h-full rounded-full bg-primary transition-all" style={{ width: `${percent()}%` }} />
+    <View
+      testID={props.testID}
+      class="h-2 w-full overflow-hidden rounded-full bg-muted"
+    >
+      <View
+        class="h-full rounded-full bg-primary transition-all"
+        style={{ width: `${percent()}%` }}
+      />
     </View>
   );
 }
 
-function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JSX.Element }) {
+function QuestCard(props: {
+  quest: QuestInfo;
+  onClaim: () => void;
+  children?: JSX.Element;
+}) {
   const quest = () => props.quest;
   return (
-    <View testID={`quest-${quest().kind}`} class="gap-2 rounded-(--radius) border border-border p-3">
+    <View
+      testID={`quest-${quest().kind}`}
+      class="gap-2 rounded-(--radius) border border-border p-3"
+    >
       <Text class="text-xs font-semibold text-gold">
-        {quest().kind === "main" ? t("questview.main_quest_0", { p0: quest().no }) : t("questview.side_quest")}
+        {quest().kind === "main"
+          ? t("questview.main_quest_0", { p0: quest().no })
+          : t("questview.side_quest")}
       </Text>
       <Text role="header" class="text-base font-semibold text-card-foreground">
         {quest().title}
@@ -37,16 +56,27 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
       <View class="flex-row items-center gap-2">
         <Icon name="list-checks" size={14} color="muted-foreground" />
         <Text class="flex-1 text-xs text-card-foreground">{quest().goal}</Text>
-        <Text testID={`quest-${quest().kind}-progress`} class="text-xs text-muted-foreground">
+        <Text
+          testID={`quest-${quest().kind}-progress`}
+          class="text-xs text-muted-foreground"
+        >
           {`${quest().step}/${quest().need}`}
         </Text>
       </View>
       <ProgressBar step={quest().step} need={quest().need} />
       <View class="flex-row flex-wrap items-center gap-3">
-        <Text class="text-xs text-muted-foreground">{t("questview.rewards")}</Text>
-        <Text class="text-xs text-leaf">{t("questview.0_exp", { p0: quest().rewardExp })}</Text>
-        <Text class="text-xs text-gold">{t("questview.0_g", { p0: quest().rewardMoney })}</Text>
-        <Text class="text-xs text-muted-foreground">{t("questview.cost_0_stamina", { p0: quest().cost })}</Text>
+        <Text class="text-xs text-muted-foreground">
+          {t("questview.rewards")}
+        </Text>
+        <Text class="text-xs text-leaf">
+          {t("questview.0_exp", { p0: quest().rewardExp })}
+        </Text>
+        <Text class="text-xs text-gold">
+          {t("questview.0_g", { p0: quest().rewardMoney })}
+        </Text>
+        <Text class="text-xs text-muted-foreground">
+          {t("questview.cost_0_stamina", { p0: quest().cost })}
+        </Text>
       </View>
       <View class="flex-row flex-wrap gap-2">
         <Button
@@ -65,7 +95,7 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
           </Button>
         </If>
         <If when={!quest().ready && quest().questType !== "explore"}>
-          <Button size="sm" variant="outline" onPress={() => setView("talk")}>
+          <Button size="sm" variant="outline" onPress={closeView}>
             <Text class="text-xs">{t("questview.ask_ryza")}</Text>
           </Button>
         </If>
@@ -76,13 +106,11 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
 }
 
 export function QuestView() {
-  const board = liveQuery(() => RyzaRpg.questBoard(), EMPTY_BOARD, () => [
-    quests(),
-    game().money,
-    game().sailed,
-    config().cheat,
-    shell().lang,
-  ]);
+  const board = liveQuery(
+    () => RyzaRpg.questBoard(),
+    EMPTY_BOARD,
+    () => [quests(), game().money, game().sailed, config().cheat, shell().lang],
+  );
   const claimMain = () => {
     void RyzaRpg.claimMainQuest().then(celebrateQuest).catch(toastRejection);
   };
@@ -113,7 +141,12 @@ export function QuestView() {
         <If
           when={board.value().side}
           else={
-            <Button testID="start-side" variant="outline" class="w-full" onPress={reroll}>
+            <Button
+              testID="start-side"
+              variant="outline"
+              class="w-full"
+              onPress={reroll}
+            >
               <Icon name="plus" size={14} />
               <Text class="text-sm">{t("rpg.start_side_quest")}</Text>
             </Button>
@@ -121,7 +154,12 @@ export function QuestView() {
         >
           {(side) => (
             <QuestCard quest={side()} onClaim={claimSide}>
-              <Button testID="reroll-side" size="sm" variant="ghost" onPress={reroll}>
+              <Button
+                testID="reroll-side"
+                size="sm"
+                variant="ghost"
+                onPress={reroll}
+              >
                 <Icon name="shuffle" size={14} color="muted-foreground" />
                 <Text class="text-xs">{t("rpg.reroll_side_quest")}</Text>
               </Button>
