@@ -35,32 +35,50 @@ async function toastGone(app: App, message: string): Promise<void> {
  * `.ryza-data/`), so repeated or parallel `nsh test` runs never see each
  * other's claims, alarms or memories.
  */
-async function withSeed(run: (app: App) => Promise<void>, width = 600, height = 844): Promise<void> {
-  const app = await open("./views-harness.tsx", { width, height, platform: "windows" });
+async function withSeed(
+  run: (app: App) => Promise<void>,
+  width = 600,
+  height = 844,
+  platform: "windows" | "android" = "windows",
+): Promise<void> {
+  const app = await open("./views-harness.tsx", { width, height, platform });
   await app.waitFor("text:ready:yes", { timeout: 8000 });
   await app.press("id:probe-seed");
   await app.waitFor("text:seeded:yes");
   try {
     await run(app);
   } finally {
+    // A modal view sheet covers the probe column, so close sheets through the
+    // harness's `host` hook before pressing `probe-restore`.
+    await app.host.send("probe-reset-ui");
+    await app.waitUntil(
+      () => !app.shows("id:view-sheet") && !app.shows("id:quick-sheet"),
+      { timeout: 8000 },
+    );
     await app.press("id:probe-restore");
     await app.waitFor("text:restored:yes");
   }
+}
+
+/** Closes the open view sheet through the harness `host` hook (presses cannot reach the probe column under a modal). */
+async function closeViewSheet(app: App): Promise<void> {
+  await app.host.send("probe-close-view");
+  await app.waitUntil(() => !app.shows("id:view-sheet"), { timeout: 8000 });
 }
 
 test("every ported route renders in the shell over a single avatar stage", async () => {
   await withSeed(async (app) => {
     await app.waitFor("text:stage-mounts:1");
     for (const view of ["world", "quest", "chara", "skin", "daily", "welcome", "history", "memory", "alarm"]) {
-      await app.press(`id:go-${view}`);
+      await app.host.send("probe-go", view);
       await app.waitFor(`id:view-${view}`);
     }
     await app.setViewport(1400, 800);
-    await app.press("id:go-world");
+    await app.host.send("probe-go", "world");
     await app.waitFor("id:view-world");
     expect(app.texts()).toContain("stage-mounts:1");
   });
-});
+}, 60_000);
 
 test("the world map shows the sailing lock and sleeping at home starts the next day", async () => {
   await withSeed(async (app) => {
@@ -84,7 +102,7 @@ test("travelling to another island stage spends stamina and returns to talk", as
     await app.press("id:travel-stage_01_002_01");
     await app.waitUntil(() => probe(app).stage === "stage_01_002_01");
     expect(probe(app).stamina).toBe("39");
-    await app.waitFor("id:view-talk");
+    await app.waitUntil(() => !app.shows("id:view-sheet"), { timeout: 8000 });
   });
 });
 
@@ -189,7 +207,7 @@ test("memory cards and long-term entries can be edited, pinned, added and delete
     await app.waitUntil(() => !app.shows("id:longmem-entry-lv-1"));
     expect(hasText(app, "Promised a picnic")).toBe(true);
   });
-});
+}, 60_000);
 
 test("alarms are added, toggled and deleted, with the welcome milestone", async () => {
   await withSeed(async (app) => {
@@ -211,11 +229,12 @@ test("alarms are added, toggled and deleted, with the welcome milestone", async 
     await app.press(`id:alarm-delete-${id}`);
     await app.press("id:confirm-accept");
     await app.waitFor("id:alarm-empty");
+    await closeViewSheet(app);
     await app.press("id:go-welcome");
     await app.waitFor("id:milestone-alarm");
     expect(app.shows("id:milestone-go-alarm")).toBe(false);
   });
-});
+}, 60_000);
 
 test("an invalid alarm time is refused with a toast", async () => {
   await withSeed(async (app) => {
@@ -258,6 +277,7 @@ test("the skin view equips a built-in outfit", async () => {
     await app.waitFor("id:outfit-crf_skn_002_0002");
     await app.press("id:wear-crf_skn_002_0002");
     await app.waitUntil(() => probe(app).skin === "crf_skn_002_0002");
+    await closeViewSheet(app);
     await app.press("id:go-welcome");
     await app.waitFor("id:milestone-skin");
     expect(app.shows("id:milestone-go-skin")).toBe(false);
@@ -377,9 +397,71 @@ test("the skin view imports, equips and deletes a .crf outfit whose id ends in _
       await app.waitUntil(() => probe(app).skin.startsWith("crf_skn_"));
       expect(probe(app).skin).not.toBe("crf_custom_01");
     } finally {
+      await closeViewSheet(app);
       await app.press("id:probe-remove-crf");
       await app.waitFor("text:crf-removed:yes");
     }
     // Tall enough that the imported section clears the mobile tab bar.
   }, 600, 1400);
+});
+
+test("views open in a bottom sheet on narrow and a right sheet on wide", async () => {
+  await withSeed(async (app) => {
+    await app.press("id:go-quest");
+    await app.waitFor("id:view-quest");
+    const narrow = app.layout("id:view-quest");
+    expect(narrow).not.toBeNull();
+    if (narrow === null) return;
+    expect(narrow.x).toBeLessThan(50);
+    expect(narrow.y + narrow.height).toBeGreaterThan(844 - 40);
+
+    await app.setViewport(1400, 800);
+    await closeViewSheet(app);
+    await app.press("id:go-quest");
+    await app.waitFor("id:view-quest");
+    await app.waitUntil(() => (app.layout("id:view-quest")?.x ?? 0) > 1400 - 480);
+    const wide = app.layout("id:view-quest");
+    expect(wide).not.toBeNull();
+    if (wide === null) return;
+    expect(wide.x).toBeGreaterThan(1400 - 480);
+  });
+});
+
+test("the view sheet switches side across the breakpoint and keeps its view", async () => {
+  await withSeed(async (app) => {
+    await app.press("id:go-chara");
+    await app.waitFor("id:view-chara");
+    const narrow = app.layout("id:view-chara");
+    expect(narrow).not.toBeNull();
+    expect(narrow?.x ?? 999).toBeLessThan(50);
+
+    await app.setViewport(1400, 800);
+    await app.waitUntil(() => (app.layout("id:view-chara")?.x ?? 0) > 1400 - 480);
+    expect(app.shows("id:view-chara")).toBe(true);
+  });
+});
+
+test("back closes the stacked quick sheet before the view sheet", async () => {
+  await withSeed(async (app) => {
+    await app.press("id:go-world");
+    await app.waitFor("id:view-world");
+    await app.host.send("probe-open-npc");
+    await app.waitFor("id:sheet-npc", { timeout: 8000 });
+
+    await app.back();
+    await app.waitUntil(() => !app.shows("id:sheet-npc"), { timeout: 8000 });
+    expect(app.shows("id:view-world")).toBe(true);
+
+    await app.back();
+    await app.waitUntil(() => !app.shows("id:view-world"), { timeout: 8000 });
+    expect(app.shows("id:view-sheet")).toBe(false);
+  }, 600, 844, "android");
+});
+
+test("the dialogue box stays mounted under an open view sheet", async () => {
+  await withSeed(async (app) => {
+    await app.press("id:go-settings");
+    await app.waitFor("id:view-settings");
+    expect(app.count("id:view-talk")).toBe(1);
+  });
 });

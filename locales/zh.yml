@@ -727,6 +727,7 @@ settingsview:
   stt: "STT"
   tts: "TTS"
 shell:
+  back: "返回"
   cancel: "取消"
   chara: "角色"
   close: "关闭"

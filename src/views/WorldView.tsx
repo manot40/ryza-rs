@@ -66,7 +66,17 @@ export function WorldView(props: WorldViewProps) {
     <ViewPanel
       testID="view-world"
       title={area()?.name ?? t("drawer.world_map")}
-      onClose={props.onBack}
+      actions={
+        <Button
+          testID="world-back"
+          size="icon"
+          variant="ghost"
+          accessibilityLabel={t("shell.back")}
+          onPress={props.onBack}
+        >
+          <Icon name="arrow-left" size={18} />
+        </Button>
+      }
     >
       <View testID="world-area" class="flex-row items-center gap-2">
         <Icon name="zap" size={14} color="gold" />

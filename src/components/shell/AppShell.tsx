@@ -19,7 +19,6 @@ import {
   sidebarOpen,
 } from "../../state/views";
 import { stage } from "../../state/stage-handle";
-import { renderView } from "../../views/registry";
 import { TalkView } from "../../views/TalkView";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
@@ -31,9 +30,11 @@ import { SideMenu } from "./SideMenu";
 import { ToastHost } from "./ToastHost";
 import { TopBar } from "./TopBar";
 import { RailMenu } from "./RailMenu";
+import { ViewSheetHost } from "./ViewSheetHost";
+import { WIDE_BREAKPOINT } from "./layout";
 
-/** Window width (points) from which the persistent side menu replaces the tab bar. */
-export const WIDE_BREAKPOINT = 768;
+/** Window width (points) from which the shell switches to its wide layout. */
+export { WIDE_BREAKPOINT };
 
 const PASS_THROUGH = { pointerEvents: "box-none" } as const;
 
@@ -67,18 +68,20 @@ export function AppShell() {
       closeOverlay();
       return true;
     }
+    // Tasks 4, 6, 7 add chat log and mode popover branches here.
     if (activeSheet()) {
       closeSheet();
-      return true;
-    }
-    if (sidebarOpen()) {
-      sidebarOpen.set(false);
       return true;
     }
     if (activeView() !== null) {
       closeView();
       return true;
     }
+    if (sidebarOpen()) {
+      sidebarOpen.set(false);
+      return true;
+    }
+    // Task 4 adds the hidden-HUD restore branch here.
     return false;
   });
   return (
@@ -112,16 +115,16 @@ export function AppShell() {
         <View class="flex flex-col flex-1" style={PASS_THROUGH}>
           <TopBar compact={!wide()} />
           <RailMenu />
-          <View testID="view-slot" class="flex-1" style={PASS_THROUGH}>
-            <TalkView />
-            <If when={activeView()}>{(view) => renderView(view())}</If>
-          </View>
+          {/* `TalkView` fills the rest with its own pass-through `talk-stage-area`;
+              Task 5 swaps it for `DialogueBox` and adds the flex-1 spacer here. */}
+          <TalkView />
         </View>
       </View>
+      <ViewSheetHost />
+      <QuickSheetHost />
       <If when={!wide()}>
         <Drawer />
       </If>
-      <QuickSheetHost />
       <OverlayHost />
       <ToastHost />
       <ConfirmOverlay />

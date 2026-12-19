@@ -94,7 +94,7 @@ export function CharaView() {
       : "posture_standing";
 
   return (
-    <ViewPanel testID="view-chara" title={t("shell.chara")} layout="sheet">
+    <ViewPanel testID="view-chara" title={t("shell.chara")}>
       <Section title={t("rpg.camera")}>
         <View class="flex-row flex-wrap items-center gap-1">
           <Button

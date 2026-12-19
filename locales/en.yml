@@ -727,6 +727,7 @@ settingsview:
   stt: "STT"
   tts: "TTS"
 shell:
+  back: "Back"
   cancel: "Cancel"
   chara: "Character"
   close: "Close"

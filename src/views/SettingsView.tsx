@@ -3,7 +3,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { RyzaSettings, type SettingsFormSnapshot } from "core";
 import { t } from "../i18n";
-import { closeView } from "../state/views";
 import { toast } from "../state/toast";
 import { Segmented } from "../ui";
 import { ViewPanel } from "./ViewPanel";
@@ -35,12 +34,7 @@ export function SettingsView() {
   });
 
   return (
-    <ViewPanel
-      testID="view-settings"
-      layout="full"
-      title={t("settings.title")}
-      onClose={closeView}
-    >
+    <ViewPanel testID="view-settings" title={t("settings.title")}>
       <View testID="settings-tab-strip" class="gap-2">
         <Segmented<SettingsTab>
           testID="settings-tabs"

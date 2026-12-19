@@ -3,12 +3,21 @@
 // save (quest ready to claim, stamina, history, memories) on top of the
 // persisted baseline; `probe-restore` puts the baseline back, so the test
 // file never leaves `.ryza-data/` dirty.
-import { mount, signal, Text, View } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { RyzaCore } from "core";
 import { RyzaAvatar } from "avatar";
 import { AppShell } from "../components/shell/AppShell";
-import { activeOverlay, setView, type AppView } from "../state/views";
+import {
+  activeOverlay,
+  closeOverlay,
+  closeSheet,
+  closeView,
+  openNpcSheet,
+  setView,
+  VIEWS,
+  type AppView,
+} from "../state/views";
 import { alarms, bindCoreState, game, shell } from "../state/game-loop";
 import { stage, stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
@@ -145,6 +154,21 @@ function seeded(baseline: string): string {
 }
 
 /** The `.crf` id `views.test.tsx` imports (its atlas is `crf_custom_01.atlas`). */
+// A modal `Sheet` covers the whole window and takes its presses, so probes a
+// test must fire while a view sheet is open arrive as `host` events instead of
+// presses on this column.
+host.on("probe-close-view", () => closeView());
+host.on("probe-go", (data) => {
+  const view = String(data) as AppView;
+  if (VIEWS.includes(view)) setView(view);
+});
+host.on("probe-open-npc", () => openNpcSheet(shell().stage));
+host.on("probe-reset-ui", () => {
+  closeSheet();
+  closeOverlay();
+  closeView();
+});
+
 const TEST_CRF_ID = "crf_custom_01";
 
 function Harness() {
@@ -162,13 +186,15 @@ function Harness() {
   const go = (view: AppView) => setView(view);
 
   return (
-    // The probes sit in a column of their own beside the shell, so they never
-    // cover a view's controls.
-    <View class="flex-1 flex-row">
-      <View class="flex-1">
-        <AppShell />
-      </View>
-      <View class="w-48 gap-1 bg-background p-1">
+    // An absolute overlay column keeps the shell full-window (the view sheet's
+    // size is measured against the window); the sheet's modal covers the
+    // probes while it is open, so probes needed then come in as `host` events.
+    <View class="flex-1">
+      <AppShell />
+      <View
+        class="absolute bottom-0 right-0 top-0 w-44 gap-1 bg-background p-1"
+        style={{ pointerEvents: "box-none" }}
+      >
         <Text testID="probe-stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
         </Text>
@@ -317,6 +343,30 @@ function Harness() {
             onPress={() => go("alarm")}
           >
             <Text class="text-xs">alarm</Text>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="go-settings"
+            onPress={() => go("settings")}
+          >
+            <Text class="text-xs">settings</Text>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-close-view"
+            onPress={closeView}
+          >
+            <Text class="text-xs">close view</Text>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            testID="probe-open-npc"
+            onPress={() => openNpcSheet(shell().stage)}
+          >
+            <Text class="text-xs">open npc</Text>
           </Button>
         </View>
       </View>

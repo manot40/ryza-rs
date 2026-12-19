@@ -142,7 +142,6 @@ export function SkinView() {
     <ViewPanel
       testID="view-skin"
       title={t("drawer.costumes")}
-      layout="sheet"
       actions={
         <Button
           testID="import-crf"

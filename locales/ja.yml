@@ -727,6 +727,7 @@ settingsview:
   stt: "STT"
   tts: "TTS"
 shell:
+  back: "戻る"
   cancel: "キャンセル"
   chara: "キャラ"
   close: "閉じる"

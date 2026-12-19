@@ -727,6 +727,7 @@ settingsview:
   stt: "STT"
   tts: "TTS"
 shell:
+  back: "Kembali"
   cancel: "Batal"
   chara: "Karakter"
   close: "Tutup"

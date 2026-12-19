@@ -11,11 +11,26 @@ import { bindCoreState, config, session, shell } from "../state/game-loop";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
 
+const formProbe = signal("form:none");
+
+/** Reads the settings form into `formProbe` (called from the probe button and the `host` hook). */
+function readFormProbe(): void {
+  formProbe.set("form:reading");
+  void RyzaSettings.getForm()
+    .then((snapshot) => formProbe.set(`form:${JSON.stringify(snapshot)}`))
+    .catch((error: unknown) =>
+      formProbe.set(`form-error:${String(error)}`),
+    );
+}
+
+// The open settings view is a modal sheet that covers the probe column, so
+// `settings.test.tsx` reads the form through this `host` hook while it is open.
+host.on("probe-form-read", readFormProbe);
+
 function Harness() {
   const dataDir =
     typeof host.params.dataDir === "string" ? host.params.dataDir : null;
   const isolated = signal(dataDir === null);
-  const formProbe = signal("form:none");
   const isolate =
     dataDir === null
       ? Promise.resolve()
@@ -107,16 +122,7 @@ function Harness() {
           variant="outline"
           size="sm"
           testID="probe-form-read"
-          onPress={() => {
-            formProbe.set("form:reading");
-            void RyzaSettings.getForm()
-              .then((snapshot) =>
-                formProbe.set(`form:${JSON.stringify(snapshot)}`),
-              )
-              .catch((error: unknown) =>
-                formProbe.set(`form-error:${String(error)}`),
-              );
-          }}
+          onPress={readFormProbe}
         >
           <Text class="text-xs">Read form</Text>
         </Button>

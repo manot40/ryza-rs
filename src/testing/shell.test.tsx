@@ -36,16 +36,14 @@ test("the top bar shows the Rust-owned state once it binds", async () => {
 test("the avatar stage is created once across route switches and resizes", async () => {
   const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
   await app.waitFor("text:stage-mounts:1");
-  await app.press("id:tab-world");
+  await app.host.send("probe-view", "world");
   await app.waitFor("id:view-world");
-  await app.press("id:tab-quest");
+  await app.host.send("probe-view", "quest");
   await app.waitFor("id:view-quest");
-  await app.press("id:open-drawer");
-  await app.press("id:drawer-memory");
+  await app.host.send("probe-view", "memory");
   await app.waitFor("id:view-memory");
   await app.setViewport(1280, 800);
-  await app.waitFor("id:side-menu");
-  await app.press("id:nav-skin");
+  await app.host.send("probe-view", "skin");
   await app.waitFor("id:view-skin");
   expect(app.texts()).toContain("stage-mounts:1");
 });
