@@ -3,6 +3,7 @@ export { Button, type ButtonProps, type ButtonSize, type ButtonVariant } from ".
 export { Dialog } from "./Dialog";
 export { Icon, iconSvg, type IconColor, type IconName } from "./Icon";
 export { Sheet } from "./Sheet";
+export { Popover } from "./Popover";
 export { Disclosure, type DisclosureProps } from "./Disclosure";
 export { Markdown } from "./Markdown";
 export { TextField, type TextFieldProps } from "./TextField";

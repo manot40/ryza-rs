@@ -452,11 +452,7 @@ memoryview:
   summary_0_turns: "要約 (%{p0} ターン)"
 modesheet:
   chat: "雑談"
-  dialogue_mode: "会話モード"
-  map: "マップ"
-  mode: "モード"
   output_style: "出力形式"
-  text: "テキスト"
   text_only: "📝 テキストのみ"
   voice: "🔊 音声"
 npcsheet:
@@ -1003,6 +999,11 @@ talk:
   hide_reasoning: "思考を隠す"
   mic_denied: "マイクへのアクセスが拒否されました。"
   mic_unavailable: "マイクが見つかりません。"
+  mode: "チャットモード"
+  mode_desc_asmr: "柔らかく、近く、囁くように"
+  mode_desc_chat: "気軽な日常会話"
+  mode_desc_immersive: "その場の雰囲気を保つ"
+  mode_desc_story: "描写豊かな物語 RP"
   next: "次へ"
   no_stt: "先に設定で音声認識を設定してください。"
   quick_gather: "採取に行こう！"

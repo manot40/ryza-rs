@@ -51,7 +51,6 @@ test("every quick sheet opens with its content and closes cleanly", async () => 
   const sheets = [
     ["probe-open-status", "sheet-status"],
     ["probe-open-inv", "sheet-inventory"],
-    ["probe-open-mode", "sheet-mode"],
     ["probe-open-npc", "sheet-npc"],
     ["probe-open-lang", "sheet-language"],
   ] as const;
@@ -92,18 +91,20 @@ test("the inventory sheet switches between the two bags and shows capacity", asy
   await app.waitFor("id:bag-capacity");
 });
 
-test("the mode sheet persists the conversation mode and output style", async () => {
+test("the mode popover persists the conversation mode and output style", async () => {
   const app = await openHarness("mode");
   expect(shellOf(app).mode).toBe("chat");
-  await openSheetFromProbe(app, "probe-open-mode", "sheet-mode");
-  await app.press("id:mode-story");
+  await app.press("id:mode-trigger");
+  await app.waitFor("id:mode-popover");
+  expect(hasText(app, "Relaxed everyday chat")).toBe(true);
+  await app.press("id:mode-option-story");
+  await app.waitUntil(() => !app.shows("id:mode-popover"), { timeout: 8000 });
   await app.waitUntil(() => shellOf(app).mode === "story", { timeout: 8000 });
-  await app.press("id:mode-asmr");
-  await app.waitUntil(() => shellOf(app).mode === "asmr", { timeout: 8000 });
-  await app.press("id:style-text");
+  await app.waitFor("text:Story");
+  await app.press("id:mode-trigger");
+  await app.waitFor("id:mode-popover");
+  await app.press("id:style-option-text");
   await app.waitUntil(() => configOf(app).style === "text", { timeout: 8000 });
-  await app.press("id:style-voice");
-  await app.waitUntil(() => configOf(app).style === "voice", { timeout: 8000 });
 });
 
 test("the guests sheet names its stage and lists or explains today's guests", async () => {

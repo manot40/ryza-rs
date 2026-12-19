@@ -452,11 +452,7 @@ memoryview:
   summary_0_turns: "Ringkasan (%{p0} putaran)"
 modesheet:
   chat: "Obrolan"
-  dialogue_mode: "Mode Percakapan"
-  map: "Peta"
-  mode: "Mode"
   output_style: "Gaya Output"
-  text: "Teks"
   text_only: "📝 Hanya Teks"
   voice: "🔊 Suara"
 npcsheet:
@@ -1003,6 +999,11 @@ talk:
   hide_reasoning: "Sembunyikan penalaran"
   mic_denied: "Akses mikrofon ditolak."
   mic_unavailable: "Mikrofon tidak tersedia."
+  mode: "Mode Obrolan"
+  mode_desc_asmr: "Lembut, dekat & berbisik"
+  mode_desc_chat: "Obrolan santai sehari-hari"
+  mode_desc_immersive: "Tetap dalam suasana"
+  mode_desc_story: "Roleplay naratif deskriptif"
   next: "Berikutnya"
   no_stt: "Atur speech-to-text di Pengaturan terlebih dahulu."
   quick_gather: "Ayo mengumpulkan bahan!"

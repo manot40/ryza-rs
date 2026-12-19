@@ -92,7 +92,6 @@ function Harness() {
         <View class="flex-row flex-wrap gap-1">
           {open("probe-open-status", "status")}
           {open("probe-open-inv", "inv")}
-          {open("probe-open-mode", "mode")}
           {open("probe-open-npc", "npc")}
           {open("probe-open-lang", "lang")}
           <Button

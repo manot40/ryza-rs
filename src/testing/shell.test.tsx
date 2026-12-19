@@ -201,7 +201,10 @@ test("hiding the HUD closes the sidebar and the mode popover", async () => {
   await app.waitFor("id:probe-open-mode-popover");
   await app.press("id:probe-open-mode-popover");
   await app.waitFor("text:mode-popover:true");
-  await app.press("id:probe-open-sidebar");
+  await app.waitFor("id:mode-popover");
+  // The open popover covers the probe column, so the sidebar opens via its
+  // `host` hook.
+  await app.host.send("probe-open-sidebar");
   await app.waitFor("id:sidebar");
   // The open sidebar modal covers the probe column, so the hide probe arrives
   // as a `host` event.
@@ -209,8 +212,10 @@ test("hiding the HUD closes the sidebar and the mode popover", async () => {
   await app.waitUntil(() => !app.shows("id:sidebar"));
   await app.waitFor("text:hud:true");
   await app.waitFor("text:mode-popover:false");
+  await app.waitUntil(() => !app.shows("id:mode-popover"));
   await app.press("id:photo-catcher");
   await app.wait(500);
   expect(app.shows("id:sidebar")).toBe(false);
+  expect(app.shows("id:mode-popover")).toBe(false);
   expect(app.texts()).toContain("mode-popover:false");
 });

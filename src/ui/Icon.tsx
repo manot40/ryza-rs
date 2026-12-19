@@ -27,6 +27,7 @@ import {
   Gauge,
   Gift,
   Hand,
+  Headphones,
   History,
   House,
   Languages,
@@ -144,6 +145,7 @@ const ICONS = {
   ship: Ship,
   hand: Hand,
   languages: Languages,
+  headphones: Headphones,
 } as const satisfies Record<string, string>;
 
 /** Every icon the app can draw. */

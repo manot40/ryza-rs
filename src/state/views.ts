@@ -77,7 +77,7 @@ export function closeView(): void {
   view.close();
 }
 
-export type SheetKind = "mode" | "inv" | "status" | "npc" | "lang";
+export type SheetKind = "inv" | "status" | "npc" | "lang";
 
 const sheet = createPresented<SheetKind>();
 /** The quick sheet open over the shell, if any (reactive). */

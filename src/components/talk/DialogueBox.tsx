@@ -23,10 +23,9 @@ import {
   type TalkLoop,
   type TurnFailure,
 } from "../../loop/talk-loop";
-import { config, session, shell } from "../../state/game-loop";
+import { config, session } from "../../state/game-loop";
 import {
   chatLogOpen,
-  modePopoverOpen,
   setView,
   showOverlay,
 } from "../../state/views";
@@ -42,9 +41,9 @@ import {
   type VoiceFailure,
   type VoiceListener,
 } from "../fx/VoiceToggle";
-import { currentMode, modeLabel } from "../sheets/ModeSheet";
 import { rewardBadge } from "./chat-rows";
 import { dialogueTurns } from "./dialogue-turns";
+import { ModePopover } from "./ModePopover";
 import { replayReply } from "./replay";
 
 /** Bottom vignette scrim mapped from the mockup's `.vignette-scrim`. */
@@ -269,20 +268,7 @@ export function DialogueBox(props: DialogueBoxProps) {
           </If>
         </View>
         <View class="flex-row items-center gap-1.5">
-          <Button
-            testID="mode-trigger"
-            variant="outline"
-            size="sm"
-            class="h-7 gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 text-[10px] text-slate-200 hover:bg-black/75 active:bg-black/75"
-            style={GLASS}
-            accessibilityLabel={t("talk.change_mode")}
-            onPress={() => modePopoverOpen.set(true)}
-          >
-            <Text class="text-[10px] font-medium text-slate-200">
-              {modeLabel(currentMode(shell().mode))}
-            </Text>
-            <Icon name="chevron-down" size={10} color="muted-foreground" />
-          </Button>
+          <ModePopover />
           <Button
             testID="open-chat-log"
             size="icon"

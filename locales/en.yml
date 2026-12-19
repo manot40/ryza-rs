@@ -452,11 +452,7 @@ memoryview:
   summary_0_turns: "Summary (%{p0} turns)"
 modesheet:
   chat: "Chat"
-  dialogue_mode: "Dialogue Mode"
-  map: "Map"
-  mode: "Mode"
   output_style: "Output Style"
-  text: "Text"
   text_only: "📝 Text Only"
   voice: "🔊 Voice"
 npcsheet:
@@ -1003,6 +999,11 @@ talk:
   hide_reasoning: "Hide reasoning"
   mic_denied: "Microphone access was denied."
   mic_unavailable: "No microphone is available."
+  mode: "Chat Mode"
+  mode_desc_asmr: "Soft, close & whispered"
+  mode_desc_chat: "Relaxed everyday chat"
+  mode_desc_immersive: "Stay in the scene"
+  mode_desc_story: "Descriptive narrative RP"
   next: "Next"
   no_stt: "Set up speech-to-text in Settings first."
   quick_gather: "Let's go gathering!"

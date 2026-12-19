@@ -17,6 +17,7 @@ import {
   closeSheet,
   closeView,
   hudHidden,
+  modePopoverOpen,
   sidebarOpen,
 } from "../../state/views";
 import { stage } from "../../state/stage-handle";
@@ -67,7 +68,11 @@ export function AppShell() {
       closeOverlay();
       return true;
     }
-    // Tasks 6, 7 add chat log and mode popover branches here.
+    // Task 7 adds the chat log branch here.
+    if (modePopoverOpen()) {
+      modePopoverOpen.set(false);
+      return true;
+    }
     if (activeSheet()) {
       closeSheet();
       return true;

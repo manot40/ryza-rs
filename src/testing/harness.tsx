@@ -17,9 +17,11 @@ import { toast } from "../state/toast";
 import { Button } from "../ui";
 import { RyzaCore } from "core";
 
-// The open sidebar is a modal sheet that covers the probe column, so tests
-// hide the HUD while it is open through this `host` hook.
+// The open sidebar is a modal sheet that covers the probe column, and the mode
+// popover covers it while open, so tests drive these probes through `host`
+// events while a transient surface is up.
 host.on("probe-hide-hud", hideHud);
+host.on("probe-open-sidebar", () => sidebarOpen.set(true));
 
 function Harness() {
   const answer = signal("none");
