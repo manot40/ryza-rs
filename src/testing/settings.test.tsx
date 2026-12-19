@@ -104,7 +104,7 @@ test("llm tab saves connection fields, preserves a stored key and clears it on r
   form = await readForm(app);
   expect(form.hasApiKey).toBe(false);
   expect(form.model).toBe("local/other");
-}, 60_000);
+});
 
 test("tts tab offers the unified providers and voice modes without openai-speech or provider_style", async () => {
   const app = await openSettings("tts");
@@ -149,7 +149,7 @@ test("tts tab offers the unified providers and voice modes without openai-speech
   expect(form.ttsMode).toBe("preset");
   expect(form.ttsQwenBaseUrl).toBe("https://dashscope.example");
   expect(form.hasQwenApiKey).toBe(true);
-}, 60_000);
+});
 
 test("audio tab updates voice replies and volume sliders on the config signal", async () => {
   const app = await openSettings("audio");
@@ -219,7 +219,7 @@ test("game tab saves profile, display and gameplay toggles into config and shell
   await app.press("id:settings-game-save");
   await app.waitUntil(() => configOf(app).nsfwEnabled === false, { timeout: 8000 });
   await app.waitUntil(() => shellOf(app).nsfwActive === false, { timeout: 8000 });
-}, 60_000);
+});
 
 test("language tab updates all four language selectors, the config signal and the UI locale", async () => {
   const app = await openSettings("lang");
@@ -336,4 +336,4 @@ test("stt tab persists mode, endpoint, key, model and VAD switches", async () =>
   await app.waitUntil(() => !app.shows("id:settings-stt-api-key-status"), { timeout: 8000 });
   const cleared = await readForm(app);
   expect(cleared.hasSttApiKey).toBe(false);
-}, 60_000);
+});

@@ -81,7 +81,7 @@ test("every ported route renders in the shell over a single avatar stage", async
     await app.waitFor("id:view-world");
     expect(app.texts()).toContain("stage-mounts:1");
   });
-}, 60_000);
+});
 
 test("the world map shows the sailing lock and sleeping at home starts the next day", async () => {
   await withSeed(async (app) => {
@@ -225,7 +225,7 @@ test("memory cards and long-term entries can be edited, pinned, added and delete
     await app.waitUntil(() => !app.shows("id:longmem-entry-lv-1"));
     expect(hasText(app, "Promised a picnic")).toBe(true);
   });
-}, 60_000);
+});
 
 test("alarms are added, toggled and deleted, with the welcome milestone", async () => {
   await withSeed(async (app) => {
@@ -252,7 +252,7 @@ test("alarms are added, toggled and deleted, with the welcome milestone", async 
     await app.waitFor("id:milestone-alarm");
     expect(app.shows("id:milestone-go-alarm")).toBe(false);
   });
-}, 60_000);
+});
 
 test("an invalid alarm time is refused with a toast", async () => {
   await withSeed(async (app) => {

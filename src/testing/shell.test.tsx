@@ -161,6 +161,20 @@ test("the persisted UI language is applied when the app starts", async () => {
   }
 });
 
+test("the idle shell does no work while nothing happens", async () => {
+  const app = await open("./harness.tsx", { width: 1280, height: 800, platform: "windows" });
+  await app.waitFor("text:stage-mounts:1");
+  await app.waitFor("id:dialogue-box");
+  await app.wait(300); // let entry transitions finish
+  const before = app.workCounts();
+  await app.wait(500);
+  const after = app.workCounts();
+  // `commits` catches Rust-driven AnimatedRef writes (they send no JS ops);
+  // `ops` catches JS signal/AnimatedValue writes.
+  expect(after.commits - before.commits).toBe(0);
+  expect(after.ops - before.ops).toBe(0);
+});
+
 test("hiding the HUD shows the pill and a tap restores it", async () => {
   const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
   await app.waitFor("id:rail-hide-hud");
