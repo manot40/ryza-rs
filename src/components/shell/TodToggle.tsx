@@ -1,6 +1,6 @@
 // Cycles the time of day (morning → afternoon → evening → night); the stage
 // relights through the Rust-owned `shell().tod`.
-import { Text } from "nsh";
+import { Text, type StyleProp, type ViewStyle } from "nsh";
 import { t } from "../../i18n";
 import {
   nextTimeOfDay,
@@ -25,7 +25,11 @@ const LABEL: Record<TimeOfDayCode, () => string> = {
   ngt: () => t("todtoggle.night"),
 };
 
-export function TodToggle(props: { class?: string; iconSize?: number }) {
+export function TodToggle(props: {
+  class?: string;
+  style?: StyleProp<ViewStyle>;
+  iconSize?: number;
+}) {
   const tod = () => timeOfDayCode(shell().tod);
   return (
     <Button
@@ -33,6 +37,7 @@ export function TodToggle(props: { class?: string; iconSize?: number }) {
       size="sm"
       testID="tod-toggle"
       class={props.class}
+      style={props.style}
       accessibilityLabel={t("shell.time_of_day", { tod: LABEL[tod()]() })}
       onPress={() => {
         setTimeOfDay(nextTimeOfDay(tod())).catch((error: unknown) =>
@@ -41,7 +46,9 @@ export function TodToggle(props: { class?: string; iconSize?: number }) {
       }}
     >
       <Icon name={ICON[tod()]} size={props.iconSize || 18} color="gold" />
-      <Text class="text-xs font-medium text-foreground">{LABEL[tod()]()}</Text>
+      <Text class="text-[11px] font-medium text-foreground">
+        {LABEL[tod()]()}
+      </Text>
     </Button>
   );
 }

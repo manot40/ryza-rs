@@ -1,6 +1,6 @@
 // The app's Button: `nsh/base`'s behavior (presses, focus, roles) plus this
 // app's looks. Features pick a `variant` and `size`; they never restyle it.
-import type { JSX } from "nsh";
+import type { JSX, StyleProp, ViewStyle } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 
 export type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
@@ -31,6 +31,8 @@ export interface ButtonProps {
   testID?: string;
   /** Extra layout classes (width, margins); never colors or radii. */
   class?: string;
+  /** Inline surface effects over the classes (e.g. `backdropFilter` for glass chips). */
+  style?: StyleProp<ViewStyle>;
   children?: JSX.Element;
   onPress?: () => void;
 }
@@ -40,6 +42,7 @@ export function Button(props: ButtonProps) {
   return (
     <BaseButton
       testID={props.testID}
+      style={props.style}
       selected={props.selected}
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}

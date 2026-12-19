@@ -1,4 +1,4 @@
-// Route metadata shared by the side menu, tab bar and drawer.
+// Route metadata shared by the sidebar and the rail.
 import { t } from "../../i18n";
 import type { AppView } from "../../state/views";
 import type { IconName } from "../../ui";

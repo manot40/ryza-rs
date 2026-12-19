@@ -6,15 +6,10 @@ import { Window } from "nsh/desktop";
 import { AppShell } from "../components/shell/AppShell";
 import { bindCoreState } from "../state/game-loop";
 import { confirmDialog } from "../state/confirm";
-import { setView, type AppView } from "../state/views";
 import { stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
 import { RyzaCore } from "core";
-
-// A view opens in a modal sheet that covers the probe column, so the stage-once
-// test switches views through a `host` event until the sidebar tests replace it.
-host.on("probe-view", (data) => setView(String(data) as AppView));
 
 function Harness() {
   const answer = signal("none");

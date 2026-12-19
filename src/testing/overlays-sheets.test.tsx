@@ -225,9 +225,9 @@ test("the quest clear overlay shows the claim and dismisses; the fx canvases nev
   // Confetti and embers are over the shell, yet its controls still take presses.
   await app.press("id:probe-confetti");
   await app.press("id:probe-fire-on");
-  await app.press("id:mode-chip");
-  await app.waitFor("id:sheet-mode");
-  await closeSheet(app, "sheet-mode");
+  await app.press("id:stamina-chip");
+  await app.waitFor("id:sheet-status");
+  await closeSheet(app, "sheet-status");
   await app.press("id:probe-fire-off");
   expect(app.shows("id:fx-confetti")).toBe(true);
   expect(app.shows("id:fx-fire")).toBe(true);

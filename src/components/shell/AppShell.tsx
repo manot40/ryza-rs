@@ -3,7 +3,7 @@
 // Android's `SurfaceView` stays layered behind all UI). Everything over it uses
 // `pointerEvents: "box-none"`: children take presses, empty space passes taps and
 // drags through to the stage's own hit-testing.
-import { effect, platform, View, windowSize } from "nsh";
+import { effect, platform, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { RyzaAudio, RyzaRpg } from "core";
 import { announceVariantMiss } from "../../views/CharaView";
@@ -24,17 +24,15 @@ import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
 import { ConfettiCanvas } from "../fx/ConfettiCanvas";
 import { FireCanvas } from "../fx/FireCanvas";
-import { Drawer } from "./Drawer";
 import { QuickSheetHost } from "./QuickSheetHost";
-import { SideMenu } from "./SideMenu";
+import { Sidebar } from "./Sidebar";
 import { ToastHost } from "./ToastHost";
 import { TopBar } from "./TopBar";
 import { RailMenu } from "./RailMenu";
 import { ViewSheetHost } from "./ViewSheetHost";
-import { WIDE_BREAKPOINT } from "./layout";
 
 /** Window width (points) from which the shell switches to its wide layout. */
-export { WIDE_BREAKPOINT };
+export { WIDE_BREAKPOINT } from "./layout";
 
 const PASS_THROUGH = { pointerEvents: "box-none" } as const;
 
@@ -45,8 +43,6 @@ function stageMaxFps(raw: string): "60" | "120" | "native" {
 }
 
 export function AppShell() {
-  const wide = () => windowSize().width >= WIDE_BREAKPOINT;
-
   // Keep looping BGM and stage ambient audio in sync with the active route,
   // stage and time of day (Rust deduplicates unchanged tracks and decodes off
   // the UI thread).
@@ -108,23 +104,16 @@ export function AppShell() {
           void RyzaRpg.recordTouch().catch(() => undefined);
         }}
       />
-      <View class="absolute inset-0 flex-row" style={PASS_THROUGH}>
-        <If when={wide()}>
-          <SideMenu />
-        </If>
-        <View class="flex flex-col flex-1" style={PASS_THROUGH}>
-          <TopBar compact={!wide()} />
-          <RailMenu />
-          {/* `TalkView` fills the rest with its own pass-through `talk-stage-area`;
-              Task 5 swaps it for `DialogueBox` and adds the flex-1 spacer here. */}
-          <TalkView />
-        </View>
+      <View class="absolute inset-0 flex-col" style={PASS_THROUGH}>
+        <TopBar />
+        <RailMenu />
+        {/* `TalkView` fills the rest with its own pass-through `talk-stage-area`;
+            Task 5 swaps it for `DialogueBox` and adds the flex-1 spacer here. */}
+        <TalkView />
       </View>
       <ViewSheetHost />
       <QuickSheetHost />
-      <If when={!wide()}>
-        <Drawer />
-      </If>
+      <Sidebar />
       <OverlayHost />
       <ToastHost />
       <ConfirmOverlay />
