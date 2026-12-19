@@ -43,7 +43,6 @@ export const VIEWS = [
   "memory",
   "alarm",
   "settings",
-  "history",
 ] as const;
 
 export type AppView = (typeof VIEWS)[number];

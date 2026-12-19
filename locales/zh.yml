@@ -995,6 +995,8 @@ talk:
   cancelled: "已停止回复。"
   change_mode: "切换模式"
   chat_log: "聊天记录"
+  chat_log_count: "聊天记录 (%{count})"
+  close: "关闭"
   conversation: "对话"
   hide_reasoning: "隐藏思考过程"
   mic_denied: "麦克风权限被拒绝。"
@@ -1021,6 +1023,7 @@ talk:
   start_listening: "开始语音输入"
   stop: "停止"
   stop_listening: "停止语音输入"
+  thought: "思考"
   voice_unavailable: "语音输出不可用。"
   you: "你"
 rpg:

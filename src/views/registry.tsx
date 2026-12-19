@@ -10,7 +10,6 @@ import { Icon } from "../ui";
 import { AlarmView } from "./AlarmView";
 import { CharaView } from "./CharaView";
 import { DailyView } from "./DailyView";
-import { HistoryView } from "./HistoryView";
 import { MemoryView } from "./MemoryView";
 import { QuestView } from "./QuestView";
 import { SettingsView } from "./SettingsView";
@@ -26,7 +25,6 @@ const registered: Partial<Record<AppView, () => JSX.Element>> = {
   skin: () => <SkinView />,
   daily: () => <DailyView />,
   welcome: () => <WelcomeView />,
-  history: () => <HistoryView />,
   memory: () => <MemoryView />,
   alarm: () => <AlarmView />,
 };

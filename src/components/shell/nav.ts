@@ -14,7 +14,6 @@ export const NAV: Record<AppView, NavDestination> = {
   quest: { icon: "list-checks", label: () => t("shell.nav_quests") },
   chara: { icon: "user", label: () => t("shell.chara") },
   settings: { icon: "settings", label: () => t("shell.nav_settings") },
-  history: { icon: "history", label: () => t("drawer.chat_history") },
   memory: { icon: "book-open", label: () => t("drawer.memories") },
   alarm: { icon: "alarm-clock", label: () => t("drawer.alarm_clock") },
   daily: { icon: "calendar-check", label: () => t("drawer.daily_login") },

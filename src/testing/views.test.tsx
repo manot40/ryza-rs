@@ -10,9 +10,9 @@ function hasText(app: App, needle: string): boolean {
   return app.texts().some((text) => text.includes(needle));
 }
 
-/** How many of the fixture's history rows (`hv-1..3`) are on screen. */
-function historyRows(app: App): number {
-  return ["hv-1", "hv-2", "hv-3"].filter((id) => app.shows(`id:history-row-${id}`)).length;
+/** How many of the fixture's chat-log rows (`hv-1..3`) are on screen. */
+function chatLogRows(app: App): number {
+  return ["hv-1", "hv-2", "hv-3"].filter((id) => app.shows(`id:chat-log-row-${id}`)).length;
 }
 
 /** The alarm ids the harness probe lists. */
@@ -52,7 +52,10 @@ async function withSeed(
     // harness's `host` hook before pressing `probe-restore`.
     await app.host.send("probe-reset-ui");
     await app.waitUntil(
-      () => !app.shows("id:view-sheet") && !app.shows("id:quick-sheet"),
+      () =>
+        !app.shows("id:view-sheet") &&
+        !app.shows("id:quick-sheet") &&
+        !app.shows("id:chat-log"),
       { timeout: 8000 },
     );
     await app.press("id:probe-restore");
@@ -69,7 +72,7 @@ async function closeViewSheet(app: App): Promise<void> {
 test("every ported route renders in the shell over a single avatar stage", async () => {
   await withSeed(async (app) => {
     await app.waitFor("text:stage-mounts:1");
-    for (const view of ["world", "quest", "chara", "skin", "daily", "welcome", "history", "memory", "alarm"]) {
+    for (const view of ["world", "quest", "chara", "skin", "daily", "welcome", "memory", "alarm"]) {
       await app.host.send("probe-go", view);
       await app.waitFor(`id:view-${view}`);
     }
@@ -155,29 +158,44 @@ test("a finished welcome step pays out and is marked done", async () => {
   });
 });
 
-test("history searches, filters favorites, toggles a favorite and clears behind a confirm", async () => {
+test("the chat log searches, filters favorites, toggles a favorite and clears behind a confirm", async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-history");
-    await app.waitFor("id:history-list");
-    await app.waitUntil(() => historyRows(app) === 3);
-    await app.type("id:history-search", "honey");
-    await app.waitUntil(() => historyRows(app) === 1);
+    await app.press("id:open-chat-log");
+    await app.waitFor("id:chat-log");
+    await app.waitFor("id:chat-log-list");
+    await app.waitUntil(() => chatLogRows(app) === 3);
+    expect(hasText(app, "Chat Log (3)")).toBe(true);
+    // The seeded reply has no session reasoning, so it has no thought toggle.
+    expect(app.shows("id:chat-log-thought-hv-2")).toBe(false);
+    await app.type("id:chat-log-search", "honey");
+    await app.waitUntil(() => chatLogRows(app) === 1);
     expect(hasText(app, "Honey makes everything sweeter!")).toBe(true);
-    await app.clear("id:history-search");
+    await app.clear("id:chat-log-search");
     await app.press("id:filter-favorites");
-    await app.waitUntil(() => historyRows(app) === 1);
-    expect(app.shows("id:history-row-hv-3")).toBe(true);
-    await app.press("id:history-favorite-hv-3");
+    await app.waitUntil(() => chatLogRows(app) === 1);
+    expect(app.shows("id:chat-log-row-hv-3")).toBe(true);
+    await app.press("id:chat-log-favorite-hv-3");
     await app.waitFor("text:Removed from favorites");
-    await app.waitFor("id:history-empty");
-    await app.press("id:filter-all");
-    await app.waitUntil(() => historyRows(app) === 3);
+    await app.waitFor("id:chat-log-empty");
+    // The toast stack sits over the filter row; wait for it to leave first.
     await toastGone(app, "Removed from favorites");
-    await app.press("id:clear-history");
+    await app.press("id:filter-all");
+    await app.waitUntil(() => chatLogRows(app) === 3);
+    await app.press("id:chat-log-clear");
     await app.waitFor("id:confirm-accept");
     await app.press("id:confirm-accept");
-    await app.waitFor("id:history-empty");
+    await app.waitFor("id:chat-log-empty");
   });
+});
+
+test("back closes the chat log", async () => {
+  await withSeed(async (app) => {
+    await app.press("id:open-chat-log");
+    await app.waitFor("id:chat-log");
+    await app.back();
+    await app.waitUntil(() => !app.shows("id:chat-log"), { timeout: 8000 });
+    expect(app.shows("id:dialogue-box")).toBe(true);
+  }, 600, 844, "android");
 });
 
 test("memory cards and long-term entries can be edited, pinned, added and deleted", async () => {

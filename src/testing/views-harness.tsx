@@ -10,6 +10,7 @@ import { RyzaAvatar } from "avatar";
 import { AppShell } from "../components/shell/AppShell";
 import {
   activeOverlay,
+  chatLogOpen,
   closeOverlay,
   closeSheet,
   closeView,
@@ -167,6 +168,7 @@ host.on("probe-reset-ui", () => {
   closeSheet();
   closeOverlay();
   closeView();
+  chatLogOpen.set(false);
 });
 
 const TEST_CRF_ID = "crf_custom_01";
@@ -191,10 +193,13 @@ function Harness() {
     // probes while it is open, so probes needed then come in as `host` events.
     <View class="flex-1">
       <AppShell />
-      <View
-        class="absolute bottom-0 right-0 top-0 w-44 gap-1 bg-background p-1"
-        style={{ pointerEvents: "box-none" }}
-      >
+      {/* The full-screen chat log would sit under this probe column; hide the
+          probes while it is open so its controls stay pressable. */}
+      <If when={!chatLogOpen()}>
+        <View
+          class="absolute bottom-0 right-0 top-0 w-44 gap-1 bg-background p-1"
+          style={{ pointerEvents: "box-none" }}
+        >
         <Text testID="probe-stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
         </Text>
@@ -323,14 +328,6 @@ function Harness() {
           <Button
             variant="outline"
             size="sm"
-            testID="go-history"
-            onPress={() => go("history")}
-          >
-            <Text class="text-xs">history</Text>
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
             testID="go-memory"
             onPress={() => go("memory")}
           >
@@ -369,7 +366,8 @@ function Harness() {
             <Text class="text-xs">open npc</Text>
           </Button>
         </View>
-      </View>
+        </View>
+      </If>
     </View>
   );
 }

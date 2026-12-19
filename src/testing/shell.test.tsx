@@ -7,6 +7,7 @@ test("the hamburger opens the sidebar on narrow and wide", async () => {
     await app.press("id:open-sidebar");
     await app.waitFor("id:sidebar");
     expect(app.count("id:sidebar >> id:sidebar-memory")).toBe(1);
+    expect(app.shows("id:sidebar-history")).toBe(false);
     expect(app.shows("id:mobile-tab-bar")).toBe(false);
     expect(app.shows("id:side-menu")).toBe(false);
   }

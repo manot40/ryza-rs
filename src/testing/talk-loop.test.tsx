@@ -1,4 +1,4 @@
-import { expect, open, test, type App } from "nsh/test";
+import { expect, open, test, type App, type LayoutTreeNode } from "nsh/test";
 import type { JsStreamEvent, JsTurnIds, JsTurnRecord } from "core";
 import { TalkLoop, type TalkBackend } from "../loop/talk-loop";
 import { TypewriterBuffer, type TypewriterClock } from "../loop/typewriter";
@@ -415,6 +415,19 @@ async function waitSettled(app: App): Promise<void> {
   await app.waitUntil(() => stateOf(app).live === "none", { timeout: 8000 });
 }
 
+/** Every `testID` currently on screen (from the layout tree). */
+function testIds(app: App): string[] {
+  const out: string[] = [];
+  const walk = (nodes: LayoutTreeNode[]) => {
+    for (const node of nodes) {
+      if (node.testID) out.push(node.testID);
+      walk(node.children);
+    }
+  };
+  walk(app.layoutTree());
+  return out;
+}
+
 /** Sends a message, streams the scripted reply and waits for it to settle into history. */
 async function exchange(app: App, prompt: string, probe: string): Promise<void> {
   await send(app, prompt);
@@ -578,6 +591,64 @@ test("a turn keeps streaming after switching away and is in history on return", 
     expect(app.texts()).not.toContain("Reply stopped.");
     const after = Number(persistedSnapshot(app).split("|").find((part) => part.startsWith("history="))?.slice("history=".length) ?? "-1");
     expect(after).toBe(before + 2);
+  });
+});
+
+test("the chat log shows user lines right-aligned and replies as cards with a thought toggle", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await exchange(app, "thought prompt", "id:probe-stream-reply");
+    await app.press("id:open-chat-log");
+    await app.waitFor("id:chat-log");
+    await app.waitFor("id:chat-log-list");
+    const ids = testIds(app);
+    // Only the streamed reply has session reasoning; history replies have none.
+    const thoughtIds = ids.filter((id) => id.startsWith("chat-log-thought-"));
+    expect(thoughtIds.length).toBe(1);
+    const entryId = (thoughtIds[0] ?? "").slice("chat-log-thought-".length);
+    await app.press(`id:chat-log-thought-${entryId}`);
+    await app.waitFor(`id:chat-log-thought-text-${entryId}`);
+    expect(app.texts()).toContain("Considering apples");
+
+    // The newest user line is a right-aligned gold bubble.
+    const bubbleId = ids.find((id) => id.startsWith("chat-log-bubble-"));
+    expect(bubbleId).toBeDefined();
+    if (bubbleId) {
+      const rowId = bubbleId.slice("chat-log-bubble-".length);
+      const bubble = app.layout(`id:${bubbleId}`);
+      const row = app.layout(`id:chat-log-row-${rowId}`);
+      expect(bubble).not.toBeNull();
+      expect(row).not.toBeNull();
+      if (bubble && row) {
+        expect(bubble.x + bubble.width).toBeGreaterThan(row.x + row.width - 40);
+      }
+    }
+  });
+});
+
+test("clearing history while browsing an older turn resets the dialogue box", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    await exchange(app, "older prompt", "id:probe-stream-reply");
+    await exchange(app, "newer prompt", "id:probe-stream-reply-2");
+    await app.waitUntil(() => replyTextHas(app, "Second answer here."));
+    await app.press("id:turn-back");
+    await app.waitUntil(() => replyTextHas(app, "Hello **there**, traveler!"));
+
+    await app.press("id:open-chat-log");
+    await app.waitFor("id:chat-log");
+    await app.press("id:chat-log-clear");
+    await app.waitFor("id:confirm-accept");
+    await app.press("id:confirm-accept");
+    await app.waitFor("id:chat-log-empty");
+    await app.press("id:close-chat-log");
+    await app.waitUntil(() => !app.shows("id:chat-log"));
+
+    // The picked turn vanished: the dialogue box falls back to the empty state.
+    expect(app.count("id:turn-dot-0")).toBe(0);
+    expect(replyTextHas(app, "traveler")).toBe(false);
+    expect(replyTextHas(app, "Second answer here.")).toBe(false);
+    expect(app.texts().some((text) => text.includes("Something went wrong"))).toBe(false);
   });
 });
 

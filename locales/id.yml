@@ -995,6 +995,8 @@ talk:
   cancelled: "Balasan dihentikan."
   change_mode: "Ganti mode"
   chat_log: "Log obrolan"
+  chat_log_count: "Log Obrolan (%{count})"
+  close: "Tutup"
   conversation: "Percakapan"
   hide_reasoning: "Sembunyikan penalaran"
   mic_denied: "Akses mikrofon ditolak."
@@ -1021,6 +1023,7 @@ talk:
   start_listening: "Mulai input suara"
   stop: "Berhenti"
   stop_listening: "Hentikan input suara"
+  thought: "Pikiran"
   voice_unavailable: "Output suara tidak tersedia."
   you: "Kamu"
 rpg:

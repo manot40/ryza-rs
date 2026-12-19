@@ -13,6 +13,7 @@ import {
   activeOverlay,
   activeSheet,
   activeView,
+  chatLogOpen,
   closeOverlay,
   closeSheet,
   closeView,
@@ -21,6 +22,7 @@ import {
   sidebarOpen,
 } from "../../state/views";
 import { stage } from "../../state/stage-handle";
+import { ChatLog } from "../talk/ChatLog";
 import { DialogueBox } from "../talk/DialogueBox";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
@@ -68,7 +70,10 @@ export function AppShell() {
       closeOverlay();
       return true;
     }
-    // Task 7 adds the chat log branch here.
+    if (chatLogOpen()) {
+      chatLogOpen.set(false);
+      return true;
+    }
     if (modePopoverOpen()) {
       modePopoverOpen.set(false);
       return true;
@@ -134,6 +139,9 @@ export function AppShell() {
       <ViewSheetHost />
       <QuickSheetHost />
       <Sidebar />
+      <If when={chatLogOpen()}>
+        <ChatLog />
+      </If>
       <OverlayHost />
       <ToastHost />
       <ConfirmOverlay />

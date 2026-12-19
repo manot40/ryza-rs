@@ -995,6 +995,8 @@ talk:
   cancelled: "Reply stopped."
   change_mode: "Change mode"
   chat_log: "Chat log"
+  chat_log_count: "Chat Log (%{count})"
+  close: "Close"
   conversation: "Conversation"
   hide_reasoning: "Hide reasoning"
   mic_denied: "Microphone access was denied."
@@ -1021,6 +1023,7 @@ talk:
   start_listening: "Start voice input"
   stop: "Stop"
   stop_listening: "Stop voice input"
+  thought: "Thought"
   voice_unavailable: "Voice output is unavailable."
   you: "You"
 rpg:

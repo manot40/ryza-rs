@@ -995,6 +995,8 @@ talk:
   cancelled: "返答を中断しました。"
   change_mode: "モードを変更"
   chat_log: "チャットログ"
+  chat_log_count: "チャットログ (%{count})"
+  close: "閉じる"
   conversation: "会話"
   hide_reasoning: "思考を隠す"
   mic_denied: "マイクへのアクセスが拒否されました。"
@@ -1021,6 +1023,7 @@ talk:
   start_listening: "音声入力を開始"
   stop: "停止"
   stop_listening: "音声入力を停止"
+  thought: "思考"
   voice_unavailable: "音声出力を利用できません。"
   you: "あなた"
 rpg:
