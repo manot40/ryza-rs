@@ -746,6 +746,7 @@ shell:
   nav_world: "世界"
   quick_actions: "快捷操作"
   stamina: "体力"
+  tap_to_show_hud: "点击任意位置显示 HUD"
   time_of_day: "时段: %{tod}"
 sidemenu:
   back: "← 返回"

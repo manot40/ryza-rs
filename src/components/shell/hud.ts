@@ -1,0 +1,76 @@
+// Hide-HUD ("photo mode") motion state. One `AnimatedValue` drives every HUD
+// layer's slide/fade on the UI thread (no per-frame JS crossings), and a second
+// value fades the "tap anywhere" pill in after the layers leave. Animations
+// finish and leave the values at rest, so the engine goes quiet while idle.
+import {
+  batch,
+  createAnimatedValue,
+  type AnimatedValue,
+  type Easing,
+  type ViewStyle,
+} from "nsh";
+import { hudHidden, modePopoverOpen, sidebarOpen } from "../../state/views";
+
+/** 0 = HUD shown, 1 = HUD hidden; every HUD layer's slide/fade reads it (no per-frame JS). */
+export const hudMotion: AnimatedValue = createAnimatedValue(0);
+/** The "tap anywhere" pill's entrance, 0 → 1, started 150 ms after the HUD leaves. */
+export const pillMotion: AnimatedValue = createAnimatedValue(0);
+/** The mockup's `cubic-bezier(0.22, 1, 0.36, 1)`. */
+export const HUD_EASING: Easing = [0.22, 1, 0.36, 1];
+export const HUD_DURATION_MS = 340;
+
+/** Hides the HUD: closes the sidebar and mode popover, slides layers out, then shows the pill. */
+export function hideHud(): void {
+  batch(() => {
+    hudHidden.set(true);
+    sidebarOpen.set(false);
+    modePopoverOpen.set(false);
+  });
+  void hudMotion.timing(1, { duration: HUD_DURATION_MS, easing: HUD_EASING });
+  pillMotion.set(0);
+  void pillMotion.timing(1, {
+    duration: 280,
+    easing: HUD_EASING,
+    delay: 150,
+  });
+}
+
+/** Restores the HUD with the reverse transition. */
+export function showHud(): void {
+  void pillMotion.timing(0, { duration: 200 });
+  void hudMotion.timing(0, { duration: HUD_DURATION_MS, easing: HUD_EASING });
+  hudHidden.set(false);
+}
+
+/** Style for the top bar: slides up 80 pt and fades. */
+export function hudTopStyle(): ViewStyle {
+  return {
+    translate: [
+      0,
+      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, -80] }),
+    ],
+    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+  };
+}
+
+/** Style for the rail: slides right 80 pt and fades. */
+export function hudRailStyle(): ViewStyle {
+  return {
+    translate: [
+      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 80] }),
+      0,
+    ],
+    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+  };
+}
+
+/** Style for the dialogue box: slides down 320 pt and fades. */
+export function hudBottomStyle(): ViewStyle {
+  return {
+    translate: [
+      0,
+      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 320] }),
+    ],
+    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+  };
+}

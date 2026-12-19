@@ -746,6 +746,7 @@ shell:
   nav_world: "World"
   quick_actions: "Quick Actions"
   stamina: "Stamina"
+  tap_to_show_hud: "Tap anywhere to show HUD"
   time_of_day: "Time of day: %{tod}"
 sidemenu:
   back: "← Back"

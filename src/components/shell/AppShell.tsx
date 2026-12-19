@@ -16,6 +16,7 @@ import {
   closeOverlay,
   closeSheet,
   closeView,
+  hudHidden,
   sidebarOpen,
 } from "../../state/views";
 import { stage } from "../../state/stage-handle";
@@ -24,6 +25,8 @@ import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
 import { ConfettiCanvas } from "../fx/ConfettiCanvas";
 import { FireCanvas } from "../fx/FireCanvas";
+import { hudBottomStyle, showHud } from "./hud";
+import { PhotoModeCatcher } from "./PhotoModeCatcher";
 import { QuickSheetHost } from "./QuickSheetHost";
 import { Sidebar } from "./Sidebar";
 import { ToastHost } from "./ToastHost";
@@ -64,7 +67,7 @@ export function AppShell() {
       closeOverlay();
       return true;
     }
-    // Tasks 4, 6, 7 add chat log and mode popover branches here.
+    // Tasks 6, 7 add chat log and mode popover branches here.
     if (activeSheet()) {
       closeSheet();
       return true;
@@ -77,9 +80,16 @@ export function AppShell() {
       sidebarOpen.set(false);
       return true;
     }
-    // Task 4 adds the hidden-HUD restore branch here.
+    if (hudHidden()) {
+      showHud();
+      return true;
+    }
     return false;
   });
+  const bottomStyle = {
+    pointerEvents: "box-none",
+    ...hudBottomStyle(),
+  } as const;
   return (
     <View testID="app-shell" class="flex-1 bg-background">
       <AvatarStage
@@ -108,9 +118,15 @@ export function AppShell() {
         <TopBar />
         <RailMenu />
         {/* `TalkView` fills the rest with its own pass-through `talk-stage-area`;
-            Task 5 swaps it for `DialogueBox` and adds the flex-1 spacer here. */}
-        <TalkView />
+            Task 5 swaps it for `DialogueBox` in this same bottom wrapper and
+            adds the flex-1 spacer above it. */}
+        <View class="flex-1" style={bottomStyle}>
+          <TalkView />
+        </View>
       </View>
+      <If when={hudHidden()}>
+        <PhotoModeCatcher />
+      </If>
       <ViewSheetHost />
       <QuickSheetHost />
       <Sidebar />

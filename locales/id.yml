@@ -746,6 +746,7 @@ shell:
   nav_world: "Dunia"
   quick_actions: "Aksi Cepat"
   stamina: "Stamina"
+  tap_to_show_hud: "Ketuk di mana saja untuk menampilkan HUD"
   time_of_day: "Waktu: %{tod}"
 sidemenu:
   back: "← Kembali"

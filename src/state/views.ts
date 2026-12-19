@@ -55,6 +55,8 @@ export const sidebarOpen = signal(false);
 export const hudHidden = signal(false);
 /** Whether the expandable VN chat log overlay is open. */
 export const chatLogOpen = signal(false);
+/** Whether the dialogue box's conversation-mode popover is open. */
+export const modePopoverOpen = signal(false);
 
 const view = createPresented<AppView>();
 /** The view sheet currently open over the stage, if any (reactive). */

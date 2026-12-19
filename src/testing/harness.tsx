@@ -4,12 +4,22 @@
 import { host, signal, Text, View, mount } from "nsh";
 import { Window } from "nsh/desktop";
 import { AppShell } from "../components/shell/AppShell";
+import { hideHud } from "../components/shell/hud";
 import { bindCoreState } from "../state/game-loop";
 import { confirmDialog } from "../state/confirm";
+import {
+  hudHidden,
+  modePopoverOpen,
+  sidebarOpen,
+} from "../state/views";
 import { stageMounts } from "../state/stage-handle";
 import { toast } from "../state/toast";
 import { Button } from "../ui";
 import { RyzaCore } from "core";
+
+// The open sidebar is a modal sheet that covers the probe column, so tests
+// hide the HUD while it is open through this `host` hook.
+host.on("probe-hide-hud", hideHud);
 
 function Harness() {
   const answer = signal("none");
@@ -67,6 +77,36 @@ function Harness() {
         <Text testID="confirm-answer" class="text-xs text-foreground">
           answer:{answer()}
         </Text>
+        <Text testID="probe-hud" class="text-xs text-foreground">
+          {`hud:${hudHidden() ? "true" : "false"}`}
+        </Text>
+        <Text testID="probe-mode-popover" class="text-xs text-foreground">
+          {`mode-popover:${modePopoverOpen() ? "true" : "false"}`}
+        </Text>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-open-sidebar"
+          onPress={() => sidebarOpen.set(true)}
+        >
+          <Text class="text-xs">Open sidebar</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-open-mode-popover"
+          onPress={() => modePopoverOpen.set(true)}
+        >
+          <Text class="text-xs">Open mode popover</Text>
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          testID="probe-hide-hud"
+          onPress={hideHud}
+        >
+          <Text class="text-xs">Hide HUD</Text>
+        </Button>
         <Button
           variant="outline"
           size="sm"

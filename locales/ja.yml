@@ -746,6 +746,7 @@ shell:
   nav_world: "世界"
   quick_actions: "クイックアクション"
   stamina: "スタミナ"
+  tap_to_show_hud: "タップして HUD を表示"
   time_of_day: "時間帯: %{tod}"
 sidemenu:
   back: "← 戻る"

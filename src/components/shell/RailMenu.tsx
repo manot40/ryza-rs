@@ -2,8 +2,9 @@
 // the hide-HUD (photo mode) toggle. Its empty space passes taps to the stage.
 import { View } from "nsh";
 import { t } from "../../i18n";
-import { hudHidden, RAIL_MENUS, setView } from "../../state/views";
+import { RAIL_MENUS, setView } from "../../state/views";
 import { Button, Icon } from "../../ui";
+import { hideHud, hudRailStyle } from "./hud";
 import { NAV } from "./nav";
 
 /** Dark translucent round button shared by the rail (36 pt). */
@@ -15,13 +16,14 @@ const GLASS = { backdropFilter: "blur(12px)" } as const;
 
 /** The right-edge rail: rail views plus the hide-HUD toggle. */
 export function RailMenu() {
+  const style = { pointerEvents: "box-none", ...hudRailStyle() } as const;
   return (
     <View
       testID="right-rail-menus"
       role="navigation"
       accessibilityLabel={t("shell.main_navigation")}
       class="mr-3 flex-col items-end self-end gap-2"
-      style={{ pointerEvents: "box-none" }}
+      style={style}
     >
       {RAIL_MENUS.map((view) => (
         <Button
@@ -43,7 +45,7 @@ export function RailMenu() {
         accessibilityLabel={t("shell.hide_hud")}
         class={RAIL_BUTTON}
         style={GLASS}
-        onPress={() => hudHidden.set(true)}
+        onPress={hideHud}
       >
         <Icon name="eye-off" size={16} />
       </Button>

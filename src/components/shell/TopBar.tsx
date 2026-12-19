@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import { shell } from "../../state/game-loop";
 import { openSheet, setView, sidebarOpen } from "../../state/views";
 import { Button, Icon } from "../../ui";
+import { hudTopStyle } from "./hud";
 import { WIDE_BREAKPOINT } from "./layout";
 import { TodToggle } from "./TodToggle";
 
@@ -20,11 +21,12 @@ const GLASS = { backdropFilter: "blur(12px)" } as const;
 /** The HUD status strip: hamburger, location, time of day, stamina and (wide) gold. */
 export function TopBar() {
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
+  const style = { pointerEvents: "box-none", ...hudTopStyle() } as const;
   return (
     <View
       testID="top-bar"
       class="flex-row items-center gap-1.5 px-3 pb-1 pt-[calc(env(safe-area-inset-top)+14px)]"
-      style={{ pointerEvents: "box-none" }}
+      style={style}
     >
       <Button
         variant="ghost"

@@ -159,3 +159,58 @@ test("the persisted UI language is applied when the app starts", async () => {
     await restarted.waitFor("text:saved-lang:en");
   }
 });
+
+test("hiding the HUD shows the pill and a tap restores it", async () => {
+  const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
+  await app.waitFor("id:rail-hide-hud");
+  await app.press("id:rail-hide-hud");
+  await app.waitFor("id:photo-pill");
+  await app.waitFor("text:hud:true");
+
+  // The choreography must end: once the hide transition settles nothing keeps
+  // committing or writing AnimatedValues while idle.
+  await app.wait(500);
+  const before = app.workCounts();
+  await app.wait(500);
+  const after = app.workCounts();
+  expect(after.commits - before.commits).toBe(0);
+  expect(after.ops - before.ops).toBe(0);
+
+  await app.press("id:photo-catcher");
+  await app.waitUntil(() => !app.shows("id:photo-pill"));
+  // Let the layers slide back in before pressing the rail.
+  await app.wait(400);
+  await app.press("id:rail-quest");
+  await app.waitFor("id:view-quest");
+});
+
+test("back restores a hidden HUD before leaving", async () => {
+  const app = await open("./harness.tsx", { width: 390, height: 844, platform: "android" });
+  await app.waitFor("id:rail-hide-hud");
+  await app.press("id:rail-hide-hud");
+  await app.waitFor("id:photo-pill");
+  await app.waitFor("text:hud:true");
+  await app.back();
+  await app.waitUntil(() => !app.shows("id:photo-pill"));
+  await app.waitFor("text:hud:false");
+  expect(app.quit()).toBe(false);
+});
+
+test("hiding the HUD closes the sidebar and the mode popover", async () => {
+  const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
+  await app.waitFor("id:probe-open-mode-popover");
+  await app.press("id:probe-open-mode-popover");
+  await app.waitFor("text:mode-popover:true");
+  await app.press("id:probe-open-sidebar");
+  await app.waitFor("id:sidebar");
+  // The open sidebar modal covers the probe column, so the hide probe arrives
+  // as a `host` event.
+  await app.host.send("probe-hide-hud");
+  await app.waitUntil(() => !app.shows("id:sidebar"));
+  await app.waitFor("text:hud:true");
+  await app.waitFor("text:mode-popover:false");
+  await app.press("id:photo-catcher");
+  await app.wait(500);
+  expect(app.shows("id:sidebar")).toBe(false);
+  expect(app.texts()).toContain("mode-popover:false");
+});
