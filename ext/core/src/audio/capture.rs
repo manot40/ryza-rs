@@ -693,7 +693,8 @@ fn bits_to_rms(bits: u32) -> f32 {
     }
 }
 
-/// Drives `target` from `level` at ~60 Hz on the NSH engine thread.
+/// Drives `target` from `level` at ~60 Hz on the NSH engine thread, writing
+/// only when the level changes.
 ///
 /// `AnimatedRef` is `!Send`, so both the polling task and the returned
 /// [`Stop`] stays on the engine thread; the returned stop flag cancels the
@@ -703,8 +704,15 @@ pub fn bind_mic_level(target: AnimatedRef, level: Arc<AtomicU32>) -> Stop {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let task_stop = Arc::clone(&stop_flag);
     let task = spawn(async move {
+        // Write only on change: every `set` is engine work, and a value written
+        // each frame keeps the engine from going quiet even when it is constant.
+        let mut last: Option<u32> = None;
         while !task_stop.load(Ordering::Relaxed) {
-            target.set(bits_to_rms(level.load(Ordering::Relaxed)));
+            let rms = bits_to_rms(level.load(Ordering::Relaxed));
+            if last != Some(rms.to_bits()) {
+                target.set(rms);
+                last = Some(rms.to_bits());
+            }
             timer(Duration::from_millis(16)).await;
         }
     });

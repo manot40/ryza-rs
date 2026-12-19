@@ -465,16 +465,19 @@ test("a turn keeps streaming after switching away and is in history on return", 
   });
 });
 
-test("the voice toggle binds the mic level once and releases it on unmount", async () => {
+test("the voice toggle binds the mic level only while listening", async () => {
   await withHarness(async (app) => {
     await app.waitFor("text:mic-bindings:0|mic-total:0");
     await app.press("id:probe-mic-mount");
-    await app.waitFor("text:mic-bindings:1|mic-total:1");
+    // Mounted but idle: nothing bound, so the engine can go quiet.
+    await app.waitFor("text:mic-bindings:0|mic-total:0");
+    // Listening binds the meter; the fake rejects (`no-stt`), which releases it.
     await app.press("id:probe-voice");
     await app.waitFor("text:voice:no-stt");
-    await app.press("id:probe-mic-mount");
     await app.waitFor("text:mic-bindings:0|mic-total:1");
+    await app.press("id:probe-voice");
+    await app.waitFor("text:mic-bindings:0|mic-total:2");
     await app.press("id:probe-mic-mount");
-    await app.waitFor("text:mic-bindings:1|mic-total:2");
+    await app.waitFor("text:mic-bindings:0|mic-total:2");
   });
 });

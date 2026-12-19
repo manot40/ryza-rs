@@ -56,7 +56,7 @@ const scripted: TalkBackend = {
 };
 talkLoop().setBackend(scripted);
 
-/** Counts live mic-level bindings so the test can prove unmount releases them. */
+/** Counts live mic-level bindings so the test can prove they last only while listening. */
 const micBindings = signal(0);
 const micBindTotal = signal(0);
 const fakeVoice: VoiceListener = {

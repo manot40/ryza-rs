@@ -251,7 +251,10 @@ function ChatBubble(props: {
             {t("talkview.text")}
           </Text>
           <Reasoning
-            rowId={() => props.row().id}
+            // Key by the history id once recorded: the live row hands over to a
+            // history row with another id when the typewriter finishes, and an
+            // open section must stay open across that swap.
+            rowId={() => props.row().entryId || props.row().id}
             text={thinking}
             expanded={props.expanded}
             onToggle={props.onToggleReasoning}

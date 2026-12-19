@@ -2,7 +2,9 @@
 // `legacy/src/lib/fx/voice-toggle.svelte` (a requestAnimationFrame loop): here
 // the ring's scale and opacity follow an `AnimatedValue` that Rust drives at
 // 60 Hz from the mic RMS (`RyzaAudio.bindMicLevel`), on the UI thread, with no
-// JS turn per frame.
+// JS turn per frame. The binding lives only while listening: a bound value is
+// written every frame, which keeps the engine from ever going quiet (idle CPU in
+// the app, and a 2 s settle timeout on every headless `nsh test` step).
 import { cleanup, createAnimatedValue, signal, View, type AnimatedValue } from "nsh";
 import { RyzaAudio } from "core";
 import { t } from "../../i18n";
@@ -68,21 +70,41 @@ export function VoiceToggle(props: VoiceToggleProps) {
   const ringOpacity = level.interpolate({ inputRange: [0, 1], outputRange: [0.2, 0.7] });
   const ringScale = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.5] });
   const listening = signal(false);
-  holdUntilUnmount(listener.bindLevel(level));
   holdUntilUnmount(listener.onTranscript((text) => props.onTranscript?.(text)));
   let disposed = false;
+  // Bumped on every unbind so a binding that resolves after it is dropped.
+  let bindGeneration = 0;
+  let unbind: (() => void) | undefined;
+  const bindLevel = () => {
+    const generation = ++bindGeneration;
+    void listener
+      .bindLevel(level)
+      .then((stop) => {
+        if (generation === bindGeneration && !disposed) unbind = stop;
+        else stop();
+      })
+      .catch(() => undefined);
+  };
+  const unbindLevel = () => {
+    bindGeneration++;
+    unbind?.();
+    unbind = undefined;
+  };
   cleanup(() => {
     disposed = true;
+    unbindLevel();
     listener.stop();
   });
 
   const toggle = () => {
     if (listening()) {
       listener.stop();
+      unbindLevel();
       listening.set(false);
       return;
     }
     listening.set(true);
+    bindLevel();
     listener
       .start()
       .then(() => {
@@ -90,6 +112,7 @@ export function VoiceToggle(props: VoiceToggleProps) {
       })
       .catch((error: unknown) => {
         if (disposed) return;
+        unbindLevel();
         listening.set(false);
         props.onError?.(voiceFailure(String(error)));
       });
