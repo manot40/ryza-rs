@@ -27,7 +27,7 @@ import { DialogueBox } from "../talk/DialogueBox";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
 import { hudBottomStyle, showHud } from "./hud";
-import { PhotoModeCatcher } from "./PhotoModeCatcher";
+import { PhotoModePill } from "./PhotoModePill";
 import { QuickSheetHost } from "./QuickSheetHost";
 import { Sidebar } from "./Sidebar";
 import { TopLayerFx } from "./TopLayer";
@@ -94,10 +94,6 @@ export function AppShell() {
     }
     return false;
   });
-  const bottomStyle = {
-    pointerEvents: "box-none",
-    ...hudBottomStyle(),
-  } as const;
   return (
     <View testID="app-shell" class="flex-1 bg-background">
       <AvatarStage
@@ -122,17 +118,23 @@ export function AppShell() {
           void RyzaRpg.recordTouch().catch(() => undefined);
         }}
       />
-      <View class="absolute inset-0 flex-col" style={PASS_THROUGH}>
+      {/* Hidden HUD: taps reach the stage and screen readers skip the layers. */}
+      <View
+        class="absolute inset-0 flex-col"
+        style={{ pointerEvents: hudHidden() ? "none" : "box-none" }}
+        accessibilityElementsHidden={hudHidden()}
+        importantForAccessibility={hudHidden() ? "no-hide-descendants" : "auto"}
+      >
         <TopBar />
         <RailMenu />
         {/* Empty stage surface above the dialogue box: taps pass through. */}
         <View class="flex-1" style={PASS_THROUGH} />
-        <View style={bottomStyle}>
+        <View style={hudBottomStyle()}>
           <DialogueBox />
         </View>
       </View>
       <If when={hudHidden()}>
-        <PhotoModeCatcher />
+        <PhotoModePill />
       </If>
       <ViewSheetHost />
       <QuickSheetHost />

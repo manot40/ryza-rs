@@ -722,7 +722,7 @@ shell:
   nav_settings: "Settings"
   nav_world: "World"
   stamina: "Stamina"
-  tap_to_show_hud: "Tap anywhere to show HUD"
+  tap_to_show_hud: "Tap to show HUD"
   time_of_day: "Time of day: %{tod}"
 skinview:
   0_outfits: "%{p0} Outfits"

@@ -722,7 +722,7 @@ shell:
   nav_settings: "Pengaturan"
   nav_world: "Dunia"
   stamina: "Stamina"
-  tap_to_show_hud: "Ketuk di mana saja untuk menampilkan HUD"
+  tap_to_show_hud: "Ketuk untuk menampilkan HUD"
   time_of_day: "Waktu: %{tod}"
 skinview:
   0_outfits: "%{p0} Kostum"

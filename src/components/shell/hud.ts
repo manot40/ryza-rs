@@ -17,7 +17,7 @@ export const hudMotion: AnimatedValue = createAnimatedValue(0);
 export const pillMotion: AnimatedValue = createAnimatedValue(0);
 /** The mockup's `cubic-bezier(0.22, 1, 0.36, 1)`. */
 export const HUD_EASING: Easing = [0.22, 1, 0.36, 1];
-export const HUD_DURATION_MS = 340;
+export const HUD_DURATION_MS = 350;
 
 /** Hides the HUD: closes the sidebar and mode popover, slides layers out, then shows the pill. */
 export function hideHud(): void {
@@ -29,7 +29,7 @@ export function hideHud(): void {
   void hudMotion.timing(1, { duration: HUD_DURATION_MS, easing: HUD_EASING });
   pillMotion.set(0);
   void pillMotion.timing(1, {
-    duration: 280,
+    duration: 300,
     easing: HUD_EASING,
     delay: 150,
   });
@@ -37,14 +37,20 @@ export function hideHud(): void {
 
 /** Restores the HUD with the reverse transition. */
 export function showHud(): void {
-  void pillMotion.timing(0, { duration: 200 });
+  void pillMotion.timing(0, { duration: 250 });
   void hudMotion.timing(0, { duration: HUD_DURATION_MS, easing: HUD_EASING });
   hudHidden.set(false);
 }
 
-/** Style for the top bar: slides up 80 pt and fades. */
+/** A hidden layer takes no taps (they reach the stage); a shown one passes its empty space through. */
+function layerPointerEvents(): ViewStyle["pointerEvents"] {
+  return hudHidden() ? "none" : "box-none";
+}
+
+/** Style for the top bar: slides up 80 pt and fades (reactive: read it in a binding). */
 export function hudTopStyle(): ViewStyle {
   return {
+    pointerEvents: layerPointerEvents(),
     translate: [
       0,
       hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, -80] }),
@@ -53,9 +59,10 @@ export function hudTopStyle(): ViewStyle {
   };
 }
 
-/** Style for the rail: slides right 80 pt and fades. */
+/** Style for the rail: slides right 80 pt and fades (reactive: read it in a binding). */
 export function hudRailStyle(): ViewStyle {
   return {
+    pointerEvents: layerPointerEvents(),
     translate: [
       hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 80] }),
       0,
@@ -64,9 +71,10 @@ export function hudRailStyle(): ViewStyle {
   };
 }
 
-/** Style for the dialogue box: slides down 320 pt and fades. */
+/** Style for the dialogue box: slides down 320 pt and fades (reactive: read it in a binding). */
 export function hudBottomStyle(): ViewStyle {
   return {
+    pointerEvents: layerPointerEvents(),
     translate: [
       0,
       hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 320] }),

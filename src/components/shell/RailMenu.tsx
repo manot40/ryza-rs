@@ -16,14 +16,13 @@ const GLASS = { backdropFilter: "blur(12px)" } as const;
 
 /** The right-edge rail: rail views plus the hide-HUD toggle. */
 export function RailMenu() {
-  const style = { pointerEvents: "box-none", ...hudRailStyle() } as const;
   return (
     <View
       testID="right-rail-menus"
       role="navigation"
       accessibilityLabel={t("shell.main_navigation")}
       class="mr-3 flex-col items-end self-end gap-2"
-      style={style}
+      style={hudRailStyle()}
     >
       {RAIL_MENUS.map((view) => (
         <Button

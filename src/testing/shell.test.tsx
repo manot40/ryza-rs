@@ -175,7 +175,7 @@ test("the idle shell does no work while nothing happens", async () => {
   expect(after.ops - before.ops).toBe(0);
 });
 
-test("hiding the HUD shows the pill and a tap restores it", async () => {
+test("hiding the HUD keeps the avatar tappable and the pill restores it", async () => {
   const app = await open("./harness.tsx", { width: 390, height: 844, platform: "windows" });
   await app.waitFor("id:rail-hide-hud");
   await app.press("id:rail-hide-hud");
@@ -191,10 +191,14 @@ test("hiding the HUD shows the pill and a tap restores it", async () => {
   expect(after.commits - before.commits).toBe(0);
   expect(after.ops - before.ops).toBe(0);
 
-  await app.press("id:photo-catcher");
-  await app.waitUntil(() => !app.shows("id:photo-pill"));
-  // Let the layers slide back in before pressing the rail.
-  await app.wait(400);
+  // No full-screen catcher sits over the avatar stage any more: taps reach it
+  // (the hidden layers are faded, slid away and take no pointer events).
+  expect(app.shows("id:photo-catcher")).toBe(false);
+  expect(app.texts()).toContain("hud:true");
+
+  await app.press("id:photo-pill");
+  await app.waitFor("text:hud:false");
+  // A step waits for the app to go quiet, so the rail has slid back in first.
   await app.press("id:rail-quest");
   await app.waitFor("id:view-quest");
 });
@@ -228,8 +232,9 @@ test("hiding the HUD closes the sidebar and the mode popover", async () => {
   await app.waitFor("text:hud:true");
   await app.waitFor("text:mode-popover:false");
   await app.waitUntil(() => !app.shows("id:mode-popover"));
-  await app.press("id:photo-catcher");
-  await app.wait(500);
+  await app.press("id:photo-pill");
+  await app.waitFor("text:hud:false");
+  await app.waitUntil(() => !app.shows("id:photo-pill"));
   expect(app.shows("id:sidebar")).toBe(false);
   expect(app.shows("id:mode-popover")).toBe(false);
   expect(app.texts()).toContain("mode-popover:false");
