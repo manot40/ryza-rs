@@ -8,6 +8,7 @@
 
 pub mod cache;
 pub mod cues;
+pub mod prepare;
 pub mod profiles;
 pub mod voicebank;
 
