@@ -19,11 +19,11 @@
 // The loop holds only ephemeral, per-session UI data (the in-flight turn,
 // reasoning text and reward tags keyed by history id). Every Rust call goes
 // through a `TalkBackend`, so tests feed scripted `JsStreamEvent`s.
-import { batch, cleanup, signal, type Accessor, type Signal } from "nsh";
-import { RyzaAi, RyzaTalk, type JsStreamEvent, type JsTurnIds, type JsTurnRecord } from "core";
-import { stage, type StageUiState } from "../state/stage-handle";
-import { TypewriterBuffer, type TypewriterOptions } from "./typewriter";
-import { TurnEvents, type TurnEnd } from "./turn-events";
+import { batch, cleanup, signal, type Accessor, type Signal } from 'nsh';
+import { RyzaAi, RyzaTalk, type JsStreamEvent, type JsTurnIds, type JsTurnRecord } from 'core';
+import { stage, type StageUiState } from '../state/stage-handle';
+import { TypewriterBuffer, type TypewriterOptions } from './typewriter';
+import { TurnEvents, type TurnEnd } from './turn-events';
 
 /** The Rust operations one turn uses (the real modules in the app, fakes in tests). */
 export interface TalkBackend {
@@ -39,8 +39,7 @@ export interface TalkBackend {
 /** The decoupled `RyzaAi` / `RyzaTalk` ops. */
 export const rustTalkBackend: TalkBackend = {
   onStream: (cb) => RyzaAi.onStream(cb),
-  beginTurn: (turnId, userText, emotion, attitude) =>
-    RyzaTalk.beginTurn(turnId, userText, emotion, attitude),
+  beginTurn: (turnId, userText, emotion, attitude) => RyzaTalk.beginTurn(turnId, userText, emotion, attitude),
   abortTurn: (turnId) => RyzaAi.abortTurn(turnId),
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
@@ -50,15 +49,15 @@ export const rustTalkBackend: TalkBackend = {
 
 /** Where Line-1 tags go (the shared avatar stage in the app). */
 export interface StageSink {
-  set(patch: Partial<Pick<StageUiState, "emotion" | "attitude">>): void;
+  set(patch: Partial<Pick<StageUiState, 'emotion' | 'attitude'>>): void;
   /** Current avatar tags (the shared stage exposes `state()`). */
-  state?: () => Pick<StageUiState, "emotion" | "attitude">;
+  state?: () => Pick<StageUiState, 'emotion' | 'attitude'>;
 }
 
-export type TurnStatus = "pending" | "streaming" | "done" | "error" | "cancelled";
+export type TurnStatus = 'pending' | 'streaming' | 'done' | 'error' | 'cancelled';
 
 /** Why a turn failed, for the view's message: Rust's codes plus transport failures. */
-export type TurnFailure = "no-key" | "no-stamina" | "network" | "cancelled";
+export type TurnFailure = 'no-key' | 'no-stamina' | 'network' | 'cancelled';
 
 /** The in-flight (or last unsettled) turn. */
 export interface LiveTurn {
@@ -93,9 +92,9 @@ const defaultTurnId = () => `t${Date.now().toString(36)}-${(turnCounter += 1)}`;
 
 /** Maps a Rust rejection or `error` event to a failure kind. */
 export function failureOf(message: string): TurnFailure {
-  if (message.includes("no-key")) return "no-key";
-  if (message.includes("no-stamina")) return "no-stamina";
-  return "network";
+  if (message.includes('no-key')) return 'no-key';
+  if (message.includes('no-stamina')) return 'no-stamina';
+  return 'network';
 }
 
 /** One chat turn: its reactive snapshot, its event queue and mutable accumulators. */
@@ -103,7 +102,7 @@ class Turn {
   readonly id: string;
   readonly events: TurnEvents;
   readonly state: Signal<LiveTurn>;
-  reply = "";
+  reply = '';
   questReported = false;
 
   constructor(id: string, userText: string) {
@@ -112,18 +111,18 @@ class Turn {
     this.state = signal<LiveTurn>({
       id,
       userText,
-      thinking: "",
-      emotion: "",
-      attitude: "",
+      thinking: '',
+      emotion: '',
+      attitude: '',
       rewards: [],
-      status: "pending",
+      status: 'pending',
       recorded: null,
     });
   }
 
   get busy(): boolean {
     const status = this.state().status;
-    return status === "pending" || status === "streaming";
+    return status === 'pending' || status === 'streaming';
   }
 
   patch(change: Partial<LiveTurn>): void {
@@ -144,8 +143,8 @@ export class TalkLoop {
   #onFailure: ((failure: TurnFailure, message: string) => void) | undefined;
   /** The current turn's consume-and-record task, awaited before the next send. */
   #current: Promise<void> | null = null;
-  #lastEmotion = "neutral";
-  #lastAttitude = "";
+  #lastEmotion = 'neutral';
+  #lastAttitude = '';
   /** Mounted talk views (`attach()`). */
   #views = 0;
   /** A talk view unmounted since the last attach: streamed text is revealed at once. */
@@ -169,7 +168,7 @@ export class TalkLoop {
 
   /** Reasoning of a finished reply by its history id (reactive). */
   thinkingFor(entryId: string): string {
-    return this.#thinkingById()[entryId] ?? "";
+    return this.#thinkingById()[entryId] ?? '';
   }
 
   /** Reward tags of a finished reply by its history id (reactive). */
@@ -184,7 +183,7 @@ export class TalkLoop {
 
   /** Sets the failure listener (the view's toasts); returns the replaced handler for unmount cleanup. */
   setFailureHandler(
-    handler: ((failure: TurnFailure, message: string) => void) | undefined,
+    handler: ((failure: TurnFailure, message: string) => void) | undefined
   ): ((failure: TurnFailure, message: string) => void) | undefined {
     const previous = this.#onFailure;
     this.#onFailure = handler;
@@ -194,7 +193,7 @@ export class TalkLoop {
   /** Current avatar tags for the next prompt. */
   #screen(): { emotion: string; attitude: string } {
     const current = this.#stage.state?.();
-    if (current) return { emotion: current.emotion || "neutral", attitude: current.attitude };
+    if (current) return { emotion: current.emotion || 'neutral', attitude: current.attitude };
     return { emotion: this.#lastEmotion, attitude: this.#lastAttitude };
   }
 
@@ -240,9 +239,9 @@ export class TalkLoop {
       if (turn.events.closed) {
         // Aborted while pending: stop a late start so Rust does not stream on.
         if (started) void this.#backend.abortTurn(id).catch(() => false);
-      } else if (started && turn.state().status === "pending") {
+      } else if (started && turn.state().status === 'pending') {
         // `false` means Rust already broadcast an `error` event for this turn.
-        turn.patch({ status: "streaming" });
+        turn.patch({ status: 'streaming' });
       }
     } catch (error) {
       stop();
@@ -265,7 +264,7 @@ export class TalkLoop {
     const cancelled = await this.#backend.abortTurn(turn.id).catch(() => false);
     // Nothing in flight in Rust: no `cancelled` event will come, end it here.
     if (!cancelled) {
-      turn.events.close("cancelled");
+      turn.events.close('cancelled');
       if (this.#current) await this.#current;
     }
   }
@@ -284,7 +283,7 @@ export class TalkLoop {
   /** Rejected before anything streamed: nothing to record in history. */
   #fail(turn: Turn, message: string): void {
     const failure = failureOf(message);
-    turn.patch({ status: "error", failure, error: message });
+    turn.patch({ status: 'error', failure, error: message });
     this.#onFailure?.(failure, message);
   }
 
@@ -293,35 +292,40 @@ export class TalkLoop {
     try {
       for await (const event of turn.events) {
         switch (event.kind) {
-          case "thinking":
-            turn.patch({ status: "streaming", thinking: turn.state().thinking + (event.text ?? "") });
+          case 'thinking':
+            turn.patch({ status: 'streaming', thinking: turn.state().thinking + (event.text ?? '') });
             break;
-          case "tags": {
-            const emotion = event.emotion ?? "";
-            const attitude = event.attitude ?? "";
-            this.#lastEmotion = emotion || "neutral";
+          case 'tags': {
+            const emotion = event.emotion ?? '';
+            const attitude = event.attitude ?? '';
+            this.#lastEmotion = emotion || 'neutral';
             this.#lastAttitude = attitude;
-            this.#stage.set({ emotion: emotion || "neutral", attitude });
-            turn.patch({ status: "streaming", emotion, attitude });
+            this.#stage.set({ emotion: emotion || 'neutral', attitude });
+            turn.patch({ status: 'streaming', emotion, attitude });
             break;
           }
-          case "text": {
-            const chunk = event.text ?? "";
+          case 'text': {
+            const chunk = event.text ?? '';
             turn.reply += chunk;
             this.typewriter.push(chunk);
             if (this.#away) this.typewriter.flush();
-            if (turn.state().status === "pending") turn.patch({ status: "streaming" });
+            if (turn.state().status === 'pending') turn.patch({ status: 'streaming' });
             break;
           }
-          case "sentence":
+          case 'sentence':
             void this.#backend
-              .speakSentence(turn.id, event.sentenceIndex ?? 0, event.text ?? "", event.emotion ?? turn.state().emotion)
+              .speakSentence(
+                turn.id,
+                event.sentenceIndex ?? 0,
+                event.text ?? '',
+                event.emotion ?? turn.state().emotion
+              )
               .catch(() => false);
             break;
-          case "state": {
+          case 'state': {
             if (!event.stateJson) break;
             const tags = await this.#backend.applyState(event.stateJson).catch(() => [] as string[]);
-            if (tags.includes("quest")) turn.questReported = true;
+            if (tags.includes('quest')) turn.questReported = true;
             if (tags.length) turn.patch({ rewards: [...turn.state().rewards, ...tags] });
             break;
           }
@@ -331,22 +335,22 @@ export class TalkLoop {
       }
     } catch (error) {
       // A throwing handler must not strand the turn as busy: end it as an error.
-      turn.events.close("error", String(error));
+      turn.events.close('error', String(error));
     } finally {
       stop();
     }
-    await this.#record(turn, turn.events.ended ?? { kind: "cancelled", error: "" });
+    await this.#record(turn, turn.events.ended ?? { kind: 'cancelled', error: '' });
   }
 
   async #record(turn: Turn, end: TurnEnd): Promise<void> {
     const live = turn.state();
     const failure: TurnFailure | undefined =
-      end.kind === "done" ? undefined : end.kind === "cancelled" ? "cancelled" : failureOf(end.error);
+      end.kind === 'done' ? undefined : end.kind === 'cancelled' ? 'cancelled' : failureOf(end.error);
     turn.patch({ status: end.kind, failure, error: end.error || undefined });
-    if (end.kind !== "done") {
+    if (end.kind !== 'done') {
       this.typewriter.flush();
       this.#backend.stopSpeech();
-      if (end.kind === "error") this.#onFailure?.(failure ?? "network", end.error);
+      if (end.kind === 'error') this.#onFailure?.(failure ?? 'network', end.error);
     }
     const record: JsTurnRecord = {
       turnId: turn.id,
@@ -354,7 +358,7 @@ export class TalkLoop {
       replyText: turn.reply,
       emotion: live.emotion,
       attitude: live.attitude,
-      completed: end.kind === "done",
+      completed: end.kind === 'done',
       questReported: turn.questReported,
     };
     try {
@@ -371,7 +375,7 @@ export class TalkLoop {
         turn.patch({ recorded: ids });
       });
     } catch (persistError) {
-      this.#onFailure?.("network", String(persistError));
+      this.#onFailure?.('network', String(persistError));
     }
     this.#settleIfRevealed();
   }
@@ -379,7 +383,7 @@ export class TalkLoop {
   /** A finished turn whose text is fully shown hands over to the history list. */
   #settleIfRevealed(): void {
     const live = this.#turn()?.state();
-    if (live?.status === "done" && live.recorded && !this.typewriter.typing) this.#settle();
+    if (live?.status === 'done' && live.recorded && !this.typewriter.typing) this.#settle();
   }
 
   /**

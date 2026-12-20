@@ -1,6 +1,6 @@
 // Shared types and number parsing for the Settings tabs.
-import type { Accessor } from "nsh";
-import type { SettingsFormSnapshot } from "core";
+import type { Accessor } from 'nsh';
+import type { SettingsFormSnapshot } from 'core';
 
 export interface SettingsTabProps {
   /** The latest settings form snapshot (`null` while loading). */

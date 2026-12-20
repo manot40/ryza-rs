@@ -1,8 +1,8 @@
 // Ephemeral toast queue (UI-only state: nothing here is persisted). The
 // lifecycle (enter, auto-hide, exit) is `nsh/base`'s `ToastManager`; `ToastHost`
 // renders `toastQueue()` in a `ToastStack`.
-import { signal, type Accessor } from "nsh";
-import { ToastManager, type ToastEntry } from "nsh/base";
+import { signal, type Accessor } from 'nsh';
+import { ToastManager, type ToastEntry } from 'nsh/base';
 
 export interface ToastValue {
   message: string;
@@ -16,7 +16,7 @@ const MAX_TOAST_CHARS = 140;
 
 function formatToastMessage(message: string, isError: boolean): string {
   if (!isError) return message;
-  const compact = message.replace(/\s+/g, " ").trim();
+  const compact = message.replace(/\s+/g, ' ').trim();
   if (compact.length <= MAX_TOAST_CHARS) return compact;
   return `${compact.slice(0, MAX_TOAST_CHARS - 1)}…`;
 }
@@ -33,10 +33,10 @@ export const toastQueue: Accessor<ToastEntry[]> = entries;
 /** What an entry shows. */
 export function toastValue(entry: ToastEntry): ToastValue {
   const value = entry.value;
-  if (typeof value === "object" && value !== null && "message" in value && "isError" in value) {
+  if (typeof value === 'object' && value !== null && 'message' in value && 'isError' in value) {
     return { message: String(value.message), isError: value.isError === true };
   }
-  return { message: "", isError: false };
+  return { message: '', isError: false };
 }
 
 function sync(): void {
@@ -59,9 +59,9 @@ export const toast = {
   show(message: string, isError = false, detail?: unknown): string {
     if (isError) {
       if (detail !== undefined) {
-        console.error("[ryza]", message, detail);
+        console.error('[ryza]', message, detail);
       } else {
-        console.error("[ryza]", message);
+        console.error('[ryza]', message);
       }
     }
     const id = `toast-${nextId++}`;

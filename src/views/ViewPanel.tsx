@@ -1,9 +1,9 @@
 // The body of a view hosted in the view sheet: the shared `Header` (its title
 // and actions), then the content — scrolling by default, unless `scroll` is
 // false for views with their own virtualized `List`.
-import type { JSX } from "nsh";
-import { Scroll, Text, View } from "nsh";
-import { Header } from "./Header";
+import type { JSX } from 'nsh';
+import { Scroll, Text, View } from 'nsh';
+import { Header } from './Header';
 
 export interface ViewPanelProps {
   /** The route's test id (`view-world`, ...), on the outermost view. */
@@ -21,10 +21,7 @@ export function ViewPanel(props: ViewPanelProps) {
   return (
     <View testID={props.testID} class="min-h-0 flex-1 gap-1">
       <Header title={props.title}>{props.actions}</Header>
-      <If
-        when={props.scroll !== false}
-        else={<View class="min-h-0 flex-1 px-2 pb-1">{props.children}</View>}
-      >
+      <If when={props.scroll !== false} else={<View class="min-h-0 flex-1 px-2 pb-1">{props.children}</View>}>
         <Scroll class="min-h-0 flex-1" contentClass="gap-3 px-3 pb-3">
           {props.children}
         </Scroll>

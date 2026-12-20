@@ -3,16 +3,12 @@
 // and quick sheets (a plain root `View` would sit under them). Escape and
 // Android back close it like the shell's back handler does; a scrim press
 // does not.
-import type { JSX } from "nsh";
-import { Dialog } from "nsh/base";
-import { closeOverlay } from "../../state/views";
-import { TopLayerFx } from "../shell/TopLayer";
+import type { JSX } from 'nsh';
+import { Dialog } from 'nsh/base';
+import { closeOverlay } from '../../state/views';
+import { TopLayerFx } from '../shell/TopLayer';
 
-export function OverlayFrame(props: {
-  testID: string;
-  accessibilityLabel: string;
-  children?: JSX.Element;
-}) {
+export function OverlayFrame(props: { testID: string; accessibilityLabel: string; children?: JSX.Element }) {
   return (
     <Dialog
       testID={props.testID}
@@ -24,8 +20,7 @@ export function OverlayFrame(props: {
         if (!event.open) closeOverlay();
       }}
       backdropClass="bg-background/90"
-      class="m-auto w-[420px] max-w-[92%] items-center gap-5 rounded-(--radius) border border-border bg-card p-6"
-    >
+      class="m-auto w-[420px] max-w-[92%] items-center gap-5 rounded-(--radius) border border-border bg-card p-6">
       {props.children}
       <TopLayerFx layer="overlay" />
     </Dialog>

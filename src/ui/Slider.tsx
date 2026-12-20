@@ -1,7 +1,7 @@
 // The app's slider: `nsh/base`'s Slider (drag, keyboard, screen-reader roles)
 // with a label, a formatted readout and this app's track/thumb look.
-import { Text, View } from "nsh";
-import { Slider as BaseSlider } from "nsh/base";
+import { Text, View } from 'nsh';
+import { Slider as BaseSlider } from 'nsh/base';
 
 export interface SliderProps {
   value: number;
@@ -18,7 +18,7 @@ export interface SliderProps {
 }
 
 function readNumber(value: number | [number, number]): number {
-  return typeof value === "number" ? value : value[0];
+  return typeof value === 'number' ? value : value[0];
 }
 
 /** A single-thumb slider with a readout; the caller owns `value`. */

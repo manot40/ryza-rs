@@ -1,8 +1,8 @@
 // Game-loop state: Rust-bound snapshots. Persistent game/config state is owned
 // by Rust (`RyzaCore.shellState()`, a `Signal<ShellSnapshot>`); ephemeral UI
 // state (views, sheets, overlays, HUD) lives in `views.ts`.
-import { batch, effect, signal, untracked, type Accessor } from "nsh";
-import { availableLocales, setLocale } from "nsh/i18n";
+import { batch, effect, signal, untracked, type Accessor } from 'nsh';
+import { availableLocales, setLocale } from 'nsh/i18n';
 import {
   RyzaCore,
   type AlarmSnapshot,
@@ -17,7 +17,7 @@ import {
   type SessionSnapshot,
   type ShellSnapshot,
   type WelcomeSnapshot,
-} from "core";
+} from 'core';
 
 export type {
   AlarmSnapshot,
@@ -40,17 +40,17 @@ export const DEFAULT_SHELL: ShellSnapshot = {
   maxStamina: 0,
   money: 0,
   level: 1,
-  stage: "",
-  stageName: "",
-  tod: "aft",
-  skin: "",
-  posture: "",
-  stageSkin: "",
-  mode: "chat",
+  stage: '',
+  stageName: '',
+  tod: 'aft',
+  skin: '',
+  posture: '',
+  stageSkin: '',
+  mode: 'chat',
   day: 1,
   rim: true,
   nsfwActive: false,
-  lang: "en",
+  lang: 'en',
 };
 
 /**
@@ -73,7 +73,7 @@ const shellState = rustState(DEFAULT_SHELL);
 export const shell = shellState.read;
 
 const configState = rustState<ConfigSnapshot>({
-  lang: "en",
+  lang: 'en',
   voice: true,
   volume: 1,
   textSpeed: 0,
@@ -82,29 +82,29 @@ const configState = rustState<ConfigSnapshot>({
   rim: true,
   nsfwEnabled: false,
   showBubble: true,
-  stt: "off",
+  stt: 'off',
   autoSend: false,
   autoSendDelay: 0,
-  npcFrequency: "normal",
+  npcFrequency: 'normal',
   bargeIn: false,
   showOriginal: false,
   quickCollapsed: false,
-  timeMode: "real",
+  timeMode: 'real',
   flowSpeed: 1,
   cheat: false,
-  maxFps: "auto",
+  maxFps: 'auto',
   lowRamTextureCap: false,
-  voiceLang: "auto",
-  llmLang: "auto",
-  ttsLang: "auto",
+  voiceLang: 'auto',
+  llmLang: 'auto',
+  ttsLang: 'auto',
   memoryEnabled: true,
   bgmVolume: 0,
   ambientVolume: 0,
   voiceVolume: 0,
   seVolume: 0,
-  playerName: "",
-  callMe: "",
-  style: "voice",
+  playerName: '',
+  callMe: '',
+  style: 'voice',
   welcomeDay: 0,
   onboardingDone: false,
 });
@@ -120,17 +120,17 @@ const gameState = rustState<GameSnapshot>({
   expInto: 0,
   expSpan: 1,
   sailed: false,
-  bagYou: "normal",
-  bagRyza: "normal",
+  bagYou: 'normal',
+  bagRyza: 'normal',
   bagYouCap: 12,
   bagRyzaCap: 12,
   inventory: [],
   ryzaInventory: [],
   metCharas: [],
-  stage: "",
-  stageName: "",
-  fieldId: "",
-  areaId: "",
+  stage: '',
+  stageName: '',
+  fieldId: '',
+  areaId: '',
   welcomeActivity: [],
 });
 /** Progress, bags and the current location (reactive). */
@@ -139,7 +139,7 @@ export const game = gameState.read;
 const nsfwState = rustState<NsfwSnapshot>({
   enabled: false,
   active: false,
-  screenFact: "",
+  screenFact: '',
 });
 /** The alternate-texture toggle (reactive). */
 export const nsfw = nsfwState.read;
@@ -161,8 +161,8 @@ const memoryState = rustState<MemorySnapshot>({
 export const memory = memoryState.read;
 
 const longmemState = rustState<LongMemSnapshot>({
-  updatedAt: "",
-  digest: "",
+  updatedAt: '',
+  digest: '',
   entries: [],
   pendingCount: 0,
 });
@@ -178,7 +178,7 @@ const alarmState = rustState<AlarmSnapshot>({ items: [] });
 export const alarms = alarmState.read;
 
 const dailyState = rustState<DailySnapshot>({
-  lastDate: "",
+  lastDate: '',
   streak: 0,
   claimedDays: [],
 });
@@ -194,7 +194,7 @@ const welcomeState = rustState<WelcomeSnapshot>({
 export const welcome = welcomeState.read;
 
 const onboardingState = rustState<OnboardingSnapshot>({
-  stage: "title",
+  stage: 'title',
   questionIndex: 0,
   prologueIndex: 1,
   tutorialIndex: 0,
@@ -216,21 +216,15 @@ function applyLanguage(lang: string): void {
  * state is live.
  */
 export async function bindCoreState(): Promise<void> {
-  const [
-    shellAccessor,
-    configAccessor,
-    gameAccessor,
-    nsfwAccessor,
-    questsAccessor,
-    memoryAccessor,
-  ] = await Promise.all([
-    RyzaCore.shellState(),
-    RyzaCore.configState(),
-    RyzaCore.gameState(),
-    RyzaCore.nsfwState(),
-    RyzaCore.questsState(),
-    RyzaCore.memoryState(),
-  ]);
+  const [shellAccessor, configAccessor, gameAccessor, nsfwAccessor, questsAccessor, memoryAccessor] =
+    await Promise.all([
+      RyzaCore.shellState(),
+      RyzaCore.configState(),
+      RyzaCore.gameState(),
+      RyzaCore.nsfwState(),
+      RyzaCore.questsState(),
+      RyzaCore.memoryState(),
+    ]);
   const [
     longmemAccessor,
     sessionAccessor,
@@ -263,20 +257,17 @@ export async function bindCoreState(): Promise<void> {
   effect(() => applyLanguage(shell().lang));
 }
 
-export const TIMES_OF_DAY = ["mor", "aft", "eve", "ngt"] as const;
+export const TIMES_OF_DAY = ['mor', 'aft', 'eve', 'ngt'] as const;
 export type TimeOfDayCode = (typeof TIMES_OF_DAY)[number];
 
 /** Narrows a Rust time-of-day code; unknown codes read as afternoon, as Rust does. */
 export function timeOfDayCode(raw: string): TimeOfDayCode {
-  return TIMES_OF_DAY.find((code) => code === raw) ?? "aft";
+  return TIMES_OF_DAY.find((code) => code === raw) ?? 'aft';
 }
 
 /** The next bucket in the cycle, wrapping night to morning. */
 export function nextTimeOfDay(current: TimeOfDayCode): TimeOfDayCode {
-  return (
-    TIMES_OF_DAY[(TIMES_OF_DAY.indexOf(current) + 1) % TIMES_OF_DAY.length] ??
-    "aft"
-  );
+  return TIMES_OF_DAY[(TIMES_OF_DAY.indexOf(current) + 1) % TIMES_OF_DAY.length] ?? 'aft';
 }
 
 /** Persists the time of day in Rust; the shell snapshot republishes. */

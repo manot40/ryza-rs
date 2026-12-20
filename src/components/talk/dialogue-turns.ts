@@ -2,7 +2,7 @@
 // into the dialogue box's turns, and the window of turn dots shown for them.
 // Each turn is one assistant reply and the user prompt it answered; prompts
 // without a reply are skipped.
-import type { LiveTurn } from "../../loop/talk-loop";
+import type { LiveTurn } from '../../loop/talk-loop';
 
 /** One reply turn shown in the dialogue box (oldest → newest in `dialogueTurns`). */
 export interface DialogueTurn {
@@ -28,7 +28,7 @@ export const MAX_TURN_DOTS = 5;
  */
 export function dialogueTurns(
   history: readonly { id: string; role: string; text: string }[],
-  live: LiveTurn | null,
+  live: LiveTurn | null
 ): DialogueTurn[] {
   const hidden = new Set<string>();
   if (live?.recorded) {
@@ -39,12 +39,12 @@ export function dialogueTurns(
   let pendingPrompt: string | null = null;
   for (const entry of history) {
     if (hidden.has(entry.id)) continue;
-    if (entry.role === "user") {
+    if (entry.role === 'user') {
       pendingPrompt = entry.text;
     } else {
       turns.push({
         key: entry.id,
-        prompt: pendingPrompt ?? "",
+        prompt: pendingPrompt ?? '',
         replyText: entry.text,
         replyEntryId: entry.id,
         live: false,
@@ -56,8 +56,8 @@ export function dialogueTurns(
     turns.push({
       key: live.id,
       prompt: live.userText,
-      replyText: "",
-      replyEntryId: live.recorded?.replyId ?? "",
+      replyText: '',
+      replyEntryId: live.recorded?.replyId ?? '',
       live: true,
     });
   }

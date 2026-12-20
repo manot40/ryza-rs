@@ -7,3 +7,4 @@ keys/*.secret
 *.rs.bk
 .superpowers
 .ryza-data/
+node_modules

@@ -2,44 +2,39 @@
 // `settings` route, with `host.params.dataDir` isolating this engine's saves,
 // plus probes for config/shell signals, `RyzaSettings.getForm()` and session
 // counts. Never imported by the app.
-import { host, mount, signal, Text, View } from "nsh";
-import { Window } from "nsh/desktop";
-import { RyzaCore, RyzaSettings } from "core";
-import { AppShell } from "../components/shell/AppShell";
-import { setView } from "../state/views";
-import { bindCoreState, config, session, shell } from "../state/game-loop";
-import { toast } from "../state/toast";
-import { Button } from "../ui";
+import { host, mount, signal, Text, View } from 'nsh';
+import { Window } from 'nsh/desktop';
+import { RyzaCore, RyzaSettings } from 'core';
+import { AppShell } from '../components/shell/AppShell';
+import { setView } from '../state/views';
+import { bindCoreState, config, session, shell } from '../state/game-loop';
+import { toast } from '../state/toast';
+import { Button } from '../ui';
 
-const formProbe = signal("form:none");
+const formProbe = signal('form:none');
 
 /** Reads the settings form into `formProbe` (called from the probe button and the `host` hook). */
 function readFormProbe(): void {
-  formProbe.set("form:reading");
+  formProbe.set('form:reading');
   void RyzaSettings.getForm()
     .then((snapshot) => formProbe.set(`form:${JSON.stringify(snapshot)}`))
-    .catch((error: unknown) =>
-      formProbe.set(`form-error:${String(error)}`),
-    );
+    .catch((error: unknown) => formProbe.set(`form-error:${String(error)}`));
 }
 
 // The open settings view is a modal sheet that covers the probe column, so
 // `settings.test.tsx` reads the form through this `host` hook while it is open.
-host.on("probe-form-read", readFormProbe);
+host.on('probe-form-read', readFormProbe);
 
 function Harness() {
-  const dataDir =
-    typeof host.params.dataDir === "string" ? host.params.dataDir : null;
+  const dataDir = typeof host.params.dataDir === 'string' ? host.params.dataDir : null;
   const isolated = signal(dataDir === null);
   const isolate =
     dataDir === null
       ? Promise.resolve()
-      : RyzaCore.useTestDataDir(dataDir).then(() =>
-          RyzaSettings.resetAllState(),
-        );
+      : RyzaCore.useTestDataDir(dataDir).then(() => RyzaSettings.resetAllState());
   void isolate
     .then(() => {
-      setView("settings");
+      setView('settings');
       return bindCoreState();
     })
     .then(() => isolated.set(true))
@@ -104,7 +99,7 @@ function Harness() {
       </View>
       <View class="w-72 gap-1 bg-background p-1">
         <Text testID="probe-ready" class="text-xs text-foreground">
-          {`ready:${isolated() ? "yes" : "no"}`}
+          {`ready:${isolated() ? 'yes' : 'no'}`}
         </Text>
         <Text testID="probe-config" class="text-xs text-foreground">
           {`config:${JSON.stringify(configProbe())}`}
@@ -118,12 +113,7 @@ function Harness() {
         <Text testID="probe-form" class="text-xs text-foreground">
           {formProbe()}
         </Text>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-form-read"
-          onPress={readFormProbe}
-        >
+        <Button variant="outline" size="sm" testID="probe-form-read" onPress={readFormProbe}>
           <Text class="text-xs">Read form</Text>
         </Button>
       </View>

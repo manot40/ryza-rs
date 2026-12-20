@@ -1,7 +1,7 @@
 // A short row of mutually exclusive choices (view sections, filters):
 // `nsh/base`'s Tabs/Tab (roles, arrow keys) with a sliding pill indicator.
-import { Scroll, Text } from "nsh";
-import { Tab, Tabs } from "nsh/base";
+import { Scroll, Text } from 'nsh';
+import { Tab, Tabs } from 'nsh/base';
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -28,8 +28,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
       orientation="horizontal"
       accessibilityLabel={props.accessibilityLabel}
       indicatorClass="inset-y-0.5 rounded-(--radius) bg-primary transition-all"
-      class="flex-row rounded-(--radius) border border-border bg-card p-0.5"
-    >
+      class="flex-row rounded-(--radius) border border-border bg-card p-0.5">
       <Each of={[...props.options]}>
         {(option) => (
           <Tab
@@ -37,14 +36,12 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
             selected={option().value === props.value}
             onPress={() => props.onChange(option().value)}
             class={`h-8 items-center justify-center rounded-(--radius) focus-visible:border-ring ${
-              props.scrollable ? "shrink-0 px-3" : "flex-1 px-2"
-            }`}
-          >
+              props.scrollable ? 'shrink-0 px-3' : 'flex-1 px-2'
+            }`}>
             <Text
               class={`text-xs font-medium ${
-                option().value === props.value ? "text-primary-foreground" : "text-muted-foreground"
-              }`}
-            >
+                option().value === props.value ? 'text-primary-foreground' : 'text-muted-foreground'
+              }`}>
               {option().label}
             </Text>
           </Tab>

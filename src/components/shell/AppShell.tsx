@@ -2,12 +2,12 @@
 // full-screen `nsh-gpu` background, so switching routes never reloads Spine
 // skeletons. Everything over it uses `pointerEvents: "box-none"`: children take
 // presses, empty space passes taps and drags through to the stage's own hit-testing.
-import { effect, platform, View } from "nsh";
-import { BackHandler } from "nsh/mobile";
-import { RyzaAudio, RyzaRpg } from "core";
-import { announceVariantMiss } from "../../views/CharaView";
-import { AvatarStage } from "../AvatarStage";
-import { config, shell, timeOfDayCode } from "../../state/game-loop";
+import { effect, platform, View } from 'nsh';
+import { BackHandler } from 'nsh/mobile';
+import { RyzaAudio, RyzaRpg } from 'core';
+import { announceVariantMiss } from '../../views/CharaView';
+import { AvatarStage } from '../AvatarStage';
+import { config, shell, timeOfDayCode } from '../../state/game-loop';
 import {
   activeOverlay,
   activeSheet,
@@ -19,30 +19,30 @@ import {
   hudHidden,
   modePopoverOpen,
   sidebarOpen,
-} from "../../state/views";
-import { stage } from "../../state/stage-handle";
-import { ChatLog } from "../talk/ChatLog";
-import { DialogueBox } from "../talk/DialogueBox";
-import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
-import { OverlayHost } from "../overlays/OverlayHost";
-import { hudBottomStyle, showHud } from "./hud";
-import { PhotoModePill } from "./PhotoModePill";
-import { QuickSheetHost } from "./QuickSheetHost";
-import { Sidebar } from "./Sidebar";
-import { TopLayerFx } from "./TopLayer";
-import { TopBar } from "./TopBar";
-import { RailMenu } from "./RailMenu";
-import { ViewSheetHost } from "./ViewSheetHost";
+} from '../../state/views';
+import { stage } from '../../state/stage-handle';
+import { ChatLog } from '../talk/ChatLog';
+import { DialogueBox } from '../talk/DialogueBox';
+import { ConfirmOverlay } from '../overlays/ConfirmOverlay';
+import { OverlayHost } from '../overlays/OverlayHost';
+import { hudBottomStyle, showHud } from './hud';
+import { PhotoModePill } from './PhotoModePill';
+import { QuickSheetHost } from './QuickSheetHost';
+import { Sidebar } from './Sidebar';
+import { TopLayerFx } from './TopLayer';
+import { TopBar } from './TopBar';
+import { RailMenu } from './RailMenu';
+import { ViewSheetHost } from './ViewSheetHost';
 
 /** Window width (points) from which the shell switches to its wide layout. */
-export { WIDE_BREAKPOINT } from "./layout";
+export { WIDE_BREAKPOINT } from './layout';
 
-const PASS_THROUGH = { pointerEvents: "box-none" } as const;
+const PASS_THROUGH = { pointerEvents: 'box-none' } as const;
 
 /** Resolves the persisted `maxFps` preference to the stage prop (`auto` picks the platform default). */
-function stageMaxFps(raw: string): "60" | "120" | "native" {
-  if (raw === "60" || raw === "120" || raw === "native") return raw;
-  return platform.os === "android" ? "60" : "native";
+function stageMaxFps(raw: string): '60' | '120' | 'native' {
+  if (raw === '60' || raw === '120' || raw === 'native') return raw;
+  return platform.os === 'android' ? '60' : 'native';
 }
 
 /** What Android back unwinds, topmost first: the first open entry closes. */
@@ -63,18 +63,18 @@ export function AppShell() {
   effect(() => {
     const overlay = activeOverlay();
     const route =
-      overlay?.kind === "title" || overlay?.kind === "prologue"
+      overlay?.kind === 'title' || overlay?.kind === 'prologue'
         ? overlay.kind
-        : activeView() === "world"
-          ? "world"
-          : "talk";
+        : activeView() === 'world'
+          ? 'world'
+          : 'talk';
     const s = shell();
     void RyzaAudio.syncSceneAudio(route, s.stage, timeOfDayCode(s.tod));
   });
 
   // Android hardware/gesture back: close the topmost transient UI, or let the
   // app leave when nothing is open.
-  BackHandler.on("press", () => {
+  BackHandler.on('press', () => {
     const layer = BACK_STACK.find((entry) => entry.open());
     layer?.close();
     return layer !== undefined;
@@ -87,7 +87,7 @@ export function AppShell() {
         ref={stage.attach}
         skinId={shell().stageSkin || shell().skin || undefined}
         sceneKey={shell().stage || undefined}
-        atlasVariant={shell().nsfwActive ? "nsfw" : "default"}
+        atlasVariant={shell().nsfwActive ? 'nsfw' : 'default'}
         timeOfDay={timeOfDayCode(shell().tod)}
         rimEnabled={shell().rim}
         emotion={stage.state().emotion}
@@ -98,18 +98,17 @@ export function AppShell() {
         maxFps={stageMaxFps(config().maxFps)}
         onVariantMiss={announceVariantMiss}
         onTapZone={(event) => {
-          void RyzaRpg.playSfx("touch_start");
-          void RyzaRpg.playTapVoice(event.overlay ?? "");
+          void RyzaRpg.playSfx('touch_start');
+          void RyzaRpg.playTapVoice(event.overlay ?? '');
           void RyzaRpg.recordTouch().catch(() => undefined);
         }}
       />
       {/* Hidden HUD: taps reach the stage and screen readers skip the layers. */}
       <View
         class="absolute inset-0 flex-col"
-        style={{ pointerEvents: hudHidden() ? "none" : "box-none" }}
+        style={{ pointerEvents: hudHidden() ? 'none' : 'box-none' }}
         accessibilityElementsHidden={hudHidden()}
-        importantForAccessibility={hudHidden() ? "no-hide-descendants" : "auto"}
-      >
+        importantForAccessibility={hudHidden() ? 'no-hide-descendants' : 'auto'}>
         <TopBar />
         <RailMenu />
         {/* Empty stage surface above the dialogue box: taps pass through. */}

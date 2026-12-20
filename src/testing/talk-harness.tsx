@@ -3,25 +3,25 @@
 // shared `TalkLoop` switched to a scripted backend. Stream events are fed by
 // probe buttons instead of a live LLM; `applyState`/`finishTurn` stay real so
 // the Rust signals (session history, game) update as in the app.
-import { host, mount, signal, Text, View, type AnimatedValue } from "nsh";
-import { Window } from "nsh/desktop";
-import { RyzaCore, RyzaTalk, type JsStreamEvent } from "core";
-import { AppShell } from "../components/shell/AppShell";
-import { VoiceToggle, type VoiceListener } from "../components/fx/VoiceToggle";
-import { dialogueTurns } from "../components/talk/dialogue-turns";
-import { replayCalls } from "../components/talk/replay";
-import { talkLoop, type TalkBackend } from "../loop/talk-loop";
-import { bindCoreState, game, session } from "../state/game-loop";
-import { stage, stageMounts } from "../state/stage-handle";
-import { closeView } from "../state/views";
-import { toast } from "../state/toast";
-import { Button } from "../ui";
+import { host, mount, signal, Text, View, type AnimatedValue } from 'nsh';
+import { Window } from 'nsh/desktop';
+import { RyzaCore, RyzaTalk, type JsStreamEvent } from 'core';
+import { AppShell } from '../components/shell/AppShell';
+import { VoiceToggle, type VoiceListener } from '../components/fx/VoiceToggle';
+import { dialogueTurns } from '../components/talk/dialogue-turns';
+import { replayCalls } from '../components/talk/replay';
+import { talkLoop, type TalkBackend } from '../loop/talk-loop';
+import { bindCoreState, game, session } from '../state/game-loop';
+import { stage, stageMounts } from '../state/stage-handle';
+import { closeView } from '../state/views';
+import { toast } from '../state/toast';
+import { Button } from '../ui';
 
 const listeners = new Set<(event: JsStreamEvent) => void>();
 const subscribers = signal(0);
 const spoken = signal(0);
 const aborts = signal(0);
-let activeTurn = "";
+let activeTurn = '';
 
 const emit = (event: Partial<JsStreamEvent> & { kind: string }) => {
   const full: JsStreamEvent = { turnId: activeTurn, ...event };
@@ -44,9 +44,7 @@ const scripted: TalkBackend = {
   abortTurn: (turnId) => {
     aborts.update((n) => n + 1);
     // Rust answers an abort with the turn's `cancelled` event.
-    queueMicrotask(() =>
-      emit({ kind: "cancelled", turnId, error: "cancelled" }),
-    );
+    queueMicrotask(() => emit({ kind: 'cancelled', turnId, error: 'cancelled' }));
     return Promise.resolve(true);
   },
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
@@ -68,59 +66,59 @@ const fakeVoice: VoiceListener = {
     micBindTotal.update((n) => n + 1);
     return Promise.resolve(() => micBindings.update((n) => n - 1));
   },
-  start: () => Promise.reject(new Error("no-stt")),
+  start: () => Promise.reject(new Error('no-stt')),
   stop: () => undefined,
   onTranscript: () => Promise.resolve(() => undefined),
 };
 
 function streamReply() {
-  emit({ kind: "thinking", text: "Considering apples" });
-  emit({ kind: "tags", emotion: "happy", attitude: "agree" });
-  emit({ kind: "text", text: "Hello " });
-  emit({ kind: "text", text: "**there**, traveler!" });
+  emit({ kind: 'thinking', text: 'Considering apples' });
+  emit({ kind: 'tags', emotion: 'happy', attitude: 'agree' });
+  emit({ kind: 'text', text: 'Hello ' });
+  emit({ kind: 'text', text: '**there**, traveler!' });
   emit({
-    kind: "sentence",
-    text: "Hello there, traveler!",
+    kind: 'sentence',
+    text: 'Hello there, traveler!',
     sentenceIndex: 0,
-    emotion: "happy",
+    emotion: 'happy',
   });
-  emit({ kind: "state", stateJson: '{"exp_delta":1}' });
-  emit({ kind: "done" });
+  emit({ kind: 'state', stateJson: '{"exp_delta":1}' });
+  emit({ kind: 'done' });
 }
 
 function streamReply2() {
-  emit({ kind: "thinking", text: "Second thought" });
-  emit({ kind: "tags", emotion: "shy", attitude: "nod" });
-  emit({ kind: "text", text: "Second answer here." });
+  emit({ kind: 'thinking', text: 'Second thought' });
+  emit({ kind: 'tags', emotion: 'shy', attitude: 'nod' });
+  emit({ kind: 'text', text: 'Second answer here.' });
   emit({
-    kind: "sentence",
-    text: "Second answer here.",
+    kind: 'sentence',
+    text: 'Second answer here.',
     sentenceIndex: 0,
-    emotion: "shy",
+    emotion: 'shy',
   });
-  emit({ kind: "done" });
+  emit({ kind: 'done' });
 }
 
 /** A slow reply that streams part of its text and stays open until `probe-stream-done`. */
 function streamPartial() {
-  emit({ kind: "thinking", text: "Partial thinking" });
-  emit({ kind: "text", text: "Partial reply" });
+  emit({ kind: 'thinking', text: 'Partial thinking' });
+  emit({ kind: 'text', text: 'Partial reply' });
 }
 
 function streamDone() {
-  emit({ kind: "done" });
+  emit({ kind: 'done' });
 }
 
 // The view sheet modal covers the probe column, so the "switch away" test
 // drives the stream and closes the sheet through `host` events.
-host.on("probe-stream-reply", streamReply);
-host.on("probe-stream-reply-2", streamReply2);
-host.on("probe-close-view", closeView);
+host.on('probe-stream-reply', streamReply);
+host.on('probe-stream-reply-2', streamReply2);
+host.on('probe-close-view', closeView);
 
 function Harness() {
   const micMounted = signal(false);
   const bound = signal(false);
-  const bundle = signal("");
+  const bundle = signal('');
   const restored = signal(false);
   void bindCoreState()
     .then(() => bound.set(true))
@@ -131,12 +129,9 @@ function Harness() {
   return (
     <View class="flex-1">
       <AppShell />
-      <View
-        class="absolute left-2 top-24 gap-1"
-        style={{ pointerEvents: "box-none" }}
-      >
+      <View class="absolute left-2 top-24 gap-1" style={{ pointerEvents: 'box-none' }}>
         <Text testID="probe-state" class="text-xs text-foreground">
-          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}|replays:${replayCalls()}|turns:${dialogueTurns(session().history, talkLoop().live()).length}|live:${talkLoop().live()?.status ?? "none"}`}
+          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}|replays:${replayCalls()}|turns:${dialogueTurns(session().history, talkLoop().live()).length}|live:${talkLoop().live()?.status ?? 'none'}`}
         </Text>
         <Text testID="probe-stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}
@@ -148,10 +143,10 @@ function Harness() {
           {`persisted:stamina=${game().stamina}|exp=${game().expTotal}|money=${game().money}|history=${session().history.length}`}
         </Text>
         <Text testID="probe-snapshot" class="text-xs text-foreground">
-          {`snapshot:${bundle().length > 0 && bound() ? "ready" : "pending"}`}
+          {`snapshot:${bundle().length > 0 && bound() ? 'ready' : 'pending'}`}
         </Text>
         <Text testID="probe-restored" class="text-xs text-foreground">
-          {`restored:${restored() ? "true" : "false"}`}
+          {`restored:${restored() ? 'true' : 'false'}`}
         </Text>
         <Button
           variant="outline"
@@ -162,66 +157,36 @@ function Harness() {
             void RyzaCore.loadBundleJson(bundle())
               .then(() => restored.set(true))
               .catch((error: unknown) => toast.error(String(error)));
-          }}
-        >
+          }}>
           <Text class="text-xs">Restore</Text>
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-stream-reply"
-          onPress={streamReply}
-        >
+        <Button variant="outline" size="sm" testID="probe-stream-reply" onPress={streamReply}>
           <Text class="text-xs">Stream reply</Text>
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-stream-reply-2"
-          onPress={streamReply2}
-        >
+        <Button variant="outline" size="sm" testID="probe-stream-reply-2" onPress={streamReply2}>
           <Text class="text-xs">Stream reply 2</Text>
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-stream-partial"
-          onPress={streamPartial}
-        >
+        <Button variant="outline" size="sm" testID="probe-stream-partial" onPress={streamPartial}>
           <Text class="text-xs">Stream partial</Text>
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-stream-done"
-          onPress={streamDone}
-        >
+        <Button variant="outline" size="sm" testID="probe-stream-done" onPress={streamDone}>
           <Text class="text-xs">Stream done</Text>
         </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          testID="probe-close-view"
-          onPress={closeView}
-        >
+        <Button variant="outline" size="sm" testID="probe-close-view" onPress={closeView}>
           <Text class="text-xs">Close view</Text>
         </Button>
         <Button
           variant="outline"
           size="sm"
           testID="probe-stream-error"
-          onPress={() =>
-            emit({ kind: "error", error: "HTTP 500: upstream down" })
-          }
-        >
+          onPress={() => emit({ kind: 'error', error: 'HTTP 500: upstream down' })}>
           <Text class="text-xs">Stream error</Text>
         </Button>
         <Button
           variant="outline"
           size="sm"
           testID="probe-mic-mount"
-          onPress={() => micMounted.update((v) => !v)}
-        >
+          onPress={() => micMounted.update((v) => !v)}>
           <Text class="text-xs">Toggle mic</Text>
         </Button>
         <If when={micMounted()}>

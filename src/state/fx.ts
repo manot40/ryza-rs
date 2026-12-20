@@ -1,7 +1,7 @@
 // Triggers for the full-screen FX canvases (`ConfettiCanvas`, `FireCanvas`).
 // UI-only state: a burst is an event (a counter the canvas watches), the
 // hearth fire is a level. Neither is persisted.
-import { signal, type Accessor } from "nsh";
+import { signal, type Accessor } from 'nsh';
 
 const bursts = signal(0);
 let lastBurstAt = -Infinity;

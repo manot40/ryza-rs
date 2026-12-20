@@ -1,10 +1,10 @@
 // A panel header: optional close button, a gold title, then the panel's own
 // actions on the right. Ported from `legacy/src/components/views/Header.svelte`
 // (the sheet header); used by the talk log panel and later sheet-style views.
-import type { JSX } from "nsh";
-import { Text, View } from "nsh";
-import { t } from "../i18n";
-import { Button, Icon } from "../ui";
+import type { JSX } from 'nsh';
+import { Text, View } from 'nsh';
+import { t } from '../i18n';
+import { Button, Icon } from '../ui';
 
 export interface HeaderProps {
   title: string;
@@ -23,9 +23,8 @@ export function Header(props: HeaderProps) {
           <Button
             size="icon"
             variant="ghost"
-            accessibilityLabel={t("shell.close")}
-            onPress={() => props.onClose?.()}
-          >
+            accessibilityLabel={t('shell.close')}
+            onPress={() => props.onClose?.()}>
             <Icon name="x" size={18} />
           </Button>
         </If>

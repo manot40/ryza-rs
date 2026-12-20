@@ -1,14 +1,14 @@
 // The app's single-line text field: `nsh/base`'s Input (focus, IME, return
 // key) with this app's look. Features pass content and handlers, never styles.
-import { Input, type InputProps } from "nsh/base";
-import { FIELD } from "./motion";
+import { Input, type InputProps } from 'nsh/base';
+import { FIELD } from './motion';
 
 export interface TextFieldProps {
   value: string;
   placeholder?: string;
   /** What screen readers say when there is no visible label. */
   accessibilityLabel?: string;
-  returnKeyType?: InputProps["returnKeyType"];
+  returnKeyType?: InputProps['returnKeyType'];
   disabled?: boolean;
   testID?: string;
   /** Extra layout classes (width, flex); never colors or radii. */
@@ -23,7 +23,7 @@ export function TextField(props: TextFieldProps) {
   return (
     <Input
       testID={props.testID}
-      class={`h-11 rounded-(--radius) border border-input bg-background px-3 text-sm text-foreground focus:border-ring disabled:opacity-50 ${FIELD} ${props.class ?? ""}`}
+      class={`h-11 rounded-(--radius) border border-input bg-background px-3 text-sm text-foreground focus:border-ring disabled:opacity-50 ${FIELD} ${props.class ?? ''}`}
       value={props.value}
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel ?? props.placeholder}

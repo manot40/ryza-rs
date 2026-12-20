@@ -3,10 +3,10 @@
 // them through this filtered queue. Events for other turn ids and anything
 // after the terminal event are dropped; closing keeps buffered events
 // deliverable before the consumer sees the end.
-import type { JsStreamEvent } from "core";
+import type { JsStreamEvent } from 'core';
 
 /** How a turn's stream ended. */
-export type TurnEndKind = "done" | "error" | "cancelled";
+export type TurnEndKind = 'done' | 'error' | 'cancelled';
 
 /** The terminal outcome of a turn's event stream. */
 export interface TurnEnd {
@@ -15,7 +15,7 @@ export interface TurnEnd {
 }
 
 const isTerminal = (kind: string): kind is TurnEndKind =>
-  kind === "done" || kind === "error" || kind === "cancelled";
+  kind === 'done' || kind === 'error' || kind === 'cancelled';
 
 /** Single-consumer async queue for one turn id. */
 export class TurnEvents implements AsyncIterable<JsStreamEvent> {
@@ -41,7 +41,7 @@ export class TurnEvents implements AsyncIterable<JsStreamEvent> {
   push(event: JsStreamEvent): void {
     if (this.#ended || event.turnId !== this.turnId) return;
     if (isTerminal(event.kind)) {
-      this.close(event.kind, event.error ?? "");
+      this.close(event.kind, event.error ?? '');
       return;
     }
     this.#buffer.push(event);
@@ -49,7 +49,7 @@ export class TurnEvents implements AsyncIterable<JsStreamEvent> {
   }
 
   /** Ends the stream (first end wins); buffered events are still delivered. */
-  close(kind: TurnEndKind, error = ""): void {
+  close(kind: TurnEndKind, error = ''): void {
     if (this.#ended) return;
     this.#ended = { kind, error };
     this.#notify();

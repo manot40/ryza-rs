@@ -2,11 +2,11 @@
 // `lib/fx/confetti.svelte`). A burst is requested with `triggerConfetti()`;
 // the frame loop runs only while particles are alive, so an idle canvas costs
 // nothing. Colors come from the theme tokens, never raw values.
-import { Canvas, cleanup, effect, signal, token, untracked, type CanvasSize } from "nsh";
-import { burstIsFresh, confettiBursts } from "../../state/fx";
+import { Canvas, cleanup, effect, signal, token, untracked, type CanvasSize } from 'nsh';
+import { burstIsFresh, confettiBursts } from '../../state/fx';
 
-type Swatch = "gold" | "ember" | "leaf" | "accent" | "foreground";
-const SWATCHES: readonly Swatch[] = ["gold", "ember", "leaf", "accent", "foreground"];
+type Swatch = 'gold' | 'ember' | 'leaf' | 'accent' | 'foreground';
+const SWATCHES: readonly Swatch[] = ['gold', 'ember', 'leaf', 'accent', 'foreground'];
 
 interface Particle {
   x: number;
@@ -40,7 +40,7 @@ function spawn(size: CanvasSize): Particle[] {
       w: 6 + Math.random() * 7,
       h: 10 + Math.random() * 10,
       life: LIFE_S,
-      color: SWATCHES[i % SWATCHES.length] ?? "gold",
+      color: SWATCHES[i % SWATCHES.length] ?? 'gold',
     });
   }
   return particles;
@@ -101,7 +101,7 @@ export function ConfettiCanvas() {
     <Canvas
       testID="fx-confetti"
       class="absolute inset-0"
-      style={{ pointerEvents: "none" }}
+      style={{ pointerEvents: 'none' }}
       draw={(cx, canvasSize) => {
         frame();
         size = canvasSize;

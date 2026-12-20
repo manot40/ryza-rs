@@ -1,7 +1,7 @@
 // Wrapper over `nsh/i18n` (catalogs auto-load from `locales/*.yml`).
 // Locale switches also persist via Rust so the choice survives restarts.
-import { availableLocales, setLocale, t, type TranslationKey } from "nsh/i18n";
-import { RyzaCore } from "core";
+import { availableLocales, setLocale, t, type TranslationKey } from 'nsh/i18n';
+import { RyzaCore } from 'core';
 
 export { availableLocales, setLocale, t };
 
@@ -16,11 +16,7 @@ export function setUiLocale(lang: string): void {
 /**
  * Plural-aware lookup: plurals are stored as `<base>_one` / `<base>_other`.
  */
-export function plural(
-  baseKey: string,
-  count: number,
-  params?: Record<string, string | number>,
-): string {
+export function plural(baseKey: string, count: number, params?: Record<string, string | number>): string {
   const key = count === 1 ? `${baseKey}_one` : `${baseKey}_other`;
   return t(key as TranslationKey, params);
 }

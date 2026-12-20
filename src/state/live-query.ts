@@ -2,7 +2,7 @@
 // Promises, not signals. `liveQuery` re-runs one whenever the Rust signals it
 // `track`s change, keeping only the newest answer, and stops with its owner
 // (the view that created it): an answer that lands after unmount is dropped.
-import { cleanup, effect, signal, untracked, type Accessor } from "nsh";
+import { cleanup, effect, signal, untracked, type Accessor } from 'nsh';
 
 export interface LiveQuery<T> {
   /** The latest answer, `fallback` until the first one arrives (reactive). */
@@ -41,8 +41,8 @@ export function liveQuery<T>(load: () => Promise<T>, fallback: T, track: () => u
       (reason: unknown) => {
         if (request !== latest) return;
         error.set(reason);
-        console.warn("liveQuery failed:", reason);
-      },
+        console.warn('liveQuery failed:', reason);
+      }
     );
   });
   return { value, loaded, error, refresh: () => tick.update((n) => n + 1) };
@@ -51,5 +51,5 @@ export function liveQuery<T>(load: () => Promise<T>, fallback: T, track: () => u
 /** `RyzaRpg`/`RyzaJournal` rejection codes as localized-toast keys' tails. */
 export function errorCode(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  return text.replace(/^Error:\s*/, "").trim();
+  return text.replace(/^Error:\s*/, '').trim();
 }

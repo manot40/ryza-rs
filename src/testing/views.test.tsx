@@ -1,9 +1,9 @@
-import { expect, open, test, type App } from "nsh/test";
+import { expect, open, test, type App } from 'nsh/test';
 
 /** `probe-state` fields as a map (`stage`, `day`, `stamina`, ...). */
 function probe(app: App): Record<string, string> {
-  const line = app.texts().find((text) => text.startsWith("stage=")) ?? "";
-  return Object.fromEntries(line.split("|").map((pair) => pair.split("=") as [string, string]));
+  const line = app.texts().find((text) => text.startsWith('stage=')) ?? '';
+  return Object.fromEntries(line.split('|').map((pair) => pair.split('=') as [string, string]));
 }
 
 function hasText(app: App, needle: string): boolean {
@@ -12,15 +12,15 @@ function hasText(app: App, needle: string): boolean {
 
 /** How many of the fixture's chat-log rows (`hv-1..3`) are on screen. */
 function chatLogRows(app: App): number {
-  return ["hv-1", "hv-2", "hv-3"].filter((id) => app.shows(`id:chat-log-row-${id}`)).length;
+  return ['hv-1', 'hv-2', 'hv-3'].filter((id) => app.shows(`id:chat-log-row-${id}`)).length;
 }
 
 /** The alarm ids the harness probe lists. */
 function alarmIds(app: App): string[] {
-  const line = app.texts().find((text) => text.startsWith("alarm-ids:")) ?? "alarm-ids:";
+  const line = app.texts().find((text) => text.startsWith('alarm-ids:')) ?? 'alarm-ids:';
   return line
-    .slice("alarm-ids:".length)
-    .split(",")
+    .slice('alarm-ids:'.length)
+    .split(',')
     .filter((id) => id.length > 0);
 }
 
@@ -39,274 +39,278 @@ async function withSeed(
   run: (app: App) => Promise<void>,
   width = 600,
   height = 844,
-  platform: "windows" | "android" = "windows",
+  platform: 'windows' | 'android' = 'windows'
 ): Promise<void> {
-  const app = await open("./views-harness.tsx", { width, height, platform });
-  await app.waitFor("text:ready:yes", { timeout: 8000 });
-  await app.press("id:probe-seed");
-  await app.waitFor("text:seeded:yes");
+  const app = await open('./views-harness.tsx', { width, height, platform });
+  await app.waitFor('text:ready:yes', { timeout: 8000 });
+  await app.press('id:probe-seed');
+  await app.waitFor('text:seeded:yes');
   try {
     await run(app);
   } finally {
     // A modal view sheet covers the probe column, so close sheets through the
     // harness's `host` hook before pressing `probe-restore`.
-    await app.host.send("probe-reset-ui");
+    await app.host.send('probe-reset-ui');
     await app.waitUntil(
-      () =>
-        !app.shows("id:view-sheet") &&
-        !app.shows("id:quick-sheet") &&
-        !app.shows("id:chat-log"),
-      { timeout: 8000 },
+      () => !app.shows('id:view-sheet') && !app.shows('id:quick-sheet') && !app.shows('id:chat-log'),
+      { timeout: 8000 }
     );
-    await app.press("id:probe-restore");
-    await app.waitFor("text:restored:yes");
+    await app.press('id:probe-restore');
+    await app.waitFor('text:restored:yes');
   }
 }
 
 /** Closes the open view sheet through the harness `host` hook (presses cannot reach the probe column under a modal). */
 async function closeViewSheet(app: App): Promise<void> {
-  await app.host.send("probe-close-view");
-  await app.waitUntil(() => !app.shows("id:view-sheet"), { timeout: 8000 });
+  await app.host.send('probe-close-view');
+  await app.waitUntil(() => !app.shows('id:view-sheet'), { timeout: 8000 });
 }
 
-test("every ported route renders in the shell over a single avatar stage", async () => {
+test('every ported route renders in the shell over a single avatar stage', async () => {
   await withSeed(async (app) => {
-    await app.waitFor("text:stage-mounts:1");
-    for (const view of ["world", "quest", "chara", "skin", "daily", "welcome", "memory", "alarm"]) {
-      await app.host.send("probe-go", view);
+    await app.waitFor('text:stage-mounts:1');
+    for (const view of ['world', 'quest', 'chara', 'skin', 'daily', 'welcome', 'memory', 'alarm']) {
+      await app.host.send('probe-go', view);
       await app.waitFor(`id:view-${view}`);
     }
     await app.setViewport(1400, 800);
-    await app.host.send("probe-go", "world");
-    await app.waitFor("id:view-world");
-    expect(app.texts()).toContain("stage-mounts:1");
+    await app.host.send('probe-go', 'world');
+    await app.waitFor('id:view-world');
+    expect(app.texts()).toContain('stage-mounts:1');
   });
 });
 
-test("the world map shows the sailing lock and sleeping at home starts the next day", async () => {
+test('the world map shows the sailing lock and sleeping at home starts the next day', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-world");
-    await app.waitFor("id:world-sail-lock");
-    await app.press("id:sleep-home");
-    await app.waitUntil(() => probe(app).day === "2");
-    await app.waitFor("text:Rested safely at home — stamina fully restored!");
-    expect(probe(app).stage).toBe("stage_01_001_04");
+    await app.press('id:go-world');
+    await app.waitFor('id:world-sail-lock');
+    await app.press('id:sleep-home');
+    await app.waitUntil(() => probe(app).day === '2');
+    await app.waitFor('text:Rested safely at home — stamina fully restored!');
+    expect(probe(app).stage).toBe('stage_01_001_04');
   });
 });
 
-test("travelling to another island stage spends stamina and returns to talk", async () => {
+test('travelling to another island stage spends stamina and returns to talk', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-world");
-    await app.waitFor("id:view-world");
-    await app.waitUntil(() => app.shows("id:world-unavailable") || app.shows("id:area-area_01"), { timeout: 8000 });
-    if (app.shows("id:world-unavailable")) return; // Asset-free run: no world index to travel through.
-    await app.press("id:area-area_01");
-    await app.waitFor("id:travel-stage_01_002_01");
-    await app.press("id:travel-stage_01_002_01");
-    await app.waitUntil(() => probe(app).stage === "stage_01_002_01");
-    expect(probe(app).stamina).toBe("39");
-    await app.waitUntil(() => !app.shows("id:view-sheet"), { timeout: 8000 });
+    await app.press('id:go-world');
+    await app.waitFor('id:view-world');
+    await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:area-area_01'), {
+      timeout: 8000,
+    });
+    if (app.shows('id:world-unavailable')) return; // Asset-free run: no world index to travel through.
+    await app.press('id:area-area_01');
+    await app.waitFor('id:travel-stage_01_002_01');
+    await app.press('id:travel-stage_01_002_01');
+    await app.waitUntil(() => probe(app).stage === 'stage_01_002_01');
+    expect(probe(app).stamina).toBe('39');
+    await app.waitUntil(() => !app.shows('id:view-sheet'), { timeout: 8000 });
   });
 });
 
-test("claiming a finished main quest celebrates and advances the chain", async () => {
+test('claiming a finished main quest celebrates and advances the chain', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-quest");
-    await app.waitFor("id:claim-main");
-    await app.waitUntil(() => app.enabled("id:claim-main"));
-    await app.press("id:claim-main");
-    await app.waitFor("text:overlay:questClear");
-    await app.waitUntil(() => hasText(app, "Main Quest #2"));
+    await app.press('id:go-quest');
+    await app.waitFor('id:claim-main');
+    await app.waitUntil(() => app.enabled('id:claim-main'));
+    await app.press('id:claim-main');
+    await app.waitFor('text:overlay:questClear');
+    await app.waitUntil(() => hasText(app, 'Main Quest #2'));
     expect(probe(app).money).toBe(String(500 + 40));
     // The overlay sits above the still-open quest sheet: its button is reachable.
-    expect(app.shows("id:view-sheet")).toBe(true);
-    await app.press("id:clear-ok");
-    await app.waitUntil(() => !app.shows("id:clear-ok"));
+    expect(app.shows('id:view-sheet')).toBe(true);
+    await app.press('id:clear-ok');
+    await app.waitUntil(() => !app.shows('id:clear-ok'));
     // So does the claim's toast.
-    await app.press("id:toast-dismiss");
-    await app.waitUntil(() => !app.shows("id:toast-dismiss"));
+    await app.press('id:toast-dismiss');
+    await app.waitUntil(() => !app.shows('id:toast-dismiss'));
   });
 });
 
-test("side quests start and reroll from the quest board", async () => {
+test('side quests start and reroll from the quest board', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-quest");
-    await app.waitFor("id:start-side");
-    await app.press("id:start-side");
-    await app.waitFor("id:quest-side");
-    await app.press("id:reroll-side");
-    await app.waitFor("text:A new side quest has started!");
-    expect(app.enabled("id:claim-side")).toBe(false);
+    await app.press('id:go-quest');
+    await app.waitFor('id:start-side');
+    await app.press('id:start-side');
+    await app.waitFor('id:quest-side');
+    await app.press('id:reroll-side');
+    await app.waitFor('text:A new side quest has started!');
+    expect(app.enabled('id:claim-side')).toBe(false);
   });
 });
 
 test("the daily calendar claims today's reward once", async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-daily");
-    await app.waitFor("id:daily-day-7");
-    await app.waitUntil(() => app.enabled("id:claim-daily"));
-    await app.press("id:claim-daily");
-    await app.waitFor("text:Already Claimed Today");
-    await app.waitFor("text:Streak: 1 days");
-    expect(app.enabled("id:claim-daily")).toBe(false);
+    await app.press('id:go-daily');
+    await app.waitFor('id:daily-day-7');
+    await app.waitUntil(() => app.enabled('id:claim-daily'));
+    await app.press('id:claim-daily');
+    await app.waitFor('text:Already Claimed Today');
+    await app.waitFor('text:Streak: 1 days');
+    expect(app.enabled('id:claim-daily')).toBe(false);
   });
 });
 
-test("a finished welcome step pays out and is marked done", async () => {
+test('a finished welcome step pays out and is marked done', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-welcome");
-    await app.waitFor("id:welcome-group-1");
-    await app.waitUntil(() => app.enabled("id:claim-welcome-1"));
-    expect(app.enabled("id:claim-welcome-2")).toBe(false);
-    await app.press("id:claim-welcome-1");
-    await app.waitFor("text:Claimed +300 Gold, +40 EXP!");
-    await app.waitUntil(() => !app.enabled("id:claim-welcome-1"));
-    expect(app.shows("id:milestone-go-alarm")).toBe(true);
+    await app.press('id:go-welcome');
+    await app.waitFor('id:welcome-group-1');
+    await app.waitUntil(() => app.enabled('id:claim-welcome-1'));
+    expect(app.enabled('id:claim-welcome-2')).toBe(false);
+    await app.press('id:claim-welcome-1');
+    await app.waitFor('text:Claimed +300 Gold, +40 EXP!');
+    await app.waitUntil(() => !app.enabled('id:claim-welcome-1'));
+    expect(app.shows('id:milestone-go-alarm')).toBe(true);
   });
 });
 
-test("the chat log searches, filters favorites, toggles a favorite and clears behind a confirm", async () => {
+test('the chat log searches, filters favorites, toggles a favorite and clears behind a confirm', async () => {
   await withSeed(async (app) => {
-    await app.press("id:open-chat-log");
-    await app.waitFor("id:chat-log");
-    await app.waitFor("id:chat-log-list");
+    await app.press('id:open-chat-log');
+    await app.waitFor('id:chat-log');
+    await app.waitFor('id:chat-log-list');
     await app.waitUntil(() => chatLogRows(app) === 3);
-    expect(hasText(app, "Chat Log (3)")).toBe(true);
+    expect(hasText(app, 'Chat Log (3)')).toBe(true);
     // The seeded reply has no session reasoning, so it has no thought toggle.
-    expect(app.shows("id:chat-log-thought-hv-2")).toBe(false);
-    await app.type("id:chat-log-search", "honey");
+    expect(app.shows('id:chat-log-thought-hv-2')).toBe(false);
+    await app.type('id:chat-log-search', 'honey');
     await app.waitUntil(() => chatLogRows(app) === 1);
-    expect(hasText(app, "Honey makes everything sweeter!")).toBe(true);
-    await app.clear("id:chat-log-search");
-    await app.press("id:filter-favorites");
+    expect(hasText(app, 'Honey makes everything sweeter!')).toBe(true);
+    await app.clear('id:chat-log-search');
+    await app.press('id:filter-favorites');
     await app.waitUntil(() => chatLogRows(app) === 1);
-    expect(app.shows("id:chat-log-row-hv-3")).toBe(true);
-    await app.press("id:chat-log-favorite-hv-3");
-    await app.waitFor("text:Removed from favorites");
-    await app.waitFor("id:chat-log-empty");
+    expect(app.shows('id:chat-log-row-hv-3')).toBe(true);
+    await app.press('id:chat-log-favorite-hv-3');
+    await app.waitFor('text:Removed from favorites');
+    await app.waitFor('id:chat-log-empty');
     // The toast stack sits over the filter row; wait for it to leave first.
-    await toastGone(app, "Removed from favorites");
-    await app.press("id:filter-all");
+    await toastGone(app, 'Removed from favorites');
+    await app.press('id:filter-all');
     await app.waitUntil(() => chatLogRows(app) === 3);
-    await app.press("id:chat-log-clear");
-    await app.waitFor("id:confirm-accept");
-    await app.press("id:confirm-accept");
-    await app.waitFor("id:chat-log-empty");
+    await app.press('id:chat-log-clear');
+    await app.waitFor('id:confirm-accept');
+    await app.press('id:confirm-accept');
+    await app.waitFor('id:chat-log-empty');
   });
 });
 
-test("back closes the chat log", async () => {
-  await withSeed(async (app) => {
-    await app.press("id:open-chat-log");
-    await app.waitFor("id:chat-log");
-    await app.back();
-    await app.waitUntil(() => !app.shows("id:chat-log"), { timeout: 8000 });
-    expect(app.shows("id:dialogue-box")).toBe(true);
-  }, 600, 844, "android");
+test('back closes the chat log', async () => {
+  await withSeed(
+    async (app) => {
+      await app.press('id:open-chat-log');
+      await app.waitFor('id:chat-log');
+      await app.back();
+      await app.waitUntil(() => !app.shows('id:chat-log'), { timeout: 8000 });
+      expect(app.shows('id:dialogue-box')).toBe(true);
+    },
+    600,
+    844,
+    'android'
+  );
 });
 
-test("memory cards and long-term entries can be edited, pinned, added and deleted", async () => {
+test('memory cards and long-term entries can be edited, pinned, added and deleted', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-memory");
-    await app.waitFor("text:We went fishing at dawn");
-    await app.press("id:memory-card-edit-mv-1");
-    await app.waitFor("id:memory-edit-input");
-    await app.clear("id:memory-edit-input");
-    await app.type("id:memory-edit-input", "We went fishing at dusk");
-    await app.press("id:memory-edit-save");
-    await app.waitFor("text:We went fishing at dusk");
-    await toastGone(app, "Memory saved");
+    await app.press('id:go-memory');
+    await app.waitFor('text:We went fishing at dawn');
+    await app.press('id:memory-card-edit-mv-1');
+    await app.waitFor('id:memory-edit-input');
+    await app.clear('id:memory-edit-input');
+    await app.type('id:memory-edit-input', 'We went fishing at dusk');
+    await app.press('id:memory-edit-save');
+    await app.waitFor('text:We went fishing at dusk');
+    await toastGone(app, 'Memory saved');
 
-    await app.press("id:memory-tab-long");
-    await app.waitFor("text:Ryza likes honey");
-    await app.press("id:longmem-pin-lv-1");
-    await app.waitUntil(() => hasText(app, "Importance 5"));
-    await app.press("id:add-longmem");
-    await app.waitFor("id:memory-edit-input");
-    await app.type("id:memory-edit-input", "Promised a picnic");
-    await app.press("id:memory-edit-save");
-    await app.waitFor("text:Promised a picnic");
-    expect(app.shows("id:longmem-entry-lv-1")).toBe(true);
-    await app.press("id:longmem-delete-lv-1");
-    await app.press("id:confirm-accept");
-    await app.waitUntil(() => !app.shows("id:longmem-entry-lv-1"));
-    expect(hasText(app, "Promised a picnic")).toBe(true);
+    await app.press('id:memory-tab-long');
+    await app.waitFor('text:Ryza likes honey');
+    await app.press('id:longmem-pin-lv-1');
+    await app.waitUntil(() => hasText(app, 'Importance 5'));
+    await app.press('id:add-longmem');
+    await app.waitFor('id:memory-edit-input');
+    await app.type('id:memory-edit-input', 'Promised a picnic');
+    await app.press('id:memory-edit-save');
+    await app.waitFor('text:Promised a picnic');
+    expect(app.shows('id:longmem-entry-lv-1')).toBe(true);
+    await app.press('id:longmem-delete-lv-1');
+    await app.press('id:confirm-accept');
+    await app.waitUntil(() => !app.shows('id:longmem-entry-lv-1'));
+    expect(hasText(app, 'Promised a picnic')).toBe(true);
   });
 });
 
-test("alarms are added, toggled and deleted, with the welcome milestone", async () => {
+test('alarms are added, toggled and deleted, with the welcome milestone', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-alarm");
-    await app.waitFor("id:alarm-empty");
-    await app.press("id:new-alarm");
-    await app.waitFor("id:alarm-time");
-    await app.clear("id:alarm-time");
-    await app.type("id:alarm-time", "06:30");
-    await app.press("id:alarm-day-1");
-    await app.press("id:alarm-type-wellDone");
-    await app.press("id:alarm-save");
+    await app.press('id:go-alarm');
+    await app.waitFor('id:alarm-empty');
+    await app.press('id:new-alarm');
+    await app.waitFor('id:alarm-time');
+    await app.clear('id:alarm-time');
+    await app.type('id:alarm-time', '06:30');
+    await app.press('id:alarm-day-1');
+    await app.press('id:alarm-type-wellDone');
+    await app.press('id:alarm-save');
     await app.waitUntil(() => alarmIds(app).length === 1);
-    const id = alarmIds(app)[0] ?? "";
+    const id = alarmIds(app)[0] ?? '';
     await app.waitFor(`id:alarm-${id}`);
-    expect(hasText(app, "Well Done · Mon")).toBe(true);
+    expect(hasText(app, 'Well Done · Mon')).toBe(true);
     await app.press(`id:alarm-toggle-${id}`);
-    await app.waitUntil(() => app.accessibility(`id:alarm-toggle-${id}`)?.checked === "false");
+    await app.waitUntil(() => app.accessibility(`id:alarm-toggle-${id}`)?.checked === 'false');
     await app.press(`id:alarm-delete-${id}`);
-    await app.press("id:confirm-accept");
-    await app.waitFor("id:alarm-empty");
+    await app.press('id:confirm-accept');
+    await app.waitFor('id:alarm-empty');
     await closeViewSheet(app);
-    await app.press("id:go-welcome");
-    await app.waitFor("id:milestone-alarm");
-    expect(app.shows("id:milestone-go-alarm")).toBe(false);
+    await app.press('id:go-welcome');
+    await app.waitFor('id:milestone-alarm');
+    expect(app.shows('id:milestone-go-alarm')).toBe(false);
   });
 });
 
-test("an invalid alarm time is refused with a toast", async () => {
+test('an invalid alarm time is refused with a toast', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-alarm");
-    await app.press("id:new-alarm");
-    await app.waitFor("id:alarm-time");
-    await app.clear("id:alarm-time");
-    await app.type("id:alarm-time", "25:99");
-    await app.press("id:alarm-save");
-    await app.waitFor("text:Enter the time as HH:MM (24h).");
-    expect(app.shows("id:alarm-save")).toBe(true);
-    await app.press("id:alarm-cancel");
-    await app.waitUntil(() => !app.shows("id:alarm-save"));
+    await app.press('id:go-alarm');
+    await app.press('id:new-alarm');
+    await app.waitFor('id:alarm-time');
+    await app.clear('id:alarm-time');
+    await app.type('id:alarm-time', '25:99');
+    await app.press('id:alarm-save');
+    await app.waitFor('text:Enter the time as HH:MM (24h).');
+    expect(app.shows('id:alarm-save')).toBe(true);
+    await app.press('id:alarm-cancel');
+    await app.waitUntil(() => !app.shows('id:alarm-save'));
   });
 });
 
-test("the chara view drives posture, rim, expression and camera on the shared stage", async () => {
+test('the chara view drives posture, rim, expression and camera on the shared stage', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-chara");
-    await app.waitFor("id:view-chara");
-    await app.press("id:posture-sitting");
-    await app.waitUntil(() => probe(app).posture === "posture_sitting");
-    await app.press("id:chara-rim");
-    await app.waitUntil(() => probe(app).rim === "false");
-    await app.press("id:emotion-happy");
-    await app.waitUntil(() => probe(app).emotion === "happy");
-    await app.press("id:chara-zoom-in");
-    await app.press("id:chara-pan-left");
-    await app.press("id:motion-1");
-    expect(app.enabled("id:chara-nsfw")).toBe(false);
+    await app.press('id:go-chara');
+    await app.waitFor('id:view-chara');
+    await app.press('id:posture-sitting');
+    await app.waitUntil(() => probe(app).posture === 'posture_sitting');
+    await app.press('id:chara-rim');
+    await app.waitUntil(() => probe(app).rim === 'false');
+    await app.press('id:emotion-happy');
+    await app.waitUntil(() => probe(app).emotion === 'happy');
+    await app.press('id:chara-zoom-in');
+    await app.press('id:chara-pan-left');
+    await app.press('id:motion-1');
+    expect(app.enabled('id:chara-nsfw')).toBe(false);
     // `nsh-testing 0.10.1`'s `app.nativeEvent` only accepts `nativeComponent`, not `gpuView`.
-    await app.host.send("probe-variant-miss");
-    await app.waitFor("text:This outfit has no alternate texture.");
-    expect(app.texts()).toContain("stage-mounts:1");
+    await app.host.send('probe-variant-miss');
+    await app.waitFor('text:This outfit has no alternate texture.');
+    expect(app.texts()).toContain('stage-mounts:1');
   });
 });
 
-test("the skin view equips a built-in outfit", async () => {
+test('the skin view equips a built-in outfit', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-skin");
-    await app.waitFor("id:outfit-crf_skn_002_0002");
-    await app.press("id:wear-crf_skn_002_0002");
-    await app.waitUntil(() => probe(app).skin === "crf_skn_002_0002");
+    await app.press('id:go-skin');
+    await app.waitFor('id:outfit-crf_skn_002_0002');
+    await app.press('id:wear-crf_skn_002_0002');
+    await app.waitUntil(() => probe(app).skin === 'crf_skn_002_0002');
     await closeViewSheet(app);
-    await app.press("id:go-welcome");
-    await app.waitFor("id:milestone-skin");
-    expect(app.shows("id:milestone-go-skin")).toBe(false);
+    await app.press('id:go-welcome');
+    await app.waitFor('id:milestone-skin');
+    expect(app.shows('id:milestone-go-skin')).toBe(false);
   });
 });
 
@@ -383,10 +387,10 @@ function storedZip(files: [string, Uint8Array][]): Uint8Array {
 function crfArchive(base: string): Uint8Array {
   const encoder = new TextEncoder();
   const png = new Uint8Array([
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 64, 0, 0, 0, 32, 8, 6,
-    0, 0, 0,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 64, 0, 0,
+    0, 32, 8, 6, 0, 0, 0,
   ]);
-  const version = encoder.encode("4.2.43");
+  const version = encoder.encode('4.2.43');
   const skel = new Uint8Array(8 + 1 + version.length + 2);
   skel[8] = version.length + 1;
   skel.set(version, 9);
@@ -401,41 +405,47 @@ function crfArchive(base: string): Uint8Array {
   ]);
 }
 
-test("the skin view imports, equips and deletes a .crf outfit whose id ends in _01", async () => {
-  await withSeed(async (app) => {
-    try {
-      app.onPick(() => [{ name: "crf_custom_01.crf", type: "application/zip", data: crfArchive("crf_custom_01") }]);
-      await app.press("id:go-skin");
-      await app.waitFor("id:view-skin");
-      expect(probe(app).skin).toBe("crf_skn_002_0001");
-      await app.press("id:import-crf");
-      await app.waitFor("id:outfit-crf_custom_01", { timeout: 8000 });
-      // Import equips it: the `_01` suffix stays (it is not a posture rig).
-      await app.waitUntil(() => probe(app).skin === "crf_custom_01");
-      await app.waitFor("id:outfit-crf_custom_01 >> text:Equipped");
-      expect(app.enabled("id:wear-crf_custom_01")).toBe(false);
+test('the skin view imports, equips and deletes a .crf outfit whose id ends in _01', async () => {
+  await withSeed(
+    async (app) => {
+      try {
+        app.onPick(() => [
+          { name: 'crf_custom_01.crf', type: 'application/zip', data: crfArchive('crf_custom_01') },
+        ]);
+        await app.press('id:go-skin');
+        await app.waitFor('id:view-skin');
+        expect(probe(app).skin).toBe('crf_skn_002_0001');
+        await app.press('id:import-crf');
+        await app.waitFor('id:outfit-crf_custom_01', { timeout: 8000 });
+        // Import equips it: the `_01` suffix stays (it is not a posture rig).
+        await app.waitUntil(() => probe(app).skin === 'crf_custom_01');
+        await app.waitFor('id:outfit-crf_custom_01 >> text:Equipped');
+        expect(app.enabled('id:wear-crf_custom_01')).toBe(false);
 
-      await app.press("id:delete-crf-crf_custom_01");
-      await app.waitFor("id:confirm-accept");
-      await app.press("id:confirm-accept");
-      await app.waitUntil(() => !app.shows("id:outfit-crf_custom_01"), { timeout: 8000 });
-      // Deleting the equipped outfit falls back to the first built-in one.
-      await app.waitUntil(() => probe(app).skin.startsWith("crf_skn_"));
-      expect(probe(app).skin).not.toBe("crf_custom_01");
-    } finally {
-      await closeViewSheet(app);
-      await app.press("id:probe-remove-crf");
-      await app.waitFor("text:crf-removed:yes");
-    }
-    // Tall enough that the imported section clears the mobile tab bar.
-  }, 600, 1400);
+        await app.press('id:delete-crf-crf_custom_01');
+        await app.waitFor('id:confirm-accept');
+        await app.press('id:confirm-accept');
+        await app.waitUntil(() => !app.shows('id:outfit-crf_custom_01'), { timeout: 8000 });
+        // Deleting the equipped outfit falls back to the first built-in one.
+        await app.waitUntil(() => probe(app).skin.startsWith('crf_skn_'));
+        expect(probe(app).skin).not.toBe('crf_custom_01');
+      } finally {
+        await closeViewSheet(app);
+        await app.press('id:probe-remove-crf');
+        await app.waitFor('text:crf-removed:yes');
+      }
+      // Tall enough that the imported section clears the mobile tab bar.
+    },
+    600,
+    1400
+  );
 });
 
-test("views open in a bottom sheet on narrow and a right sheet on wide", async () => {
+test('views open in a bottom sheet on narrow and a right sheet on wide', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-quest");
-    await app.waitFor("id:view-quest");
-    const narrow = app.layout("id:view-quest");
+    await app.press('id:go-quest');
+    await app.waitFor('id:view-quest');
+    const narrow = app.layout('id:view-quest');
     expect(narrow).not.toBeNull();
     if (narrow === null) return;
     expect(narrow.x).toBeLessThan(50);
@@ -443,51 +453,56 @@ test("views open in a bottom sheet on narrow and a right sheet on wide", async (
 
     await app.setViewport(1400, 800);
     await closeViewSheet(app);
-    await app.press("id:go-quest");
-    await app.waitFor("id:view-quest");
-    await app.waitUntil(() => (app.layout("id:view-quest")?.x ?? 0) > 1400 - 480);
-    const wide = app.layout("id:view-quest");
+    await app.press('id:go-quest');
+    await app.waitFor('id:view-quest');
+    await app.waitUntil(() => (app.layout('id:view-quest')?.x ?? 0) > 1400 - 480);
+    const wide = app.layout('id:view-quest');
     expect(wide).not.toBeNull();
     if (wide === null) return;
     expect(wide.x).toBeGreaterThan(1400 - 480);
   });
 });
 
-test("the view sheet switches side across the breakpoint and keeps its view", async () => {
+test('the view sheet switches side across the breakpoint and keeps its view', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-chara");
-    await app.waitFor("id:view-chara");
-    const narrow = app.layout("id:view-chara");
+    await app.press('id:go-chara');
+    await app.waitFor('id:view-chara');
+    const narrow = app.layout('id:view-chara');
     expect(narrow).not.toBeNull();
     expect(narrow?.x ?? 999).toBeLessThan(50);
 
     await app.setViewport(1400, 800);
-    await app.waitUntil(() => (app.layout("id:view-chara")?.x ?? 0) > 1400 - 480);
-    expect(app.shows("id:view-chara")).toBe(true);
+    await app.waitUntil(() => (app.layout('id:view-chara')?.x ?? 0) > 1400 - 480);
+    expect(app.shows('id:view-chara')).toBe(true);
   });
 });
 
-test("back closes the stacked quick sheet before the view sheet", async () => {
-  await withSeed(async (app) => {
-    await app.press("id:go-world");
-    await app.waitFor("id:view-world");
-    await app.host.send("probe-open-npc");
-    await app.waitFor("id:sheet-npc", { timeout: 8000 });
+test('back closes the stacked quick sheet before the view sheet', async () => {
+  await withSeed(
+    async (app) => {
+      await app.press('id:go-world');
+      await app.waitFor('id:view-world');
+      await app.host.send('probe-open-npc');
+      await app.waitFor('id:sheet-npc', { timeout: 8000 });
 
-    await app.back();
-    await app.waitUntil(() => !app.shows("id:sheet-npc"), { timeout: 8000 });
-    expect(app.shows("id:view-world")).toBe(true);
+      await app.back();
+      await app.waitUntil(() => !app.shows('id:sheet-npc'), { timeout: 8000 });
+      expect(app.shows('id:view-world')).toBe(true);
 
-    await app.back();
-    await app.waitUntil(() => !app.shows("id:view-world"), { timeout: 8000 });
-    expect(app.shows("id:view-sheet")).toBe(false);
-  }, 600, 844, "android");
+      await app.back();
+      await app.waitUntil(() => !app.shows('id:view-world'), { timeout: 8000 });
+      expect(app.shows('id:view-sheet')).toBe(false);
+    },
+    600,
+    844,
+    'android'
+  );
 });
 
-test("the dialogue box stays mounted under an open view sheet", async () => {
+test('the dialogue box stays mounted under an open view sheet', async () => {
   await withSeed(async (app) => {
-    await app.press("id:go-settings");
-    await app.waitFor("id:view-settings");
-    expect(app.count("id:dialogue-box")).toBe(1);
+    await app.press('id:go-settings');
+    await app.waitFor('id:view-settings');
+    expect(app.count('id:dialogue-box')).toBe(1);
   });
 });

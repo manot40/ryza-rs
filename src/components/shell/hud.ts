@@ -2,14 +2,8 @@
 // layer's slide/fade on the UI thread (no per-frame JS crossings), and a second
 // value fades the "tap anywhere" pill in after the layers leave. Animations
 // finish and leave the values at rest, so the engine goes quiet while idle.
-import {
-  batch,
-  createAnimatedValue,
-  type AnimatedValue,
-  type Easing,
-  type ViewStyle,
-} from "nsh";
-import { hudHidden, modePopoverOpen, sidebarOpen } from "../../state/views";
+import { batch, createAnimatedValue, type AnimatedValue, type Easing, type ViewStyle } from 'nsh';
+import { hudHidden, modePopoverOpen, sidebarOpen } from '../../state/views';
 
 /** 0 = HUD shown, 1 = HUD hidden; every HUD layer's slide/fade reads it (no per-frame JS). */
 export const hudMotion: AnimatedValue = createAnimatedValue(0);
@@ -43,18 +37,15 @@ export function showHud(): void {
 }
 
 /** A hidden layer takes no taps (they reach the stage); a shown one passes its empty space through. */
-function layerPointerEvents(): ViewStyle["pointerEvents"] {
-  return hudHidden() ? "none" : "box-none";
+function layerPointerEvents(): ViewStyle['pointerEvents'] {
+  return hudHidden() ? 'none' : 'box-none';
 }
 
 /** Style for the top bar: slides up 80 pt and fades (reactive: read it in a binding). */
 export function hudTopStyle(): ViewStyle {
   return {
     pointerEvents: layerPointerEvents(),
-    translate: [
-      0,
-      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, -80] }),
-    ],
+    translate: [0, hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, -80] })],
     opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
   };
 }
@@ -63,10 +54,7 @@ export function hudTopStyle(): ViewStyle {
 export function hudRailStyle(): ViewStyle {
   return {
     pointerEvents: layerPointerEvents(),
-    translate: [
-      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 80] }),
-      0,
-    ],
+    translate: [hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 80] }), 0],
     opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
   };
 }
@@ -75,10 +63,7 @@ export function hudRailStyle(): ViewStyle {
 export function hudBottomStyle(): ViewStyle {
   return {
     pointerEvents: layerPointerEvents(),
-    translate: [
-      0,
-      hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 320] }),
-    ],
+    translate: [0, hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 320] })],
     opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
   };
 }

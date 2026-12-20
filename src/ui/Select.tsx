@@ -1,8 +1,8 @@
 // Searchable dropdown / sheet picker over `nsh/base`'s `Select` (popover on
 // desktop, bottom sheet on mobile; full keyboard navigation & typeahead).
-import { Text, View } from "nsh";
-import { Select as BaseSelect, type SelectItem } from "nsh/base";
-import { Icon } from "./Icon";
+import { Text, View } from 'nsh';
+import { Select as BaseSelect, type SelectItem } from 'nsh/base';
+import { Icon } from './Icon';
 
 export type { SelectItem };
 
@@ -34,8 +34,8 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   const selectedTitle = () => {
     const current = props.value;
-    if (!current) return "";
-    return props.items.find((item) => item.value === current)?.title ?? "";
+    if (!current) return '';
+    return props.items.find((item) => item.value === current)?.title ?? '';
   };
 
   return (
@@ -59,15 +59,14 @@ export function Select(props: SelectProps) {
       itemClass="rounded-(--radius) px-2.5 py-2 text-xs text-foreground focus:bg-accent focus:text-accent-foreground selected:bg-primary selected:text-primary-foreground disabled:opacity-50"
       empty={
         <View class="px-3 py-4 items-center">
-          <Text class="text-xs text-muted-foreground">{props.emptyLabel ?? "—"}</Text>
+          <Text class="text-xs text-muted-foreground">{props.emptyLabel ?? '—'}</Text>
         </View>
       }
       trigger={
         <View class="h-9 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5">
           <Text
-            class={`line-clamp-1 flex-1 text-xs ${selectedTitle() ? "text-foreground" : "text-muted-foreground"}`}
-          >
-            {selectedTitle() || props.placeholder || ""}
+            class={`line-clamp-1 flex-1 text-xs ${selectedTitle() ? 'text-foreground' : 'text-muted-foreground'}`}>
+            {selectedTitle() || props.placeholder || ''}
           </Text>
           <Icon name="chevron-down" size={14} color="muted-foreground" />
         </View>

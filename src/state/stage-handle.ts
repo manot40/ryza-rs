@@ -1,8 +1,8 @@
 // The shared avatar-stage handle: `<AvatarStage/>` is mounted once by
 // `AppShell`; views (Task 4.2's `TalkLoop`) drive it through these signals and
 // commands, so switching views never remounts the Spine stage.
-import { signal } from "nsh";
-import type { AvatarStageHandle } from "../components/AvatarStage";
+import { signal } from 'nsh';
+import type { AvatarStageHandle } from '../components/AvatarStage';
 
 /** Ephemeral stage inputs that are not persisted state (the LLM sets them per turn). */
 export interface StageUiState {
@@ -17,8 +17,8 @@ export interface StageUiState {
 }
 
 const DEFAULT_STAGE_UI: StageUiState = {
-  emotion: "neutral",
-  attitude: "",
+  emotion: 'neutral',
+  attitude: '',
   poseType: undefined,
   hidden: false,
   interactive: true,

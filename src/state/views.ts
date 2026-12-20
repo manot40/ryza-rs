@@ -1,6 +1,6 @@
 // Ephemeral UI state for views, quick sheets, overlays, and shell panels.
 // Persistent game/config state lives in Rust via `src/state/game-loop.ts`.
-import { batch, signal, type Accessor } from "nsh";
+import { batch, signal, type Accessor } from 'nsh';
 
 /** A transient surface whose content stays pinned to the last opened kind while animating out. */
 export interface Presented<K> {
@@ -34,19 +34,19 @@ export function createPresented<K>(): Presented<K> {
 }
 
 export const VIEWS = [
-  "world",
-  "quest",
-  "chara",
-  "skin",
-  "daily",
-  "welcome",
-  "memory",
-  "alarm",
-  "settings",
+  'world',
+  'quest',
+  'chara',
+  'skin',
+  'daily',
+  'welcome',
+  'memory',
+  'alarm',
+  'settings',
 ] as const;
 
 export type AppView = (typeof VIEWS)[number];
-export const RAIL_MENUS = ["quest", "chara"] as const;
+export const RAIL_MENUS = ['quest', 'chara'] as const;
 
 /** Whether the slide-over navigation sidebar is open. */
 export const sidebarOpen = signal(false);
@@ -76,7 +76,7 @@ export function closeView(): void {
   view.close();
 }
 
-export type SheetKind = "inv" | "status" | "npc" | "lang";
+export type SheetKind = 'inv' | 'status' | 'npc' | 'lang';
 
 const sheet = createPresented<SheetKind>();
 /** The quick sheet open over the shell, if any (reactive). */
@@ -87,7 +87,7 @@ export const shownSheet: Accessor<SheetKind | null> = sheet.shown;
 /** Opens the quick sheet `kind` and closes the sidebar without closing the active view. */
 export function openSheet(kind: SheetKind): void {
   batch(() => {
-    if (kind !== "npc") npcFocus.set(null);
+    if (kind !== 'npc') npcFocus.set(null);
     sheet.open(kind);
     sidebarOpen.set(false);
   });
@@ -113,26 +113,26 @@ export const activeNpc: Accessor<NpcFocus | null> = npcFocus;
 export function openNpcSheet(stageId: string, npcId?: string): void {
   batch(() => {
     npcFocus.set({ stageId, npcId });
-    sheet.open("npc");
+    sheet.open('npc');
     sidebarOpen.set(false);
   });
 }
 
 /** Full-screen moments that interrupt the shell (rendered by `OverlayHost`). */
 export type ActiveOverlay =
-  | { kind: "title" }
-  | { kind: "prologue" }
-  | { kind: "onboarding" }
-  | { kind: "faint" }
+  | { kind: 'title' }
+  | { kind: 'prologue' }
+  | { kind: 'onboarding' }
+  | { kind: 'faint' }
   | {
-      kind: "alarm";
+      kind: 'alarm';
       id?: string;
       time: string;
       alarmType: string;
       snoozeMin?: number;
     }
   | {
-      kind: "questClear";
+      kind: 'questClear';
       heading?: string;
       title: string;
       praise?: string;

@@ -1,7 +1,7 @@
 // Route metadata shared by the sidebar and the rail.
-import { t } from "../../i18n";
-import type { AppView } from "../../state/views";
-import type { IconName } from "../../ui";
+import { t } from '../../i18n';
+import type { AppView } from '../../state/views';
+import type { IconName } from '../../ui';
 
 export interface NavDestination {
   icon: IconName;
@@ -10,13 +10,13 @@ export interface NavDestination {
 }
 
 export const NAV: Record<AppView, NavDestination> = {
-  world: { icon: "map", label: () => t("shell.nav_world") },
-  quest: { icon: "list-checks", label: () => t("shell.nav_quests") },
-  chara: { icon: "user", label: () => t("shell.chara") },
-  settings: { icon: "settings", label: () => t("shell.nav_settings") },
-  memory: { icon: "book-open", label: () => t("drawer.memories") },
-  alarm: { icon: "alarm-clock", label: () => t("drawer.alarm_clock") },
-  daily: { icon: "calendar-check", label: () => t("drawer.daily_login") },
-  skin: { icon: "shirt", label: () => t("drawer.costumes") },
-  welcome: { icon: "gift", label: () => t("drawer.welcome_missions") },
+  world: { icon: 'map', label: () => t('shell.nav_world') },
+  quest: { icon: 'list-checks', label: () => t('shell.nav_quests') },
+  chara: { icon: 'user', label: () => t('shell.chara') },
+  settings: { icon: 'settings', label: () => t('shell.nav_settings') },
+  memory: { icon: 'book-open', label: () => t('drawer.memories') },
+  alarm: { icon: 'alarm-clock', label: () => t('drawer.alarm_clock') },
+  daily: { icon: 'calendar-check', label: () => t('drawer.daily_login') },
+  skin: { icon: 'shirt', label: () => t('drawer.costumes') },
+  welcome: { icon: 'gift', label: () => t('drawer.welcome_missions') },
 };

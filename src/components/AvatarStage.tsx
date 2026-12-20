@@ -2,13 +2,13 @@
 // `nsh-gpu` (`gpuView`). Mount it ONCE (see `AppShell`); every prop below is
 // diffed natively, so changing one never reloads rigs it does not touch. Props
 // mirror `ext/avatar/src/platform/mod.rs` (`StageProps::NAMES`, `StageEvent::NAMES`).
-import { gpuView, split, type GpuViewProps } from "nsh";
-import { RyzaAvatar } from "avatar";
-import { stageMounts } from "../state/stage-handle";
+import { gpuView, split, type GpuViewProps } from 'nsh';
+import { RyzaAvatar } from 'avatar';
+import { stageMounts } from '../state/stage-handle';
 
-export type AtlasVariant = "default" | "nsfw";
-export type StageTimeOfDay = "mor" | "aft" | "eve" | "ngt";
-export type MaxFps = "60" | "120" | "native";
+export type AtlasVariant = 'default' | 'nsfw';
+export type StageTimeOfDay = 'mor' | 'aft' | 'eve' | 'ngt';
+export type MaxFps = '60' | '120' | 'native';
 
 /** Props the GPU stage reads. Omitted props fall back to the engine's defaults. */
 export interface AvatarStageNativeProps {
@@ -59,22 +59,22 @@ export interface AvatarStageEvents {
   error: { message: string };
 }
 
-const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>("ryza.avatarStage", {
+const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatarStage', {
   props: [
-    "stageId",
-    "skinId",
-    "sceneKey",
-    "atlasVariant",
-    "emotion",
-    "attitude",
-    "poseType",
-    "timeOfDay",
-    "rimEnabled",
-    "maxFps",
-    "interactive",
-    "hidden",
+    'stageId',
+    'skinId',
+    'sceneKey',
+    'atlasVariant',
+    'emotion',
+    'attitude',
+    'poseType',
+    'timeOfDay',
+    'rimEnabled',
+    'maxFps',
+    'interactive',
+    'hidden',
   ],
-  events: ["ready", "tapZone", "variantMiss", "error"],
+  events: ['ready', 'tapZone', 'variantMiss', 'error'],
 });
 
 /** Imperative stage commands (forwarded via `RyzaAvatar.sendCommand`). Safe before mount. */
@@ -97,18 +97,18 @@ let nextStageId = 1;
 
 function makeHandle(stageId: number): AvatarStageHandle {
   return {
-    triggerMotion: (name) => RyzaAvatar.sendCommand(stageId, "triggerMotion", name),
-    zoomBy: (delta) => RyzaAvatar.sendCommand(stageId, "zoomBy", delta),
-    zoomReset: () => RyzaAvatar.sendCommand(stageId, "zoomReset", null),
-    panBy: (dx, dy) => RyzaAvatar.sendCommand(stageId, "panBy", { dx, dy }),
-    setGazeTarget: (point) => RyzaAvatar.sendCommand(stageId, "setGazeTarget", point),
-    tapAt: (x, y) => RyzaAvatar.sendCommand(stageId, "tapAt", { x, y }),
+    triggerMotion: (name) => RyzaAvatar.sendCommand(stageId, 'triggerMotion', name),
+    zoomBy: (delta) => RyzaAvatar.sendCommand(stageId, 'zoomBy', delta),
+    zoomReset: () => RyzaAvatar.sendCommand(stageId, 'zoomReset', null),
+    panBy: (dx, dy) => RyzaAvatar.sendCommand(stageId, 'panBy', { dx, dy }),
+    setGazeTarget: (point) => RyzaAvatar.sendCommand(stageId, 'setGazeTarget', point),
+    tapAt: (x, y) => RyzaAvatar.sendCommand(stageId, 'tapAt', { x, y }),
   };
 }
 
 export type AvatarStageProps = Omit<
   GpuViewProps<AvatarStageNativeProps, AvatarStageEvents>,
-  "ref" | "stageId"
+  'ref' | 'stageId'
 > & {
   /** Receives the command handle once, when the stage is created. */
   ref?: (handle: AvatarStageHandle) => void;
@@ -116,7 +116,7 @@ export type AvatarStageProps = Omit<
 
 /** The avatar stage. Components run once: this body executes on mount only. */
 export function AvatarStage(props: AvatarStageProps) {
-  const [own, rest] = split(props, ["ref"]);
+  const [own, rest] = split(props, ['ref']);
   const stageId = nextStageId++;
   stageMounts.update((count) => count + 1);
   own.ref?.(makeHandle(stageId));
@@ -124,17 +124,17 @@ export function AvatarStage(props: AvatarStageProps) {
     <GpuStage
       {...rest}
       stageId={stageId}
-      onTouchStart={(e) => RyzaAvatar.sendPointer(stageId, "down", e.locationX, e.locationY)}
-      onTouchMove={(e) => RyzaAvatar.sendPointer(stageId, "move", e.locationX, e.locationY)}
-      onTouchEnd={(e) => RyzaAvatar.sendPointer(stageId, "up", e.locationX, e.locationY)}
-      onTouchCancel={() => RyzaAvatar.sendPointer(stageId, "leave", 0, 0)}
+      onTouchStart={(e) => RyzaAvatar.sendPointer(stageId, 'down', e.locationX, e.locationY)}
+      onTouchMove={(e) => RyzaAvatar.sendPointer(stageId, 'move', e.locationX, e.locationY)}
+      onTouchEnd={(e) => RyzaAvatar.sendPointer(stageId, 'up', e.locationX, e.locationY)}
+      onTouchCancel={() => RyzaAvatar.sendPointer(stageId, 'leave', 0, 0)}
       onMouseMove={(e) => {
         // Active drags already stream through `onTouchMove`; only forward hover gaze here.
         if (e.pressedButton === null) {
-          RyzaAvatar.sendPointer(stageId, "move", e.position.x, e.position.y);
+          RyzaAvatar.sendPointer(stageId, 'move', e.position.x, e.position.y);
         }
       }}
-      onMouseLeave={() => RyzaAvatar.sendPointer(stageId, "leave", 0, 0)}
+      onMouseLeave={() => RyzaAvatar.sendPointer(stageId, 'leave', 0, 0)}
       onWheel={(e) => {
         if (e.delta.y !== 0) {
           RyzaAvatar.sendWheel(stageId, e.delta.y);

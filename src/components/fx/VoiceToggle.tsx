@@ -5,16 +5,10 @@
 // JS turn per frame. The binding lives only while listening: a bound value is
 // written every frame, which keeps the engine from ever going quiet (idle CPU in
 // the app, and a 2 s settle timeout on every headless `nsh test` step).
-import {
-  cleanup,
-  createAnimatedValue,
-  signal,
-  View,
-  type AnimatedValue,
-} from "nsh";
-import { RyzaAudio } from "core";
-import { t } from "../../i18n";
-import { Button, Icon } from "../../ui";
+import { cleanup, createAnimatedValue, signal, View, type AnimatedValue } from 'nsh';
+import { RyzaAudio } from 'core';
+import { t } from '../../i18n';
+import { Button, Icon } from '../../ui';
 
 /** The microphone operations the toggle uses (Rust in the app, a fake in tests). */
 export interface VoiceListener {
@@ -35,12 +29,12 @@ export const rustVoiceListener: VoiceListener = {
 };
 
 /** Why listening failed, from Rust's rejection. */
-export type VoiceFailure = "no-stt" | "mic-denied" | "mic-unavailable";
+export type VoiceFailure = 'no-stt' | 'mic-denied' | 'mic-unavailable';
 
 function voiceFailure(message: string): VoiceFailure {
-  if (message.includes("no-stt")) return "no-stt";
-  if (message.includes("mic-denied")) return "mic-denied";
-  return "mic-unavailable";
+  if (message.includes('no-stt')) return 'no-stt';
+  if (message.includes('mic-denied')) return 'mic-denied';
+  return 'mic-unavailable';
 }
 
 /** Holds a promised disposer for the calling component's lifetime. */
@@ -132,13 +126,8 @@ export function VoiceToggle(props: VoiceToggleProps) {
   };
 
   return (
-    <View
-      class={`size-10 items-center justify-center ${props.class ?? ""}`.trim()}
-    >
-      <View
-        class="absolute inset-0 items-center justify-center"
-        style={{ pointerEvents: "none" }}
-      >
+    <View class={`size-10 items-center justify-center ${props.class ?? ''}`.trim()}>
+      <View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}>
         <View
           class="size-9 rounded-full bg-primary"
           style={{ opacity: listening() ? ringOpacity : 0, scale: ringScale }}
@@ -147,18 +136,15 @@ export function VoiceToggle(props: VoiceToggleProps) {
       <Button
         testID={props.testID}
         size="icon"
-        variant={listening() ? "outline" : "ghost"}
+        variant={listening() ? 'outline' : 'ghost'}
         selected={listening()}
         disabled={props.disabled}
-        accessibilityLabel={
-          listening() ? t("talk.stop_listening") : t("talk.start_listening")
-        }
-        onPress={toggle}
-      >
+        accessibilityLabel={listening() ? t('talk.stop_listening') : t('talk.start_listening')}
+        onPress={toggle}>
         <Icon
-          name={listening() ? "mic" : "mic-off"}
+          name={listening() ? 'mic' : 'mic-off'}
           size={18}
-          color={listening() ? "secondary" : "foreground"}
+          color={listening() ? 'secondary' : 'foreground'}
         />
       </Button>
     </View>

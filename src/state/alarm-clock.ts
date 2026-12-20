@@ -2,15 +2,15 @@
 // asks Rust once per poll which alarms fire at the current local minute, and
 // shows the alarm overlay for the first one, once per minute. Stops with its
 // owner. (Background/OS-scheduled alarms are a platform feature for later.)
-import { cleanup } from "nsh";
-import { RyzaJournal } from "core";
-import { showOverlay, type ActiveOverlay } from "./views";
+import { cleanup } from 'nsh';
+import { RyzaJournal } from 'core';
+import { showOverlay, type ActiveOverlay } from './views';
 
 const POLL_MS = 15_000;
 /** Snooze length when an alarm does not say. */
 const DEFAULT_SNOOZE_MIN = 5;
 
-type AlarmOverlay = Extract<ActiveOverlay, { kind: "alarm" }>;
+type AlarmOverlay = Extract<ActiveOverlay, { kind: 'alarm' }>;
 const snoozed = new Map<string, ReturnType<typeof setTimeout>>();
 
 /**
@@ -27,29 +27,23 @@ export function snoozeAlarm(alarm: AlarmOverlay): void {
     setTimeout(() => {
       snoozed.delete(key);
       showOverlay(alarm);
-    }, minutes * 60_000),
+    }, minutes * 60_000)
   );
 }
 
 /** Starts the checker for the current owner; returns the check for tests. */
-export function useAlarmClock(
-  now: () => Date = () => new Date(),
-): () => Promise<void> {
-  let lastFired = "";
+export function useAlarmClock(now: () => Date = () => new Date()): () => Promise<void> {
+  let lastFired = '';
   const check = async (): Promise<void> => {
     const date = now();
     const minuteKey = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()} ${date.getHours()}:${date.getMinutes()}`;
     if (minuteKey === lastFired) return;
-    const due = await RyzaJournal.dueAlarms(
-      date.getHours(),
-      date.getMinutes(),
-      date.getDay(),
-    );
+    const due = await RyzaJournal.dueAlarms(date.getHours(), date.getMinutes(), date.getDay());
     const first = due[0];
     if (!first) return;
     lastFired = minuteKey;
     showOverlay({
-      kind: "alarm",
+      kind: 'alarm',
       id: first.id,
       time: first.time,
       alarmType: first.alarmType,

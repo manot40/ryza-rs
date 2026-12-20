@@ -1,0 +1,15 @@
+{
+  "type": "module",
+  "name": "ryza-rs",
+  "author": "manot40 <kevinsandiho290100@gmail.com>",
+  "version": "0.1.0",
+  "license": "MIT",
+  "scripts": {
+    "fmt": "cargo fmt && oxfmt src",
+    "fmt:check": "cargo fmt --check && oxfmt --check src"
+  },
+  "devDependencies": {
+    "cn": "^0.5.2",
+    "oxfmt": "^0.83.0"
+  }
+}

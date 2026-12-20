@@ -3,7 +3,7 @@
 // `legacy/src/lib/typewriter.ts` (`TypewriterController`), but fed
 // incrementally while the reply streams instead of started once with the
 // whole reply, so reveal and TTS playback run concurrently.
-import { signal, type Accessor } from "nsh";
+import { signal, type Accessor } from 'nsh';
 
 /** Timer source; tests inject a manual clock to step the reveal deterministically. */
 export interface TypewriterClock {
@@ -29,8 +29,8 @@ export interface TypewriterOptions {
 
 /** Reveals pushed text one code point per tick into a reactive `shown`. */
 export class TypewriterBuffer {
-  readonly #target = signal("");
-  readonly #shown = signal("");
+  readonly #target = signal('');
+  readonly #shown = signal('');
   /** Code points of the target, so a reveal never splits an emoji or surrogate pair. */
   #chars: string[] = [];
   #index = 0;
@@ -89,13 +89,13 @@ export class TypewriterBuffer {
     this.#stopTimer();
     this.#chars = [];
     this.#index = 0;
-    this.#target.set("");
-    this.#shown.set("");
+    this.#target.set('');
+    this.#shown.set('');
   }
 
   #tick = (): void => {
     if (this.#index < this.#chars.length) {
-      const next = this.#chars[this.#index] ?? "";
+      const next = this.#chars[this.#index] ?? '';
       this.#index += 1;
       this.#shown.update((text) => text + next);
     }

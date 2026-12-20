@@ -1,6 +1,6 @@
 // A labelled settings field with an optional helper hint below it.
-import type { JSX } from "nsh";
-import { Text, View } from "nsh";
+import type { JSX } from 'nsh';
+import { Text, View } from 'nsh';
 
 export function Field(props: { label: string; hint?: string; children?: JSX.Element }) {
   return (

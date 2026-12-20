@@ -1,13 +1,13 @@
 // Settings tab "Audio": voice-reply master switch and the five 0–100% volume
 // sliders. Changes persist immediately through `RyzaSettings.saveAudio` (which
 // also applies gains to a live mixer).
-import { linkedSignal, Text, View } from "nsh";
-import { RyzaSettings, type AudioSettingsInput } from "core";
-import { t } from "../../i18n";
-import { toast } from "../../state/toast";
-import { Button, Slider, Switch } from "../../ui";
-import { Section } from "../ViewPanel";
-import type { SettingsTabProps } from "./types";
+import { linkedSignal, Text, View } from 'nsh';
+import { RyzaSettings, type AudioSettingsInput } from 'core';
+import { t } from '../../i18n';
+import { toast } from '../../state/toast';
+import { Button, Slider, Switch } from '../../ui';
+import { Section } from '../ViewPanel';
+import type { SettingsTabProps } from './types';
 
 function percent(volume: number): number {
   return Math.round(volume * 100);
@@ -39,7 +39,7 @@ export function AudioTab(props: SettingsTabProps) {
   const save = () => {
     void RyzaSettings.saveAudio(buildInput())
       .then(() => {
-        toast.show(t("settings.saved"));
+        toast.show(t('settings.saved'));
         return props.refresh();
       })
       .catch((error: unknown) => toast.error(String(error)));
@@ -47,10 +47,10 @@ export function AudioTab(props: SettingsTabProps) {
 
   return (
     <View testID="settings-tab-panel-audio" class="gap-3">
-      <Section title={t("settings.audio_section")}>
+      <Section title={t('settings.audio_section')}>
         <Switch
           testID="settings-audio-voice"
-          label={t("settings.audio_voice_replies")}
+          label={t('settings.audio_voice_replies')}
           checked={voice()}
           onChange={(checked) => {
             voice.set(checked);
@@ -59,7 +59,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
         <Slider
           testID="settings-audio-master"
-          label={t("settings.audio_master_volume")}
+          label={t('settings.audio_master_volume')}
           value={master()}
           min={0}
           max={100}
@@ -72,7 +72,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
         <Slider
           testID="settings-audio-bgm"
-          label={t("settings.audio_bgm")}
+          label={t('settings.audio_bgm')}
           value={bgm()}
           min={0}
           max={100}
@@ -85,7 +85,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
         <Slider
           testID="settings-audio-ambient"
-          label={t("settings.audio_ambient")}
+          label={t('settings.audio_ambient')}
           value={ambient()}
           min={0}
           max={100}
@@ -98,7 +98,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
         <Slider
           testID="settings-audio-voice-volume"
-          label={t("settings.audio_voice_volume")}
+          label={t('settings.audio_voice_volume')}
           value={voiceVolume()}
           min={0}
           max={100}
@@ -111,7 +111,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
         <Slider
           testID="settings-audio-se"
-          label={t("settings.audio_se")}
+          label={t('settings.audio_se')}
           value={se()}
           min={0}
           max={100}
@@ -124,7 +124,7 @@ export function AudioTab(props: SettingsTabProps) {
         />
       </Section>
       <Button testID="settings-audio-save" variant="default" onPress={save}>
-        <Text class="text-sm font-medium">{t("settings.save")}</Text>
+        <Text class="text-sm font-medium">{t('settings.save')}</Text>
       </Button>
     </View>
   );

@@ -1,5 +1,5 @@
 // Promise-based confirmation dialog (UI-only state). `ConfirmHost` renders it.
-import { signal } from "nsh";
+import { signal } from 'nsh';
 
 export interface ConfirmOptions {
   title: string;
@@ -11,7 +11,7 @@ export interface ConfirmOptions {
 }
 
 const request = signal<ConfirmOptions | null>(null);
-const display = signal<ConfirmOptions>({ title: "" });
+const display = signal<ConfirmOptions>({ title: '' });
 let resolver: ((confirmed: boolean) => void) | null = null;
 
 function settle(confirmed: boolean): void {
@@ -29,7 +29,7 @@ export const confirmDialog = {
   /** Asks the user; resolves `true` on confirm, `false` on cancel or when another ask replaces it. */
   ask(options: ConfirmOptions | string, description?: string): Promise<boolean> {
     resolver?.(false);
-    const next = typeof options === "string" ? { title: options, description } : options;
+    const next = typeof options === 'string' ? { title: options, description } : options;
     return new Promise<boolean>((resolve) => {
       resolver = resolve;
       display.set(next);
