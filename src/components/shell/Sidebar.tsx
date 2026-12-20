@@ -15,7 +15,7 @@ import { TopLayerFx } from "./TopLayer";
 
 /** A sidebar row: translucent rounded-xl, left-aligned icon + label. */
 const ROW =
-  "h-auto w-full justify-start rounded-xl border-0 bg-white/[0.03] px-3 py-2.5 hover:bg-white/10 active:bg-white/10";
+  "h-auto w-full justify-start rounded-xl border-0 bg-white/[0.03] px-3 py-2.5 hover:bg-white/10 active:bg-white/10 active:scale-[0.98]";
 
 /** The slide-in navigation sidebar (every view, Inventory and Language). */
 export function Sidebar() {

@@ -1,7 +1,9 @@
 // The app's Button: `nsh/base`'s behavior (presses, focus, roles) plus this
-// app's looks. Features pick a `variant` and `size`; they never restyle it.
+// app's looks and press motion (a wash, then a dip on the soft-settle token).
+// Features pick a `variant` and `size`; they never restyle it.
 import type { JSX, StyleProp, ViewStyle } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { PRESS, PRESS_ICON } from "./motion";
 
 export type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
 export type ButtonSize = "sm" | "md" | "icon";
@@ -48,8 +50,8 @@ export function Button(props: ButtonProps) {
       accessibilityLabel={props.accessibilityLabel}
       onPress={() => props.onPress?.()}
       class={`flex-row items-center justify-center rounded-full focus-visible:border-ring disabled:opacity-50 ${
-        VARIANT[props.variant ?? "ghost"]
-      } ${SIZE[props.size ?? "md"]} ${props.class ?? ""}`}
+        props.size === "icon" ? PRESS_ICON : PRESS
+      } ${VARIANT[props.variant ?? "ghost"]} ${SIZE[props.size ?? "md"]} ${props.class ?? ""}`}
     >
       {props.children}
     </BaseButton>

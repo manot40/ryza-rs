@@ -56,7 +56,8 @@ export function ModePopover() {
   return (
     <Popover
       open={modePopoverOpen()}
-      onOpenChange={(open) => modePopoverOpen.set(open)}
+      offset={4}
+      align="end"
       placement="top"
       testID="mode-popover"
       trigger={
@@ -64,27 +65,29 @@ export function ModePopover() {
           testID="mode-trigger"
           variant="outline"
           size="sm"
-          class="h-7 gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 text-[10px] text-slate-200 hover:bg-black/75 active:bg-black/75"
+          class="h-7 gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 text-slate-200 hover:bg-black/75 active:bg-black/75"
           style={GLASS}
           accessibilityLabel={t("talk.change_mode")}
         >
           <Icon
             name={MODE_ICONS[mode()]}
-            size={12}
+            size={14}
             color={modePopoverOpen() ? "gold" : "foreground"}
           />
-          <Text class="text-[10px] font-medium text-slate-200">
+          <Text class="text-xs font-medium text-slate-200">
             {modeLabel(mode())}
           </Text>
           <View
+            class="transition-transform duration-200 ease-out"
             style={{ rotate: modePopoverOpen() ? "180deg" : "0deg" }}
           >
-            <Icon name="chevron-down" size={10} color="muted-foreground" />
+            <Icon name="chevron-down" size={12} color="muted-foreground" />
           </View>
         </Button>
       }
+      onOpenChange={(e) => modePopoverOpen.set(e.open)}
     >
-      <Text class="px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+      <Text class="px-2 py-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
         {t("talk.mode")}
       </Text>
       {MODES.map((entry) => (
@@ -104,18 +107,18 @@ export function ModePopover() {
         >
           <Icon
             name={MODE_ICONS[entry]}
-            size={12}
+            size={14}
             color={mode() === entry ? "gold" : "muted-foreground"}
           />
           <View class="min-w-0 flex-1 gap-0.5">
             <Text
-              class={`text-[10.5px] font-medium ${
+              class={`text-xs font-medium ${
                 mode() === entry ? "text-gold" : "text-slate-100"
               }`}
             >
               {modeLabel(entry)}
             </Text>
-            <Text class="line-clamp-1 text-[9px] text-slate-400">
+            <Text class="line-clamp-1 text-xs text-slate-400">
               {MODE_DESC[entry]()}
             </Text>
           </View>
@@ -126,7 +129,7 @@ export function ModePopover() {
       ))}
       <View class="my-1 h-px bg-white/10" />
       <View class="gap-1 px-1 py-0.5">
-        <Text class="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+        <Text class="text-xs mb-1 font-semibold uppercase tracking-wider text-slate-400">
           {t("modesheet.output_style")}
         </Text>
         <View class="flex-row gap-1">
@@ -140,7 +143,7 @@ export function ModePopover() {
               void RyzaRpg.setStyle("voice").catch(toastRejection);
             }}
           >
-            <Text class="text-[10px]">{t("modesheet.voice")}</Text>
+            <Text class="text-xs">{t("modesheet.voice")}</Text>
           </Button>
           <Button
             testID="style-option-text"
@@ -152,7 +155,7 @@ export function ModePopover() {
               void RyzaRpg.setStyle("text").catch(toastRejection);
             }}
           >
-            <Text class="text-[10px]">{t("modesheet.text_only")}</Text>
+            <Text class="text-xs">{t("modesheet.text_only")}</Text>
           </Button>
         </View>
       </View>
