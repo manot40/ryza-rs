@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use nsh_core::prelude::*;
-use shared::{AssetStore, FsAssetStore, LipSyncBus, TimeOfDay};
+use shared::{AssetStore, LipSyncBus, TimeOfDay};
 
 use self::capture::MicLevelMeter;
 
@@ -162,9 +162,8 @@ static SCENE_AUDIO: OnceLock<Mutex<SceneAudioState>> = OnceLock::new();
 static BGM_GEN: AtomicU64 = AtomicU64::new(0);
 static AMBIENT_GEN: AtomicU64 = AtomicU64::new(0);
 
-fn scene_audio_store() -> Arc<FsAssetStore> {
-    static STORE: OnceLock<Arc<FsAssetStore>> = OnceLock::new();
-    Arc::clone(STORE.get_or_init(|| Arc::new(FsAssetStore::new(FsAssetStore::discover()))))
+fn scene_audio_store() -> Arc<dyn AssetStore> {
+    shared::default_asset_store()
 }
 
 fn sync_scene_audio_inner(route: AudioRoute, stage_id: &str, tod: TimeOfDay) {

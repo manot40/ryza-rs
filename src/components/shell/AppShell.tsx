@@ -97,6 +97,9 @@ export function AppShell() {
         interactive={stage.state().interactive}
         maxFps={stageMaxFps(config().maxFps)}
         onVariantMiss={announceVariantMiss}
+        onError={(event) => {
+          console.error('[AvatarStage]', event.message);
+        }}
         onTapZone={(event) => {
           void RyzaRpg.playSfx('touch_start');
           void RyzaRpg.playTapVoice(event.overlay ?? '');

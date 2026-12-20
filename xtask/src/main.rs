@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 
 fn usage() -> &'static str {
-    "usage:\n  cargo xtask import-legacy --from <legacy-dir> [--assets <dir>] [--force]\n  cargo xtask migrate-locales --from <legacy-dir> [--out <locales-dir>] [--game-content-out <path>]\n  cargo xtask push-assets-android [--assets <dir>] [--package <android-id>]\n  cargo xtask package --target <windows|macos|linux|android>\n  cargo xtask check-nsh"
+    "usage:\n  cargo xtask import-legacy --from <legacy-dir> [--assets <dir>] [--force]\n  cargo xtask migrate-locales --from <legacy-dir> [--out <locales-dir>] [--game-content-out <path>]\n  cargo xtask push-assets-android [--assets <dir>] [--package <android-id>] [--serial <adb-serial>]\n  cargo xtask package --target <windows|macos|linux|android> [--abi <abi>] [--assets <dir>] [--out <dir>] [--keystore <path> --key-alias <alias>] [--skip-build]\n  cargo xtask check-nsh"
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
@@ -57,7 +57,8 @@ fn run() -> Result<()> {
                 .map_or_else(|| PathBuf::from(".assets"), PathBuf::from);
             let package =
                 flag_value(&args, "--package").unwrap_or_else(|| "dev.manot40.ryzaai".to_owned());
-            android_dev::run(&assets, &package)
+            let serial = flag_value(&args, "--serial").or_else(|| flag_value(&args, "-s"));
+            android_dev::run(&assets, &package, serial.as_deref())
         }
         "package" => package::run(&args),
         "check-nsh" => check_nsh::run(),

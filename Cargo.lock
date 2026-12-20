@@ -2458,6 +2458,7 @@ dependencies = [
  "serde",
  "tempfile",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -3729,6 +3730,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde_json",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

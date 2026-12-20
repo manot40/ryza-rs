@@ -8,6 +8,10 @@ description = "ryza-rs pure-Rust tooling: import-legacy, migrate-locales, push-a
 [dependencies]
 anyhow = "1.0"
 serde_json = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

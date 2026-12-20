@@ -7,6 +7,8 @@ pub mod asset_store;
 pub mod lipsync_bus;
 pub mod types;
 
-pub use asset_store::{AssetError, AssetResult, AssetStore, FsAssetStore};
+pub use asset_store::{
+    ApkAssetStore, AssetError, AssetResult, AssetStore, FsAssetStore, default_asset_store,
+};
 pub use lipsync_bus::{Envelope, LipSyncBus, LipSyncLevel};
 pub use types::{AtlasVariant, Attitude, Emotion, HOME_STAGE, StageId, TimeOfDay};

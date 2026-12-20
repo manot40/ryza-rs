@@ -1046,14 +1046,14 @@ impl RyzaSettings {
         }
         let text = default_sample(&settings.voice.lang).to_owned();
         let lang = crate::talk::speech_lang(&settings);
-        let assets = shared::FsAssetStore::new(shared::FsAssetStore::discover());
+        let assets = shared::default_asset_store();
         let prepared = crate::tts::prepare_tts_request(
             &settings.tts,
             &text,
             &lang,
             &settings.state.mode,
             None,
-            Some(&assets),
+            Some(assets.as_ref()),
         )
         .map_err(|error| error.to_string())?;
         let control = crate::talk::mixer_control().ok_or_else(|| "tts-unavailable".to_owned())?;

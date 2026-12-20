@@ -28,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 
 use nsh_core::prelude::*;
 use serde::Deserialize;
-use shared::{AssetStore, FsAssetStore, HOME_STAGE, TimeOfDay};
+use shared::{AssetStore, HOME_STAGE, TimeOfDay};
 use thiserror::Error;
 
 use crate::SaveSnapshot;
@@ -1175,10 +1175,10 @@ struct SkinRow {
 fn skin_rows() -> &'static [SkinRow] {
     static ROWS: OnceLock<Vec<SkinRow>> = OnceLock::new();
     ROWS.get_or_init(|| {
-        let path = FsAssetStore::discover().join("_index/skins.json");
-        std::fs::read_to_string(path)
+        shared::default_asset_store()
+            .read("_index/skins.json")
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     })
 }
@@ -1262,9 +1262,8 @@ fn builtin_skins() -> Vec<SkinInfo> {
 
 // --- Celebration audio -------------------------------------------------------------
 
-fn asset_store() -> Arc<FsAssetStore> {
-    static STORE: OnceLock<Arc<FsAssetStore>> = OnceLock::new();
-    Arc::clone(STORE.get_or_init(|| Arc::new(FsAssetStore::new(FsAssetStore::discover()))))
+fn asset_store() -> Arc<dyn AssetStore> {
+    shared::default_asset_store()
 }
 
 fn voice_bank() -> Option<&'static VoiceBank> {

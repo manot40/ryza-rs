@@ -91,15 +91,15 @@ fn dev_data_dir_from(env_value: Option<&str>) -> PathBuf {
     }
 }
 
-/// The rig source a stage uses: the bundled pack under `assets` (or the discovered dev
-/// `.assets/`), plus imported outfits when the app's data dir is known.
+/// The rig source a stage uses: the bundled pack under `assets` (or the default
+/// asset store — `base.apk` on packaged Android, else discovered dev `.assets/`),
+/// plus imported outfits when the app's data dir is known.
 pub(crate) fn rig_source_at(assets: Option<&Path>, max_dim: Option<u32>) -> AssetRigSource {
-    let root = assets.map_or_else(shared::FsAssetStore::discover, Path::to_path_buf);
-    AssetRigSource::new(
-        Arc::new(shared::FsAssetStore::new(root)),
-        DATA_DIR.get().map(CrfStore::in_data_dir),
-        max_dim,
-    )
+    let store: Arc<dyn shared::AssetStore> = match assets {
+        Some(path) => Arc::new(shared::FsAssetStore::new(path)),
+        None => shared::default_asset_store(),
+    };
+    AssetRigSource::new(store, DATA_DIR.get().map(CrfStore::in_data_dir), max_dim)
 }
 
 /// [`rig_source_at`] with the discovered asset root and optional low-RAM Android cap.

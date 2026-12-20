@@ -782,10 +782,10 @@ fn world_hierarchy() -> Option<&'static WorldHierarchy> {
     static WORLD: OnceLock<Option<WorldHierarchy>> = OnceLock::new();
     WORLD
         .get_or_init(|| {
-            let path = shared::FsAssetStore::discover().join("_index/world_hierarchy.json");
-            std::fs::read_to_string(&path)
+            shared::default_asset_store()
+                .read("_index/world_hierarchy.json")
                 .ok()
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         })
         .as_ref()
 }
@@ -1557,10 +1557,10 @@ pub(crate) fn localize_canonical(locale: &str, canonical: &str) -> String {
 fn game_content_catalog() -> &'static Option<serde_json::Value> {
     static CATALOG: OnceLock<Option<serde_json::Value>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let path = shared::FsAssetStore::discover().join("data/game-content.json");
-        std::fs::read_to_string(&path)
+        shared::default_asset_store()
+            .read("data/game-content.json")
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     })
 }
 
