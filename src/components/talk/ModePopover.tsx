@@ -1,6 +1,7 @@
 // The conversation-mode picker in the dialogue box header (replaces the old
 // mode sheet): the mode rows and voice/text output-style switch, persisted
 // through `RyzaRpg` and read back from the shell/config signals.
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { RyzaRpg } from 'core';
 import { t } from '../../i18n';
@@ -86,18 +87,19 @@ export function ModePopover() {
           testID={`mode-option-${entry}`}
           variant="ghost"
           selected={mode() === entry}
-          class={`h-auto w-full justify-start gap-2 rounded-xl px-2 py-1.5 ${
+          class={cn(
+            'h-auto w-full justify-start gap-2 rounded-xl px-2 py-1.5',
             mode() === entry
               ? 'border border-gold/40 bg-gold/15'
               : 'border border-transparent hover:bg-white/10 active:bg-white/10'
-          }`}
+          )}
           onPress={() => {
             void RyzaRpg.setMode(entry).catch(toastRejection);
             modePopoverOpen.set(false);
           }}>
           <Icon name={MODE_ICONS[entry]} size={14} color={mode() === entry ? 'gold' : 'muted-foreground'} />
           <View class="min-w-0 flex-1 gap-0.5">
-            <Text class={`text-xs font-medium ${mode() === entry ? 'text-gold' : 'text-slate-100'}`}>
+            <Text class={cn('text-xs font-medium', mode() === entry ? 'text-gold' : 'text-slate-100')}>
               {modeLabel(entry)}
             </Text>
             <Text class="line-clamp-1 text-xs text-slate-400">{MODE_DESC[entry]()}</Text>

@@ -7,10 +7,15 @@
   "appearance": "dark",
   "theme": "theme.json",
   "rust": ["ext/core", "ext/avatar"],
+  "resolve": {
+    "alias": {
+      "cn": "./node_modules/cn/dist/index.js"
+    }
+  },
   "window": {
     "title": "Ryza AI",
-    "defaultSize": { "width": 468, "height": 768 },
-    "minSize": { "width": 390, "height": 640 }
+    "defaultSize": { "width": 468, "height": 845 },
+    "minSize": { "width": 390, "height": 704 }
   },
   "android": {
     "targetSdk": 35,

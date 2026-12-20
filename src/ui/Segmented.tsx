@@ -1,5 +1,6 @@
 // A short row of mutually exclusive choices (view sections, filters):
 // `nsh/base`'s Tabs/Tab (roles, arrow keys) with a sliding pill indicator.
+import { cn } from 'cn';
 import { Scroll, Text } from 'nsh';
 import { Tab, Tabs } from 'nsh/base';
 
@@ -35,13 +36,15 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
             testID={option().testID}
             selected={option().value === props.value}
             onPress={() => props.onChange(option().value)}
-            class={`h-8 items-center justify-center rounded-(--radius) focus-visible:border-ring ${
+            class={cn(
+              'h-8 items-center justify-center rounded-(--radius) focus-visible:border-ring',
               props.scrollable ? 'shrink-0 px-3' : 'flex-1 px-2'
-            }`}>
+            )}>
             <Text
-              class={`text-xs font-medium ${
+              class={cn(
+                'text-xs font-medium',
                 option().value === props.value ? 'text-primary-foreground' : 'text-muted-foreground'
-              }`}>
+              )}>
               {option().label}
             </Text>
           </Tab>

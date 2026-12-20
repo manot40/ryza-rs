@@ -4,6 +4,7 @@
 // reasoning/reward/failure lines, the mode chip + chat-log button and the slim
 // composer. It stays mounted across route switches; a turn stays in flight
 // through `TalkLoop` even while a sheet is open over it.
+import { cn } from 'cn';
 import {
   cleanup,
   computed,
@@ -338,7 +339,10 @@ export function DialogueBox(props: DialogueBoxProps) {
                       accessibilityLabel={t('talkview.message_0', {
                         p0: dotStart() + at() + 1,
                       })}
-                      class={`h-1.5 rounded-full p-0 ${dotStart() + at() === index() ? 'w-4 bg-gold!' : 'w-1.5 bg-white/25 hover:bg-white/50'}`}
+                      class={cn(
+                        'h-1.5 rounded-full p-0',
+                        dotStart() + at() === index() ? 'w-4 bg-gold!' : 'w-1.5 bg-white/25 hover:bg-white/50'
+                      )}
                       onPress={() => pick(dotStart() + at())}
                     />
                   )}

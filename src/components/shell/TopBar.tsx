@@ -1,5 +1,6 @@
 // Top-left HUD row: hamburger, location, time of day, stamina and (on wide)
 // gold. Its empty space passes taps straight through to the avatar stage.
+import { cn } from 'cn';
 import { Text, View, windowSize } from 'nsh';
 import { t } from '../../i18n';
 import { shell } from '../../state/game-loop';
@@ -41,7 +42,7 @@ export function TopBar() {
         size="sm"
         testID="location-chip"
         accessibilityLabel={t('shell.location')}
-        class={`${CHIP} max-w-28`}
+        class={cn(CHIP, 'max-w-28')}
         style={GLASS}
         onPress={() => setView('world')}>
         <Icon name="map-pin" size={ICON_SIZE} color="gold" />

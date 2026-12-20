@@ -2,6 +2,7 @@
 // add/edit form (time, weekdays, greeting type, voice style, snooze, vibrate),
 // enable toggles and delete. While open, a foreground checker shows the alarm
 // overlay when an enabled alarm fires.
+import { cn } from 'cn';
 import { signal, Text, View } from 'nsh';
 import { RyzaJournal, type AlarmInput, type AlarmItemSnapshot } from 'core';
 import { t } from '../i18n';
@@ -150,7 +151,10 @@ export function AlarmView() {
         {(item) => (
           <View
             testID={`alarm-${item().id}`}
-            class={`flex-row items-center gap-2 rounded-(--radius) border border-border p-2 ${item().enabled ? '' : 'opacity-60'}`}>
+            class={cn(
+              'flex-row items-center gap-2 rounded-(--radius) border border-border p-2',
+              !item().enabled && 'opacity-60'
+            )}>
             <View class="flex-1 gap-0.5">
               <Text class="text-lg font-semibold text-card-foreground">{item().time}</Text>
               <Text class="text-xs text-muted-foreground">{`${typeLabel(item().alarmType)} · ${daysText(item().days)}`}</Text>

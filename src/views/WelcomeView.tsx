@@ -1,6 +1,7 @@
 // Route `"welcome"` (legacy `WelcomeView.svelte`): the Day 0/3/5 mission
 // groups with their activity progress and claims, and the milestone checklist
 // with shortcuts to the screen that completes each step.
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { RyzaRpg, type WelcomeBoard } from 'core';
 import { t } from '../i18n';
@@ -75,7 +76,7 @@ export function WelcomeView() {
           {(group) => (
             <View
               testID={`welcome-group-${group().step}`}
-              class={`gap-2 rounded-(--radius) border border-border p-3 ${group().open ? '' : 'opacity-60'}`}>
+              class={cn('gap-2 rounded-(--radius) border border-border p-3', !group().open && 'opacity-60')}>
               <View class="flex-row items-center gap-2">
                 <Icon
                   name={group().open ? 'gift' : 'lock'}

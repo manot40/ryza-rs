@@ -11,7 +11,7 @@ import { pillMotion, showHud } from './hud';
 export function PhotoModePill() {
   return (
     <View
-      class="absolute inset-x-0 top-4 items-center pb-[calc(env(safe-area-inset-bottom))]"
+      class="absolute inset-x-0 top-2 items-center pb-[calc(env(safe-area-inset-top)+14px)]"
       style={{ pointerEvents: 'box-none' }}>
       <Button
         testID="photo-pill"
@@ -26,7 +26,7 @@ export function PhotoModePill() {
             0,
             pillMotion.interpolate({
               inputRange: [0, 1],
-              outputRange: [16, 0],
+              outputRange: [0, 16],
             }),
           ],
         }}

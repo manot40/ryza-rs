@@ -1,5 +1,6 @@
 // One overlay navigation sidebar for every width: every view, then the
 // Inventory and Language quick sheets. `setView`/`openSheet` close it.
+import { cn } from 'cn';
 import { Scroll, Text, View } from 'nsh';
 import { t } from '../../i18n';
 import { activeView, openSheet, setView, sidebarOpen, VIEWS } from '../../state/views';
@@ -27,7 +28,7 @@ export function Sidebar() {
             testID={`sidebar-${view}`}
             selected={activeView() === view}
             accessibilityLabel={NAV[view].label()}
-            class={`${ROW}${activeView() === view ? ' bg-white/10' : ''}`}
+            class={cn(ROW, activeView() === view && 'bg-white/10')}
             onPress={() => setView(view)}>
             <Icon
               name={NAV[view].icon}

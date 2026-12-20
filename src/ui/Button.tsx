@@ -3,24 +3,35 @@
 // Features pick a `variant` and `size`; they never restyle it.
 import type { JSX, StyleProp, ViewStyle } from 'nsh';
 import { Button as BaseButton } from 'nsh/base';
+import { cva, type VariantProps } from '../libs/cva';
 import { PRESS, PRESS_ICON } from './motion';
 
-export type ButtonVariant = 'default' | 'secondary' | 'outline' | 'ghost' | 'destructive';
-export type ButtonSize = 'sm' | 'md' | 'icon';
+const buttonVariants = cva(
+  'flex-row items-center justify-center rounded-full focus-visible:border-ring disabled:opacity-50',
+  {
+    variants: {
+      variant: {
+        default: 'bg-primary text-primary-foreground active:opacity-90',
+        secondary: 'bg-secondary text-secondary-foreground active:opacity-90',
+        outline: 'border border-border bg-card text-card-foreground hover:bg-muted active:bg-muted',
+        ghost: 'text-foreground hover:bg-muted active:bg-muted selected:bg-sidebar-accent',
+        destructive: 'bg-destructive text-destructive-foreground active:opacity-90',
+      },
+      size: {
+        sm: ['h-7 gap-1.5 px-2.5', PRESS],
+        md: ['h-11 gap-2 px-4', PRESS],
+        icon: ['size-10 shrink-0', PRESS_ICON],
+      },
+    },
+    defaultVariants: {
+      variant: 'ghost',
+      size: 'md',
+    },
+  }
+);
 
-const VARIANT: Record<ButtonVariant, string> = {
-  default: 'bg-primary text-primary-foreground active:opacity-90',
-  secondary: 'bg-secondary text-secondary-foreground active:opacity-90',
-  outline: 'border border-border bg-card text-card-foreground hover:bg-muted active:bg-muted',
-  ghost: 'text-foreground hover:bg-muted active:bg-muted selected:bg-sidebar-accent',
-  destructive: 'bg-destructive text-destructive-foreground active:opacity-90',
-};
-
-const SIZE: Record<ButtonSize, string> = {
-  sm: 'h-7 gap-1.5 px-2.5',
-  md: 'h-11 gap-2 px-4',
-  icon: 'size-10 shrink-0',
-};
+export type ButtonVariant = NonNullable<VariantProps<typeof buttonVariants>['variant']>;
+export type ButtonSize = NonNullable<VariantProps<typeof buttonVariants>['size']>;
 
 export interface ButtonProps {
   variant?: ButtonVariant;
@@ -49,9 +60,7 @@ export function Button(props: ButtonProps) {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
       onPress={() => props.onPress?.()}
-      class={`flex-row items-center justify-center rounded-full focus-visible:border-ring disabled:opacity-50 ${
-        props.size === 'icon' ? PRESS_ICON : PRESS
-      } ${VARIANT[props.variant ?? 'ghost']} ${SIZE[props.size ?? 'md']} ${props.class ?? ''}`}>
+      class={buttonVariants({ variant: props.variant, size: props.size, class: props.class })}>
       {props.children}
     </BaseButton>
   );

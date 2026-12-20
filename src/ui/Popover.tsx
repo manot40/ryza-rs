@@ -4,6 +4,7 @@
 // from the trigger's side) and leaves the same way.
 import { View } from 'nsh';
 import { Popover as BasePopover, type PopoverProps as BasePopoverProps } from 'nsh/base';
+import { cva } from '../libs/cva';
 
 const POPUP =
   'w-52 rounded-2xl border border-white/15 bg-popover p-1.5 transition duration-200 ease-out motion-reduce:transition-none';
@@ -11,16 +12,19 @@ const POPUP =
 type Side = NonNullable<BasePopoverProps['placement']>;
 
 /** Where the popup starts and ends: slid back toward its trigger. */
-const SLIDE: Record<Side, string> = {
-  top: 'translate-y-1.5',
-  bottom: '-translate-y-1.5',
-  left: 'translate-x-1.5',
-  right: '-translate-x-1.5',
-};
-
-function hiddenClass(placement: Side): string {
-  return `opacity-0 scale-95 ${SLIDE[placement]}`;
-}
+const popoverHiddenVariants = cva('opacity-0 scale-95', {
+  variants: {
+    placement: {
+      top: 'translate-y-1.5',
+      bottom: '-translate-y-1.5',
+      left: 'translate-x-1.5',
+      right: '-translate-x-1.5',
+    },
+  },
+  defaultVariants: {
+    placement: 'top',
+  },
+});
 
 interface PopoverProps extends BasePopoverProps {
   /** The test id of the popup content (present only while open). */
@@ -33,8 +37,8 @@ export function Popover(props: PopoverProps) {
   return (
     <BasePopover
       popupClass={POPUP}
-      popupStartingClass={hiddenClass(placement())}
-      popupEndingClass={hiddenClass(placement())}
+      popupStartingClass={popoverHiddenVariants({ placement: placement() })}
+      popupEndingClass={popoverHiddenVariants({ placement: placement() })}
       {...props}
       // The test id belongs to the popup content only (present while open).
       testID={undefined}

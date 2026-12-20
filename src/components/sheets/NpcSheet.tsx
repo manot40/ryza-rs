@@ -2,6 +2,7 @@
 // world view's guest badges for that stage (with the tapped guest highlighted),
 // or from elsewhere for the current stage. Guest placement is Rust's
 // deterministic `(npc, day)` roll, so this is a live query of the world map.
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { RyzaRpg, type StageInfo } from 'core';
 import { t } from '../../i18n';
@@ -58,13 +59,14 @@ export function NpcSheet(props: { onClose: () => void }) {
             {(guest) => (
               <View
                 testID={`npc-${guest().id}`}
-                class={`gap-1 rounded-(--radius) border p-2.5 ${
+                class={cn(
+                  'gap-1 rounded-(--radius) border p-2.5',
                   activeNpc()?.npcId === guest().id ? 'border-ring bg-muted' : 'border-border'
-                }`}>
+                )}>
                 <View class="flex-row items-center gap-2">
                   <Icon name="users" size={16} color={guest().met ? 'leaf' : 'muted-foreground'} />
                   <Text class="flex-1 text-sm font-semibold text-card-foreground">{guest().name}</Text>
-                  <Text class={`text-xs ${guest().met ? 'text-leaf' : 'text-muted-foreground'}`}>
+                  <Text class={cn('text-xs', guest().met ? 'text-leaf' : 'text-muted-foreground')}>
                     {guest().met ? t('sheet.met') : t('npcsheet.unmet')}
                   </Text>
                 </View>

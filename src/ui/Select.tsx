@@ -1,5 +1,6 @@
 // Searchable dropdown / sheet picker over `nsh/base`'s `Select` (popover on
 // desktop, bottom sheet on mobile; full keyboard navigation & typeahead).
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { Select as BaseSelect, type SelectItem } from 'nsh/base';
 import { Icon } from './Icon';
@@ -65,7 +66,10 @@ export function Select(props: SelectProps) {
       trigger={
         <View class="h-9 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5">
           <Text
-            class={`line-clamp-1 flex-1 text-xs ${selectedTitle() ? 'text-foreground' : 'text-muted-foreground'}`}>
+            class={cn(
+              'line-clamp-1 flex-1 text-xs',
+              selectedTitle() ? 'text-foreground' : 'text-muted-foreground'
+            )}>
             {selectedTitle() || props.placeholder || ''}
           </Text>
           <Icon name="chevron-down" size={14} color="muted-foreground" />

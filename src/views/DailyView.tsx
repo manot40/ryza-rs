@@ -1,5 +1,6 @@
 // Route `"daily"` (legacy `DailyView.svelte`): the 7-day login calendar with
 // the streak, claimed / today / upcoming cells, and today's claim.
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { RyzaRpg, type DailyBoard } from 'core';
 import { t } from '../i18n';
@@ -54,9 +55,11 @@ export function DailyView() {
           {(day) => (
             <View
               testID={`daily-day-${day().day}`}
-              class={`w-[30%] grow gap-1 rounded-(--radius) border p-2 ${
-                day().today ? 'border-ring bg-muted' : 'border-border'
-              } ${day().claimed && !day().today ? 'opacity-60' : ''}`}>
+              class={cn(
+                'w-[30%] grow gap-1 rounded-(--radius) border p-2',
+                day().today ? 'border-ring bg-muted' : 'border-border',
+                day().claimed && !day().today && 'opacity-60'
+              )}>
               <Text class="text-xs font-semibold text-gold">{t('dailyview.day_0', { p0: day().day })}</Text>
               <Text class="text-xs text-card-foreground">{dailyRewardText(day())}</Text>
               <If when={day().claimed}>

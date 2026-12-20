@@ -1,6 +1,7 @@
 // Route `"memory"` (legacy `MemoryView.svelte`): working memory (session and
 // summary cards) and long-term memory (digest and episodic entries) with
 // edit, add, pin (importance 5), retire and delete.
+import { cn } from 'cn';
 import { signal, Text, View } from 'nsh';
 import { RyzaJournal, type LongMemEntrySnapshot, type MemoryCardSnapshot } from 'core';
 import { t } from '../i18n';
@@ -73,7 +74,7 @@ function EntryRow(props: { entry: LongMemEntrySnapshot; onEdit: () => void }) {
   return (
     <View
       testID={`longmem-entry-${entry().id}`}
-      class={`gap-1 rounded-(--radius) border border-border p-2 ${retired() ? 'opacity-60' : ''}`}>
+      class={cn('gap-1 rounded-(--radius) border border-border p-2', retired() && 'opacity-60')}>
       <Text class="text-sm text-card-foreground">{entry().summary}</Text>
       <View class="flex-row items-center gap-1">
         <Text class="flex-1 text-xs text-muted-foreground">

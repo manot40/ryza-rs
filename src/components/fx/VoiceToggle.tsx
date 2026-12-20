@@ -5,6 +5,7 @@
 // JS turn per frame. The binding lives only while listening: a bound value is
 // written every frame, which keeps the engine from ever going quiet (idle CPU in
 // the app, and a 2 s settle timeout on every headless `nsh test` step).
+import { cn } from 'cn';
 import { cleanup, createAnimatedValue, signal, View, type AnimatedValue } from 'nsh';
 import { RyzaAudio } from 'core';
 import { t } from '../../i18n';
@@ -126,7 +127,7 @@ export function VoiceToggle(props: VoiceToggleProps) {
   };
 
   return (
-    <View class={`size-10 items-center justify-center ${props.class ?? ''}`.trim()}>
+    <View class={cn('size-10 items-center justify-center', props.class)}>
       <View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: 'none' }}>
         <View
           class="size-9 rounded-full bg-primary"

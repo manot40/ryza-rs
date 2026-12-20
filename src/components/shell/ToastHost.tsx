@@ -1,5 +1,6 @@
 // Renders `toastQueue()` in a `ToastStack` over the topmost layer (`TopLayerFx`). Its empty area passes
 // taps through to the stage.
+import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { Toast, ToastStack } from 'nsh/base';
 import { t } from '../../i18n';
@@ -27,7 +28,10 @@ export function ToastHost() {
               onDismissRequest={() => toast.dismiss(entry().id)}
               class="w-full flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover py-2 pl-4 pr-1 shadow-lg transition duration-200 ease-out">
               <Text
-                class={`flex-1 text-sm ${toastValue(entry()).isError ? 'text-destructive' : 'text-popover-foreground'}`}>
+                class={cn(
+                  'flex-1 text-sm',
+                  toastValue(entry()).isError ? 'text-destructive' : 'text-popover-foreground'
+                )}>
                 {toastValue(entry()).message}
               </Text>
               <Button

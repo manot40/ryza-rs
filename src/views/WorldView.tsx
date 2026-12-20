@@ -1,6 +1,7 @@
 // The fields and stages of one area (legacy `WorldView.svelte` list mode):
 // today's guests per stage (deterministic `(npc, day)` placement from Rust),
 // the stamina a trip costs, travel, and sleeping at home.
+import { cn } from 'cn';
 import { Text, View, type Accessor } from 'nsh';
 import { RyzaRpg, type GuestInfo, type StageInfo, type WorldMapInfo } from 'core';
 import { t } from '../i18n';
@@ -75,7 +76,10 @@ export function WorldView(props: WorldViewProps) {
               {(stage) => (
                 <View
                   testID={`stage-${stage().id}`}
-                  class={`gap-1.5 rounded-(--radius) border p-2 ${stage().current ? 'border-ring bg-muted' : 'border-border'}`}>
+                  class={cn(
+                    'gap-1.5 rounded-(--radius) border p-2',
+                    stage().current ? 'border-ring bg-muted' : 'border-border'
+                  )}>
                   <View class="flex-row items-center gap-2">
                     <Icon
                       name={stage().current ? 'map-pin' : 'map'}

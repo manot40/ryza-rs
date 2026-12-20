@@ -2,6 +2,7 @@
 // index plus user-imported `.crf` outfits (import via the system file picker,
 // delete behind a confirmation), equipping through `RyzaCore.setSkin`, and the
 // live alternate-texture toggle. The stage above stays the one `AppShell` owns.
+import { cn } from 'cn';
 import { Picker, signal, Text, View, type JSX } from 'nsh';
 import { RyzaCore, RyzaRpg } from 'core';
 import { RyzaAvatar, type CrfOutfit } from 'avatar';
@@ -44,7 +45,10 @@ function OutfitCard(props: {
   return (
     <View
       testID={`outfit-${props.id}`}
-      class={`w-[47%] grow gap-1.5 rounded-(--radius) border p-2 ${equipped() ? 'border-ring bg-muted' : 'border-border'}`}>
+      class={cn(
+        'w-[47%] grow gap-1.5 rounded-(--radius) border p-2',
+        equipped() ? 'border-ring bg-muted' : 'border-border'
+      )}>
       <View class="flex-row items-center gap-1">
         <Icon name="shirt" size={14} color={equipped() ? 'gold' : 'muted-foreground'} />
         <Text class="flex-1 text-xs font-semibold text-card-foreground">{props.label}</Text>
