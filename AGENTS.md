@@ -68,8 +68,8 @@ comment, never a blanket `#[allow]`.
 Compare against this list before blaming a change. Update it in place (replace superseded counts/status rather than appending phase logs).
 
 - **Verified baseline (Phases 1–4.4b landed):**
-  - `cargo test --workspace --no-fail-fast`: **693 passed** (+4 `#[ignore]` real-`.assets/` tests).
-  - `nsh test`: **759 tests — 755 passed, 0 failed, 4 skipped** (~44 s; TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
+  - `cargo test --workspace --no-fail-fast`: **695 passed** (+4 `#[ignore]` real-`.assets/` tests).
+  - `nsh test`: **761 tests — 757 passed, 0 failed, 4 skipped** (~49 s; TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
   - `cargo clippy --workspace --all-targets --all-features --locked`: **1 pre-existing deny error** (`collapsible_if` at `ext/core/src/tts/mod.rs:1331` on newer toolchains; untouched), ~145–190 advisory `pedantic` warnings (`avatar`: 0).
   - `nsh check` / `nsh build`: clean on NSH `0.10.1` (1 pre-existing `core` dead-code warning: `audio::mixer::create_mixer` in tests).
   - **Known noise / flakiness:** `nsh-base 0.10` logs debug-only `warn a signal was written in a component body` in `Toast` (`announce_once` when `accessibilityLabel` is set — keep the label for screen readers) and `Tab` (`Segmented`); upstream and harmless.

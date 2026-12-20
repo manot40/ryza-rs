@@ -49,8 +49,6 @@ pub struct CueHint {
     pub prompt_section: String,
 }
 
-const IRODORI_EMOJI_CHARS: &[char] = &['😊', '😆', '😏', '😳', '🥰', '😢', '😭', '😠'];
-
 const IRODORI_VOCAB: &[&str] = &["😊", "😆", "😏", "😳", "🥰", "😢", "😭", "😠"];
 
 const HIGGS_VOCAB: &[&str] = &[
@@ -351,7 +349,8 @@ pub fn strip_cues(text: &str) -> String {
             }
         }
         if let Some(ch) = rest.chars().next() {
-            if !IRODORI_EMOJI_CHARS.contains(&ch) {
+            let mut buf = [0_u8; 4];
+            if !IRODORI_VOCAB.contains(&&*ch.encode_utf8(&mut buf)) {
                 out.push(ch);
             }
             i += ch.len_utf8();

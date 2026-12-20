@@ -774,7 +774,7 @@ fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
 /// The speech pipeline of the turn currently speaking.
 struct ActiveSpeech {
     turn_id: String,
-    sentences: mpsc::UnboundedSender<TtsSentence>,
+    sentences: Option<mpsc::UnboundedSender<TtsSentence>>,
     cancel: CancellationToken,
     sink: Arc<dyn VoiceSink>,
 }
@@ -804,6 +804,24 @@ fn stop_speech_slot(slot: &Mutex<Option<ActiveSpeech>>) {
 /// Cancels the active speech pipeline (if any) and silences the Voice bus.
 fn stop_active_speech() {
     stop_speech_slot(&ACTIVE_SPEECH);
+}
+
+fn close_speech_slot(slot: &Mutex<Option<ActiveSpeech>>, turn_id: &str) {
+    let mut guard = match slot.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(active) = guard.as_mut()
+        && active.turn_id == turn_id
+    {
+        active.sentences = None;
+    }
+}
+
+/// Closes the sentence channel of `turn_id` without cancelling playback, so
+/// queued and in-flight sentences drain, play, and report their clip digests.
+pub(crate) fn close_speech_input(turn_id: &str) {
+    close_speech_slot(&ACTIVE_SPEECH, turn_id);
 }
 
 thread_local! {
@@ -969,11 +987,16 @@ thread_local! {
 
 /// Writes `clips` onto history entry `reply_id` (persist + republish); logs on failure.
 fn store_voice_clips(reply_id: &str, clips: Vec<String>) {
-    if let Err(error) = crate::nsh_exports::transact(|stores| {
-        stores.session.attach_voice_clips(reply_id, clips);
-        Ok(())
+    match crate::nsh_exports::transact(|stores| {
+        Ok(stores.session.attach_voice_clips(reply_id, clips))
     }) {
-        tracing::warn!(%error, reply_id, "failed to attach voice clips to history entry");
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(reply_id, "failed to attach voice clips: unknown reply id");
+        }
+        Err(error) => {
+            tracing::warn!(%error, reply_id, "failed to attach voice clips to history entry");
+        }
     }
 }
 
@@ -1001,7 +1024,10 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         && current.turn_id == turn_id
         && !current.cancel.is_cancelled()
     {
-        return current.sentences.send(sentence).is_ok();
+        return current
+            .sentences
+            .as_ref()
+            .is_some_and(|tx| tx.send(sentence).is_ok());
     }
     if let Some(previous) = active.take() {
         previous.sink.stop_voice();
@@ -1042,7 +1068,7 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
     let accepted = tx.send(sentence).is_ok();
     *active = Some(ActiveSpeech {
         turn_id: turn_id.to_owned(),
-        sentences: tx,
+        sentences: Some(tx),
         cancel,
         sink,
     });
@@ -1123,6 +1149,9 @@ impl RyzaTalk {
             })
         {
             store_voice_clips(&reply, clips);
+        }
+        if !record.turn_id.is_empty() && record.completed {
+            close_speech_input(&record.turn_id);
         }
         if !ids.reply_id.is_empty()
             && !global::<crate::state::misc::WelcomeState>()
@@ -1206,10 +1235,9 @@ impl RyzaTalk {
                 };
                 let cancel = CancellationToken::new();
                 let sink = Arc::clone(&output.sink);
-                let (tx, _dropped_rx) = mpsc::unbounded_channel();
                 *lock_speech() = Some(ActiveSpeech {
                     turn_id,
-                    sentences: tx,
+                    sentences: None,
                     cancel: cancel.clone(),
                     sink,
                 });
@@ -1234,6 +1262,7 @@ impl RyzaTalk {
                         first = Some(accepted);
                     }
                 }
+                close_speech_input(&turn_id);
                 first.unwrap_or(false)
             }
         }
