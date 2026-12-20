@@ -23,14 +23,16 @@ const TITLE: Record<SheetKind, () => string> = {
 };
 
 export function QuickSheetHost() {
+  const title = () => {
+    const sheet = shownSheet();
+    return sheet ? TITLE[sheet]() : "";
+  };
   return (
     <Sheet
       testID="quick-sheet"
       open={activeSheet() !== null}
-      onOpenChange={(open) => {
-        if (!open) closeSheet();
-      }}
-      title={shownSheet() ? TITLE[shownSheet()!]() : ""}
+      onOpenChange={(open) => !open && closeSheet()}
+      title={title()}
     >
       <If when={shownSheet() === "status"}>
         <StatusSheet onClose={closeSheet} />

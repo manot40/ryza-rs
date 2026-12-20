@@ -11,12 +11,18 @@ import {
   setView,
   shownView,
   sidebarOpen,
+  chatLogOpen,
+  hudHidden,
+  modePopoverOpen,
 } from "../state/views";
 
 function resetViewsState(): void {
   closeView();
   closeSheet();
   sidebarOpen.set(false);
+  chatLogOpen.set(false);
+  hudHidden.set(false);
+  modePopoverOpen.set(false);
 }
 
 test("presented_keeps_the_last_kind_shown_after_close", () => {

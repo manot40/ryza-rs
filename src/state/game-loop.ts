@@ -1,6 +1,6 @@
-// App-level state. Persistent game/config state is owned by Rust
-// (`RyzaCore.shellState()`, a `Signal<ShellSnapshot>`); only strictly
-// ephemeral UI state (routes, sheets, overlays) lives in TSX signals here.
+// Game-loop state: Rust-bound snapshots. Persistent game/config state is owned
+// by Rust (`RyzaCore.shellState()`, a `Signal<ShellSnapshot>`); ephemeral UI
+// state (views, sheets, overlays, HUD) lives in `views.ts`.
 import { batch, effect, signal, untracked, type Accessor } from "nsh";
 import { availableLocales, setLocale } from "nsh/i18n";
 import {

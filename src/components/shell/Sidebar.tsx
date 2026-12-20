@@ -1,6 +1,6 @@
 // One overlay navigation sidebar for every width: every view, then the
 // Inventory and Language quick sheets. `setView`/`openSheet` close it.
-import { Text, View } from "nsh";
+import { Scroll, Text, View } from "nsh";
 import { t } from "../../i18n";
 import {
   activeView,
@@ -27,7 +27,8 @@ export function Sidebar() {
       onOpenChange={(open) => sidebarOpen.set(open)}
       title={t("shell.menu")}
     >
-      <View testID="sidebar" class="gap-1.5">
+      {/* Scrolls on short windows and large text so the last rows stay reachable. */}
+      <Scroll testID="sidebar" class="min-h-0 flex-1" contentClass="gap-1.5">
         {VIEWS.map((view) => (
           <Button
             testID={`sidebar-${view}`}
@@ -69,7 +70,7 @@ export function Sidebar() {
             {t("drawer.language")}
           </Text>
         </Button>
-      </View>
+      </Scroll>
       <TopLayerFx layer="sidebar" />
     </Sheet>
   );
