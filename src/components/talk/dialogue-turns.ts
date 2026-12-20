@@ -1,6 +1,7 @@
-// Pure pairing of persisted history (plus the in-flight live turn) into the
-// dialogue box's last-N turns. Each turn is one assistant reply and the user
-// prompt it answered; prompts without a reply are skipped.
+// Pure pairing of the active session's history (plus the in-flight live turn)
+// into the dialogue box's turns, and the window of turn dots shown for them.
+// Each turn is one assistant reply and the user prompt it answered; prompts
+// without a reply are skipped.
 import type { LiveTurn } from "../../loop/talk-loop";
 
 /** One reply turn shown in the dialogue box (oldest → newest in `dialogueTurns`). */
@@ -17,15 +18,17 @@ export interface DialogueTurn {
   live: boolean;
 }
 
+/** At most this many turn dots show; Back/Next still page through every turn. */
+export const MAX_TURN_DOTS = 5;
+
 /**
- * Pairs history replies with their prompts and appends the live turn, keeping
- * the last `limit` turns (oldest → newest). Entries the live turn has already
+ * Pairs history replies with their prompts and appends the live turn, every
+ * turn of the session (oldest → newest). Entries the live turn has already
  * recorded are hidden so the live turn and history never duplicate.
  */
 export function dialogueTurns(
   history: readonly { id: string; role: string; text: string }[],
   live: LiveTurn | null,
-  limit = 5,
 ): DialogueTurn[] {
   const hidden = new Set<string>();
   if (live?.recorded) {
@@ -58,5 +61,16 @@ export function dialogueTurns(
       live: true,
     });
   }
-  return turns.slice(-limit);
+  return turns;
+}
+
+/**
+ * The first turn index of the dot window (`[start, start + MAX_TURN_DOTS)`
+ * clipped to `total`): the shown turn sits as far right as it can while the
+ * window stays full, so the newest turn is the last dot and paging back
+ * slides the window once the shown turn passes its middle.
+ */
+export function dotWindowStart(index: number, total: number): number {
+  const half = Math.floor(MAX_TURN_DOTS / 2);
+  return Math.max(0, Math.min(index - half, total - MAX_TURN_DOTS));
 }

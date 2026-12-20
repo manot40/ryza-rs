@@ -495,6 +495,32 @@ test("a stream error shows the failure with a retry", async () => {
   });
 });
 
+test("back pages through the whole session while at most five dots show", async () => {
+  await withHarness(async (app) => {
+    await app.waitFor("id:talk-input");
+    // At least seven turns (earlier tests may have left history behind).
+    for (let i = 1; i <= 7; i += 1) {
+      await exchange(app, `prompt ${i}`, "id:probe-stream-reply-2");
+    }
+    await app.waitUntil(() => turnsOf(app) >= 7);
+    const total = turnsOf(app);
+    expect(app.count("id:turn-dot-4")).toBe(1);
+    expect(app.count("id:turn-dot-5")).toBe(0);
+    expect(app.accessibility("id:turn-dot-4")?.selected).toBe(true);
+
+    // Back reaches the first turn of the session, past the five-dot window.
+    for (let i = 1; i < total; i += 1) await app.press("id:turn-back");
+    await app.waitUntil(() => !app.enabled("id:turn-back"));
+    expect(app.accessibility("id:turn-dot-0")?.selected).toBe(true);
+    expect(app.count("id:turn-dot-5")).toBe(0);
+
+    // Next walks back to the newest, which is the last dot again.
+    for (let i = 1; i < total; i += 1) await app.press("id:turn-next");
+    expect(app.enabled("id:turn-next")).toBe(false);
+    expect(app.accessibility("id:turn-dot-4")?.selected).toBe(true);
+  });
+});
+
 test("browsing back holds while streaming and send jumps to newest", async () => {
   await withHarness(async (app) => {
     await app.waitFor("id:talk-input");

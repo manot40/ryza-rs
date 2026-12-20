@@ -5,7 +5,13 @@
 // JS turn per frame. The binding lives only while listening: a bound value is
 // written every frame, which keeps the engine from ever going quiet (idle CPU in
 // the app, and a 2 s settle timeout on every headless `nsh test` step).
-import { cleanup, createAnimatedValue, signal, View, type AnimatedValue } from "nsh";
+import {
+  cleanup,
+  createAnimatedValue,
+  signal,
+  View,
+  type AnimatedValue,
+} from "nsh";
 import { RyzaAudio } from "core";
 import { t } from "../../i18n";
 import { Button, Icon } from "../../ui";
@@ -54,6 +60,7 @@ function holdUntilUnmount(pending: Promise<() => void>): void {
 }
 
 export interface VoiceToggleProps {
+  class?: string;
   listener?: VoiceListener;
   /** A finished utterance's transcript. */
   onTranscript?: (text: string) => void;
@@ -67,8 +74,14 @@ export interface VoiceToggleProps {
 export function VoiceToggle(props: VoiceToggleProps) {
   const listener = props.listener ?? rustVoiceListener;
   const level = createAnimatedValue(0);
-  const ringOpacity = level.interpolate({ inputRange: [0, 1], outputRange: [0.2, 0.7] });
-  const ringScale = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.5] });
+  const ringOpacity = level.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.2, 0.7],
+  });
+  const ringScale = level.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.5],
+  });
   const listening = signal(false);
   holdUntilUnmount(listener.onTranscript((text) => props.onTranscript?.(text)));
   let disposed = false;
@@ -119,8 +132,13 @@ export function VoiceToggle(props: VoiceToggleProps) {
   };
 
   return (
-    <View class="size-11 items-center justify-center">
-      <View class="absolute inset-0 items-center justify-center" style={{ pointerEvents: "none" }}>
+    <View
+      class={`size-10 items-center justify-center ${props.class ?? ""}`.trim()}
+    >
+      <View
+        class="absolute inset-0 items-center justify-center"
+        style={{ pointerEvents: "none" }}
+      >
         <View
           class="size-9 rounded-full bg-primary"
           style={{ opacity: listening() ? ringOpacity : 0, scale: ringScale }}
@@ -132,10 +150,16 @@ export function VoiceToggle(props: VoiceToggleProps) {
         variant={listening() ? "outline" : "ghost"}
         selected={listening()}
         disabled={props.disabled}
-        accessibilityLabel={listening() ? t("talk.stop_listening") : t("talk.start_listening")}
+        accessibilityLabel={
+          listening() ? t("talk.stop_listening") : t("talk.start_listening")
+        }
         onPress={toggle}
       >
-        <Icon name={listening() ? "mic" : "mic-off"} size={20} color={listening() ? "secondary" : "foreground"} />
+        <Icon
+          name={listening() ? "mic" : "mic-off"}
+          size={18}
+          color={listening() ? "secondary" : "foreground"}
+        />
       </Button>
     </View>
   );
