@@ -3,7 +3,7 @@
 // the frame loop runs only while particles are alive, so an idle canvas costs
 // nothing. Colors come from the theme tokens, never raw values.
 import { Canvas, cleanup, effect, signal, token, untracked, type CanvasSize } from "nsh";
-import { confettiBursts } from "../../state/fx";
+import { burstIsFresh, confettiBursts } from "../../state/fx";
 
 type Swatch = "gold" | "ember" | "leaf" | "accent" | "foreground";
 const SWATCHES: readonly Swatch[] = ["gold", "ember", "leaf", "accent", "foreground"];
@@ -68,8 +68,10 @@ export function ConfettiCanvas() {
   let size: CanvasSize = { width: 360, height: 640 };
   let raf: number | undefined;
   let last = 0;
-  // A burst requested before this canvas mounted is history, not a new one.
-  let handled = untracked(confettiBursts);
+  // A burst requested before this canvas mounted is history, not a new one,
+  // unless it was just now: the canvas remounts on the topmost layer when the
+  // quest-clear overlay opens in the same turn as its burst.
+  let handled = untracked(confettiBursts) - (burstIsFresh() ? 1 : 0);
 
   const tick = (now: number) => {
     const dt = last === 0 ? 0 : Math.min(MAX_STEP_S, (now - last) / 1000);

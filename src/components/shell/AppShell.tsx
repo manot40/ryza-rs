@@ -26,13 +26,11 @@ import { ChatLog } from "../talk/ChatLog";
 import { DialogueBox } from "../talk/DialogueBox";
 import { ConfirmOverlay } from "../overlays/ConfirmOverlay";
 import { OverlayHost } from "../overlays/OverlayHost";
-import { ConfettiCanvas } from "../fx/ConfettiCanvas";
-import { FireCanvas } from "../fx/FireCanvas";
 import { hudBottomStyle, showHud } from "./hud";
 import { PhotoModeCatcher } from "./PhotoModeCatcher";
 import { QuickSheetHost } from "./QuickSheetHost";
 import { Sidebar } from "./Sidebar";
-import { ToastHost } from "./ToastHost";
+import { TopLayerFx } from "./TopLayer";
 import { TopBar } from "./TopBar";
 import { RailMenu } from "./RailMenu";
 import { ViewSheetHost } from "./ViewSheetHost";
@@ -143,10 +141,8 @@ export function AppShell() {
         <ChatLog />
       </If>
       <OverlayHost />
-      <ToastHost />
       <ConfirmOverlay />
-      <FireCanvas />
-      <ConfettiCanvas />
+      <TopLayerFx layer="root" />
     </View>
   );
 }

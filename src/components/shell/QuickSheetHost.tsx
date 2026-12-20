@@ -13,6 +13,7 @@ import { InventorySheet } from "../sheets/InventorySheet";
 import { LanguageSheet } from "../sheets/LanguageSheet";
 import { NpcSheet } from "../sheets/NpcSheet";
 import { StatusSheet } from "../sheets/StatusSheet";
+import { TopLayerFx } from "./TopLayer";
 
 const TITLE: Record<SheetKind, () => string> = {
   inv: () => t("inventorysheet.inventory"),
@@ -43,6 +44,7 @@ export function QuickSheetHost() {
       <If when={shownSheet() === "lang"}>
         <LanguageSheet />
       </If>
+      <TopLayerFx layer="quick" />
     </Sheet>
   );
 }

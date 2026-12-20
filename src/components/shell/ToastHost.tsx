@@ -1,4 +1,4 @@
-// Renders `toastQueue()` in a `ToastStack` over the shell. Its empty area passes
+// Renders `toastQueue()` in a `ToastStack` over the topmost layer (`TopLayerFx`). Its empty area passes
 // taps through to the stage.
 import { Text, View } from "nsh";
 import { Toast, ToastStack } from "nsh/base";
@@ -23,11 +23,11 @@ export function ToastHost() {
           {(entry) => (
             <Toast
               transitionStatus={entry().status}
-              startingClass="opacity-0 -translate-y-2"
-              endingClass="opacity-0"
+              startingClass="opacity-0 -translate-y-2.5 scale-95"
+              endingClass="opacity-0 scale-95"
               accessibilityLabel={toastValue(entry()).message}
               onDismissRequest={() => toast.dismiss(entry().id)}
-              class="w-full flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover py-2 pl-4 pr-1 shadow-lg transition-all"
+              class="w-full flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover py-2 pl-4 pr-1 shadow-lg transition duration-200 ease-out"
             >
               <Text
                 class={`flex-1 text-sm ${toastValue(entry()).isError ? "text-destructive" : "text-popover-foreground"}`}
@@ -35,6 +35,7 @@ export function ToastHost() {
                 {toastValue(entry()).message}
               </Text>
               <Button
+                testID="toast-dismiss"
                 size="icon"
                 accessibilityLabel={t("shell.dismiss")}
                 onPress={() => toast.dismiss(entry().id)}

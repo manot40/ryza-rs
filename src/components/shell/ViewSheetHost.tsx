@@ -7,6 +7,7 @@ import { Sheet } from "../../ui";
 import { renderView } from "../../views/registry";
 import { WIDE_BREAKPOINT } from "./layout";
 import { NAV } from "./nav";
+import { TopLayerFx } from "./TopLayer";
 
 /** The modal sheet every view opens in: bottom on narrow windows, right on wide. */
 export function ViewSheetHost() {
@@ -24,9 +25,10 @@ export function ViewSheetHost() {
       }}
       side={wide() ? "right" : "bottom"}
       accessibilityLabel={label()}
-      popupClass={wide() ? "w-[420px] max-w-full" : "h-[85%]"}
+      popupClass={wide() ? "w-[420px] max-w-full" : "h-[60%]"}
     >
       {shownView() ? renderView(shownView()!) : null}
+      <TopLayerFx layer="view" />
     </Sheet>
   );
 }

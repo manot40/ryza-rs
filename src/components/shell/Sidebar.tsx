@@ -11,6 +11,7 @@ import {
 } from "../../state/views";
 import { Button, Icon, Sheet } from "../../ui";
 import { NAV } from "./nav";
+import { TopLayerFx } from "./TopLayer";
 
 /** A sidebar row: translucent rounded-xl, left-aligned icon + label. */
 const ROW =
@@ -69,6 +70,7 @@ export function Sidebar() {
           </Text>
         </Button>
       </View>
+      <TopLayerFx layer="sidebar" />
     </Sheet>
   );
 }

@@ -118,6 +118,13 @@ test("claiming a finished main quest celebrates and advances the chain", async (
     await app.waitFor("text:overlay:questClear");
     await app.waitUntil(() => hasText(app, "Main Quest #2"));
     expect(probe(app).money).toBe(String(500 + 40));
+    // The overlay sits above the still-open quest sheet: its button is reachable.
+    expect(app.shows("id:view-sheet")).toBe(true);
+    await app.press("id:clear-ok");
+    await app.waitUntil(() => !app.shows("id:clear-ok"));
+    // So does the claim's toast.
+    await app.press("id:toast-dismiss");
+    await app.waitUntil(() => !app.shows("id:toast-dismiss"));
   });
 });
 
