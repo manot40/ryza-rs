@@ -433,11 +433,28 @@ impl LlmClient {
     ) -> Result<String, LlmError> {
         let url = request_url(request.kind, &request.base_url, &request.model, false);
         let body = build_body(request, false);
-        let response = self
+        let (response, trace) = self
             .send_json(&url, request, &body, cancel, "application/json")
             .await?;
         let status = response.status();
-        let text = read_body_text(response, cancel).await?;
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned)
+            .unwrap_or_default();
+        let text = match read_body_text(response, cancel).await {
+            Ok(text) => text,
+            Err(LlmError::Cancelled) => {
+                trace.finish_cancelled();
+                return Err(LlmError::Cancelled);
+            }
+            Err(error) => {
+                trace.finish_error(&error.to_string());
+                return Err(error);
+            }
+        };
+        trace.finish_text(status.as_u16(), &content_type, &text);
         if !status.is_success() {
             let ctx = format!("model={}", request.model);
             crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
@@ -468,9 +485,16 @@ impl LlmClient {
         } else {
             "text/event-stream"
         };
-        let response = self.send_json(&url, request, &body, cancel, accept).await?;
+        let (response, trace) = self.send_json(&url, request, &body, cancel, accept).await?;
         let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(ToOwned::to_owned)
+            .unwrap_or_default();
         if STREAM_FALLBACK_STATUSES.contains(&status.as_u16()) {
+            trace.finish_text(status.as_u16(), &content_type, "<fallback to non-stream>");
             // Streaming rejected: retry as a plain completion (legacy
             // `streamChat` → `chat()` fallback).
             let text = self.chat_once(request, cancel).await?;
@@ -479,29 +503,37 @@ impl LlmClient {
         }
         if !status.is_success() {
             let text = read_body_text(response, cancel).await?;
+            trace.finish_text(status.as_u16(), &content_type, &text);
             let ctx = format!("model={}, stream=true", request.model);
             crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
             return Err(http_error(status.as_u16(), &text));
         }
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
         if request.kind != ProviderKind::Ollama && content_type.contains("application/json") {
             // The endpoint ignored `stream: true` (or Gemini returned a
             // non-SSE JSON array stream): extract all text from the JSON body.
             let text = read_body_text(response, cancel).await?;
+            trace.finish_text(status.as_u16(), &content_type, &text);
             let reply = extract_non_stream_text(request.kind, &text)?;
             feed_text(parser, tx, &request.turn_id, &reply, world, sailed).await;
             return Ok(());
         }
-        let received_any = self
+        trace.finish_stream_open(status.as_u16(), &content_type);
+        let received_any = match self
             .consume_stream(
-                response, request, parser, think_open, world, sailed, cancel, tx,
+                response, request, parser, think_open, world, sailed, cancel, tx, &trace,
             )
-            .await?;
+            .await
+        {
+            Ok(any) => any,
+            Err(LlmError::Cancelled) => {
+                trace.finish_cancelled();
+                return Err(LlmError::Cancelled);
+            }
+            Err(error) => {
+                trace.finish_error(&error.to_string());
+                return Err(error);
+            }
+        };
         if !received_any {
             // 200 stream yielded no parsable chunks (legacy `streaming.ts`
             // `if (!fullText) return chat(...)` fallback parity).
@@ -527,11 +559,13 @@ impl LlmClient {
         sailed: bool,
         cancel: &CancellationToken,
         tx: &mpsc::Sender<JsStreamEvent>,
+        trace: &crate::diag::HttpTrace,
     ) -> Result<bool, LlmError> {
         let mut stream = response.bytes_stream();
         let mut pending: Vec<u8> = Vec::new();
         let mut event_name = String::new();
         let mut received_any = false;
+        let mut total_bytes: usize = 0;
         loop {
             let chunk = tokio::select! {
                 biased;
@@ -542,6 +576,7 @@ impl LlmClient {
                 break;
             };
             let bytes = chunk.map_err(|error| transport_error(&error))?;
+            total_bytes += bytes.len();
             pending.extend_from_slice(&bytes);
             let mut start = 0;
             for index in 0..pending.len() {
@@ -563,8 +598,14 @@ impl LlmClient {
                     {
                         LineOutcome::Continue => {}
                         LineOutcome::Emitted => received_any = true,
-                        LineOutcome::EmittedAndDone => return Ok(true),
-                        LineOutcome::Done => return Ok(received_any),
+                        LineOutcome::EmittedAndDone => {
+                            trace.finish_stream_done(total_bytes);
+                            return Ok(true);
+                        }
+                        LineOutcome::Done => {
+                            trace.finish_stream_done(total_bytes);
+                            return Ok(received_any);
+                        }
                     }
                 }
             }
@@ -589,6 +630,7 @@ impl LlmClient {
                 LineOutcome::Continue | LineOutcome::Done => {}
             }
         }
+        trace.finish_stream_done(total_bytes);
         Ok(received_any)
     }
 
@@ -600,20 +642,38 @@ impl LlmClient {
         body: &Value,
         cancel: &CancellationToken,
         accept: &str,
-    ) -> Result<reqwest::Response, LlmError> {
+    ) -> Result<(reqwest::Response, crate::diag::HttpTrace), LlmError> {
+        let auth_headers = request.kind.auth_headers(&request.api_key);
+        let mut trace_headers: Vec<(&str, &str)> = Vec::with_capacity(auth_headers.len() + 2);
+        trace_headers.push(("accept", accept));
+        trace_headers.push(("content-type", "application/json"));
+        for (name, value) in &auth_headers {
+            trace_headers.push((name, value.as_str()));
+        }
+        let trace = crate::diag::HttpTrace::start_json("llm", "POST", url, &trace_headers, body);
         let mut builder = self
             .http
             .post(url)
             .header(reqwest::header::ACCEPT, accept)
             .header(reqwest::header::CONTENT_TYPE, "application/json");
-        for (name, value) in request.kind.auth_headers(&request.api_key) {
+        for (name, value) in auth_headers {
             builder = builder.header(name, value);
         }
         let pending = builder.json(body).send();
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err(LlmError::Cancelled),
-            result = pending => result.map_err(|error| transport_error(&error)),
+            _ = cancel.cancelled() => {
+                trace.finish_cancelled();
+                Err(LlmError::Cancelled)
+            }
+            result = pending => match result {
+                Ok(response) => Ok((response, trace)),
+                Err(error) => {
+                    let mapped = transport_error(&error);
+                    trace.finish_error(&mapped.to_string());
+                    Err(mapped)
+                }
+            },
         }
     }
 }
@@ -808,13 +868,22 @@ fn build_body(request: &ChatRequest, streaming: bool) -> Value {
                     json!({ "role": "system", "content": request.system_prompt }),
                 );
             }
-            json!({
+            let mut body = json!({
                 "model": request.model,
                 "messages": messages,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "stream": streaming,
-            })
+            });
+            if request.disable_reasoning
+                && request
+                    .base_url
+                    .to_ascii_lowercase()
+                    .contains("openrouter.ai")
+            {
+                body["reasoning"] = json!({ "enabled": false });
+            }
+            body
         }
         ProviderKind::Anthropic => {
             let mut body = json!({
@@ -830,12 +899,16 @@ fn build_body(request: &ChatRequest, streaming: bool) -> Value {
             body
         }
         ProviderKind::Gemini => {
+            let mut generation_config = json!({
+                "temperature": temperature,
+                "maxOutputTokens": max_tokens,
+            });
+            if request.disable_reasoning {
+                generation_config["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+            }
             let mut body = json!({
                 "contents": gemini_contents(request),
-                "generationConfig": {
-                    "temperature": temperature,
-                    "maxOutputTokens": max_tokens,
-                },
+                "generationConfig": generation_config,
             });
             if !request.system_prompt.trim().is_empty() {
                 body["systemInstruction"] = json!({ "parts": [{ "text": request.system_prompt }] });
@@ -1078,17 +1151,14 @@ fn extract_non_stream_text(kind: ProviderKind, body: &str) -> Result<String, Llm
             .and_then(|choices| choices.first())
             .and_then(|choice| choice.get("message"))
             .and_then(|message| {
+                // Never fall back to `reasoning` / `reasoning_content`: when a
+                // reasoning model hits `max_tokens` during thinking, `content`
+                // is null and returning the chain-of-thought would leak raw
+                // internal reasoning into spoken TTS lines.
                 message
                     .get("content")
                     .and_then(content_text)
                     .filter(|text| !text.trim().is_empty())
-                    .or_else(|| {
-                        message
-                            .get("reasoning_content")
-                            .or_else(|| message.get("reasoning"))
-                            .and_then(content_text)
-                            .filter(|text| !text.trim().is_empty())
-                    })
             })
             .or_else(|| {
                 value
@@ -2161,7 +2231,7 @@ mod tests {
     }
 
     #[test]
-    fn disable_reasoning_sets_ollama_think_false_and_leaves_other_bodies_alone() {
+    fn disable_reasoning_sets_provider_switches_and_leaves_generic_openai_alone() {
         let mut request = request_for(ProviderKind::Ollama, "http://localhost:11434");
         request.disable_reasoning = true;
         assert_eq!(
@@ -2173,11 +2243,49 @@ mod tests {
             build_body(&request, false).get("think").is_none(),
             "no think key by default"
         );
+
+        let mut openrouter = request_for(
+            ProviderKind::OpenAiCompatible,
+            "https://openrouter.ai/api/v1",
+        );
+        openrouter.disable_reasoning = true;
+        assert_eq!(
+            build_body(&openrouter, false)["reasoning"],
+            serde_json::json!({ "enabled": false })
+        );
+        openrouter.disable_reasoning = false;
+        assert!(
+            build_body(&openrouter, false).get("reasoning").is_none(),
+            "no reasoning key by default"
+        );
+
+        let mut gemini = request_for(
+            ProviderKind::Gemini,
+            "https://generativelanguage.googleapis.com",
+        );
+        gemini.disable_reasoning = true;
+        assert_eq!(
+            build_body(&gemini, false)["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            serde_json::json!(0)
+        );
+
         let mut openai = request_for(ProviderKind::OpenAiCompatible, "http://localhost:1234/v1");
         openai.disable_reasoning = true;
         assert!(
             build_body(&openai, false).get("think").is_none(),
-            "OpenAI bodies unchanged"
+            "generic OpenAI bodies unchanged"
         );
+        assert!(
+            build_body(&openai, false).get("reasoning").is_none(),
+            "generic OpenAI bodies omit OpenRouter reasoning object"
+        );
+    }
+
+    #[test]
+    fn non_stream_extract_never_returns_reasoning_when_content_is_null() {
+        let body = r#"{"choices":[{"finish_reason":"length","message":{"content":null,"reasoning":"internal chain of thought"}}]}"#;
+        let err = extract_non_stream_text(ProviderKind::OpenAiCompatible, body)
+            .expect_err("null content with reasoning must not leak reasoning");
+        assert!(matches!(err, LlmError::InvalidResponse(_)));
     }
 }

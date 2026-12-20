@@ -610,10 +610,29 @@ async fn play_audio(
         return true;
     }
     played.push(digest.to_owned());
-    tokio::select! {
+    let completed = tokio::select! {
         () = cancel.cancelled() => false,
         () = tokio::time::sleep(wait) => true,
+    };
+    if !completed {
+        return false;
     }
+    // The audio callback drains the Voice bus asynchronously; wait briefly
+    // until it finishes the tail of this clip so the next sentence never cuts
+    // off the end of this one (capped so test sinks that stay `speaking`
+    // cannot hang).
+    const TAIL_POLL: Duration = Duration::from_millis(15);
+    const MAX_TAIL_POLLS: usize = 16; // ~240 ms ceiling
+    for _ in 0..MAX_TAIL_POLLS {
+        if !output.sink.is_voice_speaking() {
+            break;
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return false,
+            () = tokio::time::sleep(TAIL_POLL) => {}
+        }
+    }
+    true
 }
 
 /// How to replay one assistant history entry.
@@ -824,10 +843,53 @@ pub(crate) fn close_speech_input(turn_id: &str) {
     close_speech_slot(&ACTIVE_SPEECH, turn_id);
 }
 
-thread_local! {
-    // `cpal::Stream` is not `Send`, so the mixer lives on the engine thread
-    // that created it; speech tasks only hold its `Send + Sync` control.
-    static MIXER: RefCell<Option<AudioMixer>> = const { RefCell::new(None) };
+/// Process-wide handle to the audio mixer thread.
+///
+/// `cpal::Stream` is `!Send`, and on Windows WASAPI `DefaultDeviceMonitor::drop`
+/// touches `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting `AudioMixer` on
+/// a dedicated thread's stack (never in `nsh-engine`'s TLS) prevents the
+/// TLS-destruction-order panic (`0xc0000409`) when the engine thread exits.
+struct MixerHandle {
+    control: Arc<MixerControl>,
+    _shutdown_tx: std::sync::mpsc::Sender<()>,
+}
+
+static MIXER: Mutex<Option<MixerHandle>> = Mutex::new(None);
+
+fn lock_mixer() -> std::sync::MutexGuard<'static, Option<MixerHandle>> {
+    match MIXER.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn spawn_mixer_thread() -> Result<MixerHandle, String> {
+    let (ready_tx, ready_rx) =
+        std::sync::mpsc::sync_channel::<Result<Arc<MixerControl>, String>>(1);
+    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("ryza-audio-mixer".to_owned())
+        .spawn(move || match AudioMixer::start() {
+            Ok(mixer) => {
+                let control = mixer.control();
+                let _ = ready_tx.send(Ok(control));
+                // Keep `mixer` alive on this thread's stack until shutdown;
+                // dropping it here runs before this thread's COM TLS tears down.
+                let _ = shutdown_rx.recv();
+                drop(mixer);
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error.to_string()));
+            }
+        })
+        .map_err(|error| format!("audio mixer thread spawn failed: {error}"))?;
+    let control = ready_rx
+        .recv()
+        .map_err(|_| "audio mixer thread exited before starting".to_owned())??;
+    Ok(MixerHandle {
+        control,
+        _shutdown_tx: shutdown_tx,
+    })
 }
 
 /// The mixer's `Send + Sync` control, opening the default output device on
@@ -837,42 +899,49 @@ pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
     if crate::audio::headless() {
         return None;
     }
-    MIXER.with(|cell| {
-        let mut mixer = cell.borrow_mut();
-        if mixer.is_none() {
-            match AudioMixer::start() {
-                Ok(started) => {
-                    let control = started.control();
-                    let settings = global::<Settings>().with(Clone::clone);
-                    let unit = |v: f32| {
-                        if v.is_finite() {
-                            v.clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        }
-                    };
-                    control.set_master_volume(unit(settings.app.volume));
-                    control.set_volume(Bus::Bgm, unit(settings.audio.bgm));
-                    control.set_volume(Bus::Ambient, unit(settings.audio.ambient));
-                    control.set_volume(Bus::Voice, unit(settings.audio.voice));
-                    control.set_volume(Bus::Sfx, unit(settings.audio.se));
-                    *mixer = Some(started);
+    let mut slot = lock_mixer();
+    if let Some(handle) = slot.as_ref() {
+        return Some(Arc::clone(&handle.control));
+    }
+    match spawn_mixer_thread() {
+        Ok(handle) => {
+            let settings = global::<Settings>().with(Clone::clone);
+            let unit = |v: f32| {
+                if v.is_finite() {
+                    v.clamp(0.0, 1.0)
+                } else {
+                    0.0
                 }
-                Err(error) => {
-                    tracing::warn!(%error, "audio output unavailable; speech disabled");
-                    return None;
-                }
-            }
+            };
+            handle.control.set_master_volume(unit(settings.app.volume));
+            handle
+                .control
+                .set_volume(Bus::Bgm, unit(settings.audio.bgm));
+            handle
+                .control
+                .set_volume(Bus::Ambient, unit(settings.audio.ambient));
+            handle
+                .control
+                .set_volume(Bus::Voice, unit(settings.audio.voice));
+            handle.control.set_volume(Bus::Sfx, unit(settings.audio.se));
+            let control = Arc::clone(&handle.control);
+            *slot = Some(handle);
+            Some(control)
         }
-        mixer.as_ref().map(AudioMixer::control)
-    })
+        Err(error) => {
+            tracing::warn!(%error, "audio output unavailable; speech disabled");
+            None
+        }
+    }
 }
 
 /// Returns the live mixer control only if an output device is already open;
 /// never opens the device. Settings volume changes use this so saving an
 /// audio tab does not start hardware.
 pub(crate) fn live_mixer_control() -> Option<Arc<MixerControl>> {
-    MIXER.with(|cell| cell.borrow().as_ref().map(AudioMixer::control))
+    lock_mixer()
+        .as_ref()
+        .map(|handle| Arc::clone(&handle.control))
 }
 
 /// The Voice-bus output, opening the default device on first use.

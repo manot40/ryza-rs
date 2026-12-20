@@ -781,27 +781,39 @@ async fn list_llm_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
         .map_err(|error| format!("transport error: {error}"))?;
     let url = models_url(base);
     let mut request = client.get(&url).header("Accept", "application/json");
-    if !key.is_empty() {
-        request = request.header("Authorization", format!("Bearer {key}"));
+    let bearer = (!key.is_empty()).then(|| format!("Bearer {key}"));
+    let mut trace_headers: Vec<(&str, &str)> = vec![("Accept", "application/json")];
+    if let Some(ref auth) = bearer {
+        trace_headers.push(("Authorization", auth.as_str()));
+        request = request.header("Authorization", auth.as_str());
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("transport error: {error}"))?;
+    let trace = crate::diag::HttpTrace::start("llm", "GET", &url, &trace_headers, None);
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            trace.finish_error(&error.to_string());
+            return Err(format!("transport error: {error}"));
+        }
+    };
     let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let raw = response.text().await.unwrap_or_default();
+    trace.finish_text(status.as_u16(), &content_type, &raw);
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        crate::diag::log_http_error("llm", "GET", &url, status.as_u16(), "list models", &body);
+        crate::diag::log_http_error("llm", "GET", &url, status.as_u16(), "list models", &raw);
         return Err(format!(
             "http error {}: {}",
             status.as_u16(),
-            error_message_from_body(&body)
+            error_message_from_body(&raw)
         ));
     }
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|error| format!("invalid response: {error}"))?;
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|error| format!("invalid response: {error}"))?;
     Ok(parse_model_ids(&body))
 }
 
@@ -972,7 +984,7 @@ impl RyzaSettings {
             history: Vec::new(),
             temperature: 0.0,
             max_tokens: 256,
-            disable_reasoning: false,
+            disable_reasoning: true,
         };
         let client = crate::ai::llm::LlmClient::new(Duration::from_secs(30))
             .map_err(|error| error.to_string())?;
