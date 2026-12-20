@@ -867,7 +867,7 @@ async fn play_cached_clips_plays_every_cached_digest_in_order() {
     use crate::tts::VoiceCacheKey;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let cache = Arc::new(VoiceCache::new(dir.path().to_path_buf()));
+    let cache = Arc::new(VoiceCache::new(dir.path()));
     let k1 = VoiceCacheKey::new("openai", "v", "", "one");
     let k2 = VoiceCacheKey::new("openai", "v", "", "two");
     let wav = short_wav();
