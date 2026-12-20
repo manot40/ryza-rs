@@ -13,6 +13,15 @@ import { hudHidden, modePopoverOpen, sidebarOpen } from '../../state/views';
 export const HUD_GLASS: ViewStyle | undefined =
   platform.os === 'android' ? undefined : { backdropFilter: 'blur(12px)' };
 
+export const SAFE_OFFSET = Object.freeze({
+  TOP:
+    platform.os === 'android' ? 'pt-[env(safe-area-inset-top)]' : 'pt-[calc(env(safe-area-inset-top)+12px)]',
+  BOTTOM:
+    platform.os === 'android'
+      ? 'pb-[env(safe-area-inset-bottom)]'
+      : 'pb-[calc(env(safe-area-inset-bottom)+12px)]',
+});
+
 /** 0 = HUD shown, 1 = HUD hidden; every HUD layer's slide/fade reads it (no per-frame JS). */
 export const hudMotion: AnimatedValue = createAnimatedValue(0);
 /** The "tap anywhere" pill's entrance, 0 → 1, started 150 ms after the HUD leaves. */

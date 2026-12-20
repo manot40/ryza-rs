@@ -17,12 +17,12 @@ export function Sidebar() {
   return (
     <Sheet
       side="left"
-      popupClass="w-[68%] max-w-72"
+      popupClass="w-[68%] max-w-72 pt-[env(safe-area-inset-top)]"
       open={sidebarOpen()}
       onOpenChange={(open) => sidebarOpen.set(open)}
       title={t('shell.menu')}>
       {/* Scrolls on short windows and large text so the last rows stay reachable. */}
-      <Scroll testID="sidebar" class="min-h-0 flex-1" contentClass="gap-1.5">
+      <Scroll testID="sidebar" class="min-h-0 flex-1" contentClass="gap-1.5 mt-2">
         {VIEWS.map((view) => (
           <Button
             testID={`sidebar-${view}`}

@@ -6,7 +6,7 @@ import { t } from '../../i18n';
 import { shell } from '../../state/game-loop';
 import { openSheet, setView, sidebarOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { HUD_GLASS, hudTopStyle } from './hud';
+import { HUD_GLASS, hudTopStyle, SAFE_OFFSET } from './hud';
 import { WIDE_BREAKPOINT } from './layout';
 import { TodToggle } from './TodToggle';
 
@@ -25,17 +25,17 @@ export function TopBar() {
   return (
     <View
       testID="top-bar"
-      class="flex-row max-w-2xl mx-auto w-full items-center gap-1.5 px-3 pb-1 pt-[calc(env(safe-area-inset-top)+14px)]"
+      class={cn('flex-row max-w-2xl mx-auto w-full items-center gap-1.5 px-3 pb-1', SAFE_OFFSET.TOP)}
       style={hudTopStyle()}>
       <Button
         variant="ghost"
         size="icon"
         testID="open-sidebar"
         accessibilityLabel={t('topbar.open_navigation')}
-        class="size-8 border border-white/15 bg-black/60 hover:bg-black/70 active:bg-black/70"
+        class="size-10 border border-white/15 bg-black/60 hover:bg-black/70 active:bg-black/70"
         style={GLASS}
         onPress={() => sidebarOpen.set(true)}>
-        <Icon name="menu" size={16} />
+        <Icon name="menu" size={18} />
       </Button>
       <Button
         variant="outline"

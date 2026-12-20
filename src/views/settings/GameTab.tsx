@@ -1,6 +1,6 @@
 // Settings tab "Game": player profile, display/performance (rim, max FPS,
 // low-RAM texture cap), and gameplay/cheat knobs.
-import { linkedSignal, Text, View } from 'nsh';
+import { linkedSignal, platform, Text, View } from 'nsh';
 import { RyzaSettings, type GameSettingsInput } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
@@ -15,7 +15,6 @@ type NpcFrequency = 'low' | 'normal' | 'high';
 
 const MAX_FPS: readonly MaxFps[] = ['auto', '60', '120', 'native'];
 const TIME_MODES: readonly TimeMode[] = ['real', 'flow', 'manual'];
-const NPC_FREQUENCIES: readonly NpcFrequency[] = ['low', 'normal', 'high'];
 
 function asMaxFps(raw: string): MaxFps {
   return MAX_FPS.find((value) => value === raw) ?? 'auto';
@@ -122,13 +121,15 @@ export function GameTab(props: SettingsTabProps) {
             },
           ]}
         />
-        <Switch
-          testID="settings-game-low-ram-cap"
-          label={t('settings.game_low_ram_cap')}
-          checked={lowRamCap()}
-          onChange={(checked) => lowRamCap.set(checked)}
-        />
-        <Text class="text-xs text-muted-foreground">{t('settings.game_low_ram_cap_hint')}</Text>
+        <If when={platform.os === 'android'}>
+          <Switch
+            testID="settings-game-low-ram-cap"
+            label={t('settings.game_low_ram_cap')}
+            checked={lowRamCap()}
+            onChange={(checked) => lowRamCap.set(checked)}
+          />
+          <Text class="text-xs text-muted-foreground">{t('settings.game_low_ram_cap_hint')}</Text>
+        </If>
       </Section>
 
       <Section title={t('settings.game_gameplay')}>

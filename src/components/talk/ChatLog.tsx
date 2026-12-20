@@ -5,6 +5,7 @@ import type { StyleProp, ViewStyle, Accessor } from 'nsh';
 import { computed, createMotion, List, signal, Text, View } from 'nsh';
 import { RyzaJournal, RyzaTalk, type HistoryEntrySnapshot } from 'core';
 import { t } from '../../i18n';
+import { cn } from 'cn';
 import { talkLoop, type TalkLoop } from '../../loop/talk-loop';
 import { session } from '../../state/game-loop';
 import { confirmDialog } from '../../state/confirm';
@@ -12,6 +13,7 @@ import { chatLogOpen } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, Icon, Markdown, PANEL_RISE, Segmented, TextField } from '../../ui';
 import { replayReply } from './replay';
+import { SAFE_OFFSET } from '../shell/hud';
 
 type Filter = 'all' | 'favorites';
 
@@ -157,7 +159,7 @@ export function ChatLog(props: ChatLogProps) {
   return (
     <View
       testID="chat-log"
-      class="absolute inset-0 gap-2 bg-background/92 px-3.5 pt-[calc(env(safe-area-inset-top)+14px)] pb-[calc(env(safe-area-inset-bottom)+14px)]"
+      class={cn('absolute inset-0 gap-2 bg-background/92 px-3.5', SAFE_OFFSET.TOP, SAFE_OFFSET.BOTTOM)}
       style={{ ...props.style, ...panel.style }}>
       <View class="max-w-2xl size-full mx-auto">
         <View class="flex-row items-center gap-1.5 mb-3">

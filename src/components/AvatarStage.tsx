@@ -117,6 +117,16 @@ export type AvatarStageProps = Omit<
   ref?: (handle: AvatarStageHandle) => void;
 };
 
+/** Minimum hold duration (ms) before lifting releases gaze instead of poking. */
+const HOLD_TO_HOVER_MS = 250;
+/** Multiplier converting `ln(newDist / oldDist)` to additive zoom delta (`1.0..=2.5`). */
+const PINCH_ZOOM_SENSITIVITY = 2.0;
+
+function pinchDistance(touches: readonly { pageX: number; pageY: number }[]): number {
+  if (touches.length < 2) return 0;
+  return Math.hypot(touches[1].pageX - touches[0].pageX, touches[1].pageY - touches[0].pageY);
+}
+
 /** The avatar stage. Components run once: this body executes on mount only. */
 export function AvatarStage(props: AvatarStageProps) {
   const [own, rest] = split(props, ['ref']);
@@ -124,10 +134,16 @@ export function AvatarStage(props: AvatarStageProps) {
   stageMounts.update((count) => count + 1);
   own.ref?.(makeHandle(stageId));
 
-  // Coalesce high-rate touch/mouse moves (120–240 Hz on Android) to one bridge
-  // crossing per display frame while keeping down/up/leave immediate.
+  // Coalesce high-rate touch/mouse moves and pinch deltas (120–240 Hz on Android)
+  // to one bridge crossing per display frame while keeping down/up/leave immediate.
   let pendingMove: { x: number; y: number } | null = null;
   let moveRaf: number | undefined;
+  let pendingZoom = 0;
+  let zoomRaf: number | undefined;
+  let pinching = false;
+  let lastPinchDist = 0;
+  let pressStartedAt: number | null = null;
+
   const cancelMove = () => {
     pendingMove = null;
     if (moveRaf !== undefined) {
@@ -159,23 +175,109 @@ export function AvatarStage(props: AvatarStageProps) {
       });
     }
   };
-  cleanup(cancelMove);
+  const cancelZoom = () => {
+    pendingZoom = 0;
+    if (zoomRaf !== undefined) {
+      cancelAnimationFrame(zoomRaf);
+      zoomRaf = undefined;
+    }
+  };
+  const flushZoom = () => {
+    if (zoomRaf !== undefined) {
+      cancelAnimationFrame(zoomRaf);
+      zoomRaf = undefined;
+    }
+    if (pendingZoom !== 0) {
+      const delta = pendingZoom;
+      pendingZoom = 0;
+      RyzaAvatar.sendCommand(stageId, 'zoomBy', delta);
+    }
+  };
+  const queueZoom = (delta: number) => {
+    pendingZoom += delta;
+    if (zoomRaf === undefined) {
+      zoomRaf = requestAnimationFrame(() => {
+        zoomRaf = undefined;
+        if (pendingZoom !== 0) {
+          const next = pendingZoom;
+          pendingZoom = 0;
+          RyzaAvatar.sendCommand(stageId, 'zoomBy', next);
+        }
+      });
+    }
+  };
+  cleanup(() => {
+    cancelMove();
+    cancelZoom();
+  });
 
   return (
     <GpuStage
       {...rest}
       stageId={stageId}
       onTouchStart={(e) => {
+        if (e.touches.length >= 2) {
+          cancelMove();
+          cancelZoom();
+          if (!pinching) {
+            pinching = true;
+            pressStartedAt = null;
+            RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+          }
+          lastPinchDist = pinchDistance(e.touches);
+          return;
+        }
         cancelMove();
+        pinching = false;
+        lastPinchDist = 0;
+        pressStartedAt = Date.now();
         RyzaAvatar.sendPointer(stageId, 'down', e.locationX, e.locationY);
       }}
-      onTouchMove={(e) => queueMove(e.locationX, e.locationY)}
+      onTouchMove={(e) => {
+        if (e.touches.length >= 2) {
+          const dist = pinchDistance(e.touches);
+          if (!pinching) {
+            cancelMove();
+            pinching = true;
+            pressStartedAt = null;
+            lastPinchDist = dist;
+            RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+            return;
+          }
+          if (lastPinchDist > 0 && dist > 0) {
+            queueZoom(Math.log(dist / lastPinchDist) * PINCH_ZOOM_SENSITIVITY);
+          }
+          lastPinchDist = dist;
+          return;
+        }
+        if (pinching) return;
+        queueMove(e.locationX, e.locationY);
+      }}
       onTouchEnd={(e) => {
+        if (pinching) {
+          flushZoom();
+          lastPinchDist = 0;
+          if (e.touches.length === 0) {
+            pinching = false;
+          }
+          return;
+        }
         flushMove();
+        const held = pressStartedAt !== null && Date.now() - pressStartedAt >= HOLD_TO_HOVER_MS;
+        pressStartedAt = null;
+        if (held) {
+          // Holding a finger simulates hover/gaze; lifting releases without poking.
+          RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+          return;
+        }
         RyzaAvatar.sendPointer(stageId, 'up', e.locationX, e.locationY);
       }}
       onTouchCancel={() => {
         cancelMove();
+        cancelZoom();
+        pinching = false;
+        lastPinchDist = 0;
+        pressStartedAt = null;
         RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
       }}
       onMouseMove={(e) => {

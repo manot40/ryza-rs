@@ -4,21 +4,21 @@
 // the keyboard (Tab, Enter/Space) and screen readers reach it too.
 import { Text, View } from 'nsh';
 import { t } from '../../i18n';
+import { cn } from 'cn';
 import { Button } from '../../ui';
-import { HUD_GLASS, pillMotion, showHud } from './hud';
+import { HUD_GLASS, pillMotion, SAFE_OFFSET, showHud } from './hud';
 
 /** The "Tap to show HUD" pill shown while the HUD is hidden; the rest passes taps to the stage. */
 export function PhotoModePill() {
   return (
     <View
-      class="absolute inset-x-0 top-2 items-center pb-[calc(env(safe-area-inset-top)+14px)]"
+      class={cn('absolute inset-x-0 top-0 items-center', SAFE_OFFSET.TOP)}
       style={{ pointerEvents: 'box-none' }}>
       <Button
         testID="photo-pill"
-        size="sm"
         variant="ghost"
         accessibilityLabel={t('shell.tap_to_show_hud')}
-        class="h-auto border border-white/15 bg-black/55 px-3.5 py-1.5 hover:bg-black/70 active:bg-black/70"
+        class="h-auto border border-white/15 bg-black/55 px-4 py-2 hover:bg-black/70 active:bg-black/70"
         style={{
           ...HUD_GLASS,
           opacity: pillMotion,
@@ -26,12 +26,12 @@ export function PhotoModePill() {
             0,
             pillMotion.interpolate({
               inputRange: [0, 1],
-              outputRange: [0, 16],
+              outputRange: [-8, 0],
             }),
           ],
         }}
         onPress={showHud}>
-        <Text class="text-xs text-slate-200">{t('shell.tap_to_show_hud')}</Text>
+        <Text class="text-xs font-medium text-slate-200">{t('shell.tap_to_show_hud')}</Text>
       </Button>
     </View>
   );
