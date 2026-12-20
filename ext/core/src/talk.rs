@@ -12,12 +12,12 @@
 //! - [`RyzaTalk::finish_turn`] records the exchange in session history and
 //!   working memory, spends the turn's stamina and advances `talk` quests
 //!   (`legacy/src/lib/talk-loop.svelte.ts`, `TalkLoopController.say`).
-//! - [`RyzaTalk::speak_sentence`] synthesizes each sentence as soon as the
-//!   parser emits it and plays it on the Voice bus in order, so audio
-//!   overlaps the TSX typewriter instead of waiting for the full reply.
+//! - [`RyzaTalk::speak_reply`] prepares, synthesizes, and plays the finished
+//!   reply as one clip on the Voice bus so the TTS model controls inter-sentence
+//!   pauses and prosody naturally.
 //!
 //! The pure parts ([`build_chat_request`], [`apply_state_delta`],
-//! [`record_turn`], [`run_speech`]) take plain stores and trait objects so
+//! [`record_turn`], [`run_reply_speech`]) take plain stores and trait objects so
 //! they are unit-testable without an engine, audio device, or network.
 
 use std::cell::RefCell;
@@ -25,11 +25,9 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use nsh_core::prelude::*;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
 use thiserror::Error;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::SaveSnapshot;
@@ -583,9 +581,6 @@ pub struct SpeechSettings {
     pub mode: String,
 }
 
-/// Maximum sentences prepared concurrently ahead of synthesis.
-pub const PREPARE_AHEAD: usize = 3;
-
 async fn play_audio(
     audio: &[u8],
     digest: &str,
@@ -640,8 +635,8 @@ async fn play_audio(
 pub(crate) enum ReplayPlan {
     /// Play the exact recorded cache digests in order.
     Clips(Vec<String>),
-    /// Re-prepare and re-synthesize these sentences.
-    Speak(Vec<String>),
+    /// Re-prepare and re-synthesize the full reply as one clip.
+    Speak(String),
 }
 
 /// Chooses exact cached-clip replay when every recorded digest is present,
@@ -650,13 +645,7 @@ pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool)
     if !entry.voice_clips.is_empty() && entry.voice_clips.iter().all(|d| has_clip(d)) {
         ReplayPlan::Clips(entry.voice_clips.clone())
     } else {
-        let text = entry.text.trim();
-        let lines = if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![text.to_owned()]
-        };
-        ReplayPlan::Speak(lines)
+        ReplayPlan::Speak(entry.text.trim().to_owned())
     }
 }
 
@@ -688,102 +677,44 @@ pub async fn play_cached_clips(
     played
 }
 
-/// Prepares, synthesizes, and plays sentences from `sentences` in arrival
-/// order on the Voice bus, returning the cache digests of the clips it played
-/// in order (also when cancelled).
+/// Prepares, synthesizes, and plays one full reply on the Voice bus,
+/// returning its cache digest when played (or `None` when cancelled, blank,
+/// or failed).
 ///
-/// Up to [`PREPARE_AHEAD`] lines are prepared concurrently (translate/enrich)
-/// while synthesis runs ahead of playback (2-slot hand-offs). `cancel` stops
-/// all three stages; the caller silences the Voice bus synchronously through
-/// the active speech sink before cancelling so a cancelled task cannot silence
-/// a newer replay. A sentence whose synthesis or decode fails is skipped
-/// (logged) so one bad clip never mutes the rest of the reply.
-pub async fn run_speech(
+/// `cancel` stops preparation, synthesis, or playback; the caller silences
+/// the Voice bus synchronously through the active speech sink before
+/// cancelling so a cancelled task cannot silence a newer replay.
+pub async fn run_reply_speech(
     queue: SentenceTtsQueue,
     settings: SpeechSettings,
-    mut sentences: mpsc::UnboundedReceiver<TtsSentence>,
+    text: String,
+    emotion: Option<String>,
     output: SpeechOutput,
     cancel: CancellationToken,
     preparer: Arc<dyn LinePreparer>,
-) -> Vec<String> {
-    let (prepared_tx, mut prepared_rx) = mpsc::channel::<TtsSentence>(2);
-    let (ready_tx, mut ready_rx) = mpsc::channel::<(Vec<u8>, String)>(2);
-    let prep_cancel = cancel.clone();
-    let prepare = async move {
-        let mut in_flight = futures_util::stream::FuturesOrdered::new();
-        let mut previous: Option<String> = None;
-        let mut input_open = true;
-        loop {
-            if !input_open && in_flight.is_empty() {
-                return;
-            }
-            tokio::select! {
-                () = prep_cancel.cancelled() => return,
-                next = sentences.recv(), if input_open && in_flight.len() < PREPARE_AHEAD => match next {
-                    Some(sentence) => {
-                        let prev = previous.replace(sentence.text.clone());
-                        let p = Arc::clone(&preparer);
-                        in_flight.push_back(async move {
-                            let emotion = sentence.emotion.clone().unwrap_or_default();
-                            let text = p.prepare(&sentence.text, prev.as_deref(), &emotion).await;
-                            TtsSentence { text, ..sentence }
-                        });
-                    }
-                    None => input_open = false,
-                },
-                Some(line) = in_flight.next(), if !in_flight.is_empty() => {
-                    if !line.text.trim().is_empty() && prepared_tx.send(line).await.is_err() {
-                        return;
-                    }
-                },
-            }
+) -> Option<String> {
+    let emotion_str = emotion.as_deref().unwrap_or_default();
+    let prepared = tokio::select! {
+        () = cancel.cancelled() => return None,
+        line = preparer.prepare(&text, emotion_str) => line,
+    };
+    if prepared.trim().is_empty() {
+        return None;
+    }
+    let sentence = TtsSentence::new(0, prepared, emotion.as_deref());
+    let clip = match tokio::select! {
+        () = cancel.cancelled() => return None,
+        result = queue.synthesize_sentence(&settings.tts, &settings.lang, &settings.mode, &sentence) => result,
+    } {
+        Ok(clip) => clip,
+        Err(error) => {
+            crate::diag::log_error("tts", "reply synthesis failed", &error.to_string());
+            return None;
         }
     };
-    let synth_cancel = cancel.clone();
-    let synth = async move {
-        loop {
-            let sentence = tokio::select! {
-                () = synth_cancel.cancelled() => return,
-                next = prepared_rx.recv() => match next {
-                    Some(sentence) => sentence,
-                    None => return,
-                },
-            };
-            let result = tokio::select! {
-                () = synth_cancel.cancelled() => return,
-                result = queue.synthesize_sentence(&settings.tts, &settings.lang, &settings.mode, &sentence) => result,
-            };
-            match result {
-                Ok(clip) => {
-                    if ready_tx.send((clip.audio, clip.digest)).await.is_err() {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    crate::diag::log_error(
-                        "tts",
-                        &format!("sentence {} synthesis failed", sentence.index),
-                        &error.to_string(),
-                    );
-                }
-            }
-        }
-    };
-    let play_cancel = cancel.clone();
-    let play = async move {
-        let mut played = Vec::new();
-        while let Some((audio, digest)) = tokio::select! {
-            () = play_cancel.cancelled() => None,
-            next = ready_rx.recv() => next,
-        } {
-            if !play_audio(&audio, &digest, &output, &play_cancel, &mut played).await {
-                break;
-            }
-        }
-        played
-    };
-    let ((), (), played) = tokio::join!(prepare, synth, play);
-    played
+    let mut played = Vec::with_capacity(1);
+    let _ = play_audio(&clip.audio, &clip.digest, &output, &cancel, &mut played).await;
+    played.pop()
 }
 
 fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
@@ -796,10 +727,8 @@ fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
     clip
 }
 
-/// The speech pipeline of the turn currently speaking.
+/// The speech task currently playing on the Voice bus.
 struct ActiveSpeech {
-    turn_id: String,
-    sentences: Option<mpsc::UnboundedSender<TtsSentence>>,
     cancel: CancellationToken,
     sink: Arc<dyn VoiceSink>,
 }
@@ -813,7 +742,7 @@ fn lock_speech() -> std::sync::MutexGuard<'static, Option<ActiveSpeech>> {
     }
 }
 
-/// Stops and cancels the active speech pipeline (if any), silencing the
+/// Stops and cancels the active speech task (if any), silencing the
 /// Voice bus synchronously before cancelling the token.
 fn stop_speech_slot(slot: &Mutex<Option<ActiveSpeech>>) {
     let active = match slot.lock() {
@@ -826,27 +755,9 @@ fn stop_speech_slot(slot: &Mutex<Option<ActiveSpeech>>) {
     }
 }
 
-/// Cancels the active speech pipeline (if any) and silences the Voice bus.
+/// Cancels the active speech task (if any) and silences the Voice bus.
 fn stop_active_speech() {
     stop_speech_slot(&ACTIVE_SPEECH);
-}
-
-fn close_speech_slot(slot: &Mutex<Option<ActiveSpeech>>, turn_id: &str) {
-    let mut guard = match slot.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if let Some(active) = guard.as_mut()
-        && active.turn_id == turn_id
-    {
-        active.sentences = None;
-    }
-}
-
-/// Closes the sentence channel of `turn_id` without cancelling playback, so
-/// queued and in-flight sentences drain, play, and report their clip digests.
-pub(crate) fn close_speech_input(turn_id: &str) {
-    close_speech_slot(&ACTIVE_SPEECH, turn_id);
 }
 
 /// Process-wide handle to the audio mixer thread.
@@ -1086,24 +997,15 @@ fn speech_finished(turn_id: &str, clips: Vec<String>) {
     }
 }
 
-/// Queues `sentence` on the pipeline of `turn_id`, starting a new pipeline
-/// (and cancelling the previous turn's) when the turn changed. Returns
-/// `false` when voice is off or no output/runtime is available.
-fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
+/// Starts preparing, synthesizing, and playing `text` on the Voice bus for
+/// `turn_id` (cancelling any previous speech). Returns `false` when voice is
+/// off, `text` is blank, or no output/runtime is available.
+fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> bool {
     let settings = global::<Settings>().with(Clone::clone);
-    if !settings.app.voice || sentence.text.trim().is_empty() {
+    if !settings.app.voice || text.trim().is_empty() {
         return false;
     }
     let mut active = lock_speech();
-    if let Some(current) = active.as_ref()
-        && current.turn_id == turn_id
-        && !current.cancel.is_cancelled()
-    {
-        return current
-            .sentences
-            .as_ref()
-            .is_some_and(|tx| tx.send(sentence).is_ok());
-    }
     if let Some(previous) = active.take() {
         previous.sink.stop_voice();
         previous.cancel.cancel();
@@ -1115,7 +1017,6 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
     ) else {
         return false;
     };
-    let (tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let sink = Arc::clone(&output.sink);
     let reply = reply_lang(&settings);
@@ -1128,26 +1029,30 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         tts: settings.tts,
     };
     let run_cancel = cancel.clone();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    let emotion_owned = emotion.map(ToOwned::to_owned);
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
     runtime.spawn(async move {
-        let clips = run_speech(queue, speech, rx, output, run_cancel, preparer).await;
-        let _ = done_tx.send(clips);
+        let clip = run_reply_speech(
+            queue,
+            speech,
+            text,
+            emotion_owned,
+            output,
+            run_cancel,
+            preparer,
+        )
+        .await;
+        let _ = done_tx.send(clip);
     });
     let turn = turn_id.to_owned();
     // nsh-core spawns detached tasks; dropping the handle does not cancel it.
     drop(spawn(async move {
-        if let Ok(clips) = done_rx.await {
-            speech_finished(&turn, clips);
+        if let Ok(Some(digest)) = done_rx.await {
+            speech_finished(&turn, vec![digest]);
         }
     }));
-    let accepted = tx.send(sentence).is_ok();
-    *active = Some(ActiveSpeech {
-        turn_id: turn_id.to_owned(),
-        sentences: Some(tx),
-        cancel,
-        sink,
-    });
-    accepted
+    *active = Some(ActiveSpeech { cancel, sink });
+    true
 }
 
 // --- NSH module ---------------------------------------------------------------
@@ -1225,9 +1130,6 @@ impl RyzaTalk {
         {
             store_voice_clips(&reply, clips);
         }
-        if !record.turn_id.is_empty() && record.completed {
-            close_speech_input(&record.turn_id);
-        }
         if !ids.reply_id.is_empty()
             && !global::<crate::state::misc::WelcomeState>()
                 .with(|welcome| welcome.milestones.get("talk").copied().unwrap_or(false))
@@ -1262,17 +1164,11 @@ impl RyzaTalk {
         Ok(favorite)
     }
 
-    /// Speaks sentence `index` of turn `turn_id` on the Voice bus: synthesis starts at once and playback follows the turn's earlier sentences in order. Resolves `false` when voice replies are off or no audio output is available.
-    pub fn speak_sentence(
-        turn_id: String,
-        index: u32,
-        text: String,
-        emotion: String,
-        _cx: &mut ModuleCx,
-    ) -> bool {
+    /// Speaks the finished reply of turn `turn_id` as one clip on the Voice bus. Resolves `false` when voice replies are off, `text` is blank, or no audio output is available.
+    pub fn speak_reply(turn_id: String, text: String, emotion: String, _cx: &mut ModuleCx) -> bool {
         ensure_initialized();
         let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
-        enqueue_sentence(&turn_id, TtsSentence::new(index, text, emotion))
+        start_reply_speech(&turn_id, text, emotion)
     }
 
     /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
@@ -1311,8 +1207,6 @@ impl RyzaTalk {
                 let cancel = CancellationToken::new();
                 let sink = Arc::clone(&output.sink);
                 *lock_speech() = Some(ActiveSpeech {
-                    turn_id,
-                    sentences: None,
                     cancel: cancel.clone(),
                     sink,
                 });
@@ -1321,24 +1215,9 @@ impl RyzaTalk {
                 });
                 true
             }
-            ReplayPlan::Speak(sentences) => {
+            ReplayPlan::Speak(text) => {
                 let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
-                let mut first = None;
-                for (index, sentence) in sentences.into_iter().enumerate() {
-                    let accepted = enqueue_sentence(
-                        &turn_id,
-                        TtsSentence::new(
-                            u32::try_from(index).unwrap_or(u32::MAX),
-                            sentence,
-                            emotion,
-                        ),
-                    );
-                    if first.is_none() {
-                        first = Some(accepted);
-                    }
-                }
-                close_speech_input(&turn_id);
-                first.unwrap_or(false)
+                start_reply_speech(&turn_id, text, emotion)
             }
         }
     }

@@ -11,8 +11,8 @@
 //   view is mounted.
 // - Line-1 tags reach the avatar the moment they stream (`tags`), not after
 //   the whole reply arrives.
-// - Each `sentence` starts TTS + Voice-bus playback in Rust immediately while
-//   the typewriter reveals the text, so audio and text run concurrently.
+// - Once the reply finishes (`done`), `RyzaTalk.speakReply` prepares,
+//   synthesizes, and plays the full reply as one clip on the Voice bus.
 // - `<state>` deltas apply in Rust as they stream (`RyzaTalk.applyState`); the
 //   Rust signals republish and the UI follows.
 //
@@ -32,7 +32,7 @@ export interface TalkBackend {
   abortTurn(turnId: string): Promise<boolean>;
   applyState(stateJson: string): Promise<string[]>;
   finishTurn(record: JsTurnRecord): Promise<JsTurnIds>;
-  speakSentence(turnId: string, index: number, text: string, emotion: string): Promise<boolean>;
+  speakReply(turnId: string, text: string, emotion: string): Promise<boolean>;
   stopSpeech(): void;
 }
 
@@ -43,7 +43,7 @@ export const rustTalkBackend: TalkBackend = {
   abortTurn: (turnId) => RyzaAi.abortTurn(turnId),
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
-  speakSentence: (turnId, index, text, emotion) => RyzaTalk.speakSentence(turnId, index, text, emotion),
+  speakReply: (turnId, text, emotion) => RyzaTalk.speakReply(turnId, text, emotion),
   stopSpeech: () => RyzaTalk.stopSpeech(),
 };
 
@@ -312,10 +312,6 @@ export class TalkLoop {
             if (turn.state().status === 'pending') turn.patch({ status: 'streaming' });
             break;
           }
-          case 'sentence':
-            // Spoken once for the whole reply in `#record` on `done`, so the
-            // TTS model controls inter-sentence pauses and prosody in one clip.
-            break;
           case 'state': {
             if (!event.stateJson) break;
             const tags = await this.#backend.applyState(event.stateJson).catch(() => [] as string[]);
@@ -344,7 +340,7 @@ export class TalkLoop {
     if (end.kind === 'done') {
       const spoken = turn.reply.trim();
       if (spoken) {
-        await this.#backend.speakSentence(turn.id, 0, spoken, live.emotion).catch(() => false);
+        await this.#backend.speakReply(turn.id, spoken, live.emotion).catch(() => false);
       }
     } else {
       this.typewriter.flush();

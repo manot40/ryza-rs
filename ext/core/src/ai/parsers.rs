@@ -9,8 +9,7 @@
 //! Output contract:
 //! - `<think>...</think>` -> [`StreamEvent::ThinkingDelta`] only.
 //! - Line-1 `[emotion:... attitude:...]` -> [`StreamEvent::FirstLineTags`].
-//! - Visible dialogue -> [`StreamEvent::TextDelta`] plus
-//!   [`StreamEvent::SentenceReady`] at sentence boundaries.
+//! - Visible dialogue -> [`StreamEvent::TextDelta`].
 //! - Trailing `<state>{...}</state>` -> validated [`StreamEvent::StateDelta`].
 
 use std::collections::BTreeMap;
@@ -73,15 +72,6 @@ pub enum StreamEvent {
     },
     /// Visible dialogue chunk for the typewriter UI.
     TextDelta(String),
-    /// Completed sentence for concurrent TTS synthesis.
-    SentenceReady {
-        /// Zero-based sentence index for this reply.
-        index: u32,
-        /// Sentence text, trimmed.
-        text: String,
-        /// Emotion active when the sentence completed.
-        emotion: Emotion,
-    },
     /// Validated `<state>` delta ready to apply atomically.
     StateDelta(StateDelta),
 }
@@ -669,8 +659,6 @@ pub struct StreamParser {
     in_state: bool,
     thinking: String,
     dialogue: String,
-    sentence_buf: String,
-    sentence_index: u32,
     emotion: Emotion,
     attitude: Attitude,
 }
@@ -692,8 +680,6 @@ impl StreamParser {
             in_state: false,
             thinking: String::new(),
             dialogue: String::new(),
-            sentence_buf: String::new(),
-            sentence_index: 0,
             emotion: Emotion::default(),
             attitude: Attitude::default(),
         }
@@ -773,7 +759,6 @@ impl StreamParser {
             }
         }
 
-        self.flush_sentence(&mut events);
         events
     }
 
@@ -958,38 +943,6 @@ impl StreamParser {
         }
         self.dialogue.push_str(text);
         events.push(StreamEvent::TextDelta(text.to_owned()));
-        self.sentence_buf.push_str(text);
-        self.emit_sentences(events);
-    }
-
-    fn emit_sentences(&mut self, events: &mut Vec<StreamEvent>) {
-        while let Some(end) = sentence_boundary(&self.sentence_buf) {
-            let sentence: String = self.sentence_buf[..end].trim().to_owned();
-            self.sentence_buf.drain(..end);
-            if sentence.is_empty() {
-                continue;
-            }
-            events.push(StreamEvent::SentenceReady {
-                index: self.sentence_index,
-                text: sentence,
-                emotion: self.emotion.clone(),
-            });
-            self.sentence_index += 1;
-        }
-    }
-
-    fn flush_sentence(&mut self, events: &mut Vec<StreamEvent>) {
-        let sentence = self.sentence_buf.trim().to_owned();
-        self.sentence_buf.clear();
-        if sentence.is_empty() {
-            return;
-        }
-        events.push(StreamEvent::SentenceReady {
-            index: self.sentence_index,
-            text: sentence,
-            emotion: self.emotion.clone(),
-        });
-        self.sentence_index += 1;
     }
 }
 
@@ -1020,36 +973,6 @@ fn partial_suffix_len(buf: &str, tags: &[&str]) -> usize {
         break;
     }
     0
-}
-
-/// End byte of the first complete sentence in `text`, if any.
-fn sentence_boundary(text: &str) -> Option<usize> {
-    for (index, ch) in text.char_indices() {
-        let next = text[index + ch.len_utf8()..].chars().next();
-        let boundary = match ch {
-            '。' | '！' | '？' | '!' | '?' | '…' | '\n' => true,
-            // A trailing dot is ambiguous (decimal / abbreviation): wait
-            // for the next chunk so "3.5" is not split.
-            '.' => next.is_some_and(char::is_whitespace),
-            _ => false,
-        };
-        if !boundary {
-            continue;
-        }
-        let mut end = index + ch.len_utf8();
-        while let Some(extra) = text[end..].chars().next() {
-            if matches!(
-                extra,
-                '。' | '！' | '？' | '!' | '?' | '…' | '」' | '』' | ')' | '）' | '"'
-            ) {
-                end += extra.len_utf8();
-            } else {
-                break;
-            }
-        }
-        return Some(end);
-    }
-    None
 }
 
 #[cfg(test)]
@@ -1083,16 +1006,6 @@ mod tests {
             .iter()
             .filter_map(|event| match event {
                 StreamEvent::ThinkingDelta(text) => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn sentences(events: &[StreamEvent]) -> Vec<(u32, String)> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                StreamEvent::SentenceReady { index, text, .. } => Some((*index, text.clone())),
                 _ => None,
             })
             .collect()
@@ -1235,31 +1148,6 @@ mod tests {
     }
 
     #[test]
-    fn sentence_boundaries_emit_incrementally_with_emotion() {
-        let mut parser = StreamParser::new();
-        let mut events = parser.push("[emotion:tease attitude:question]\nこんに");
-        assert!(sentences(&events).is_empty());
-        events.extend(parser.push("ちは。元"));
-        events.extend(parser.push("気？"));
-        events.extend(parser.finish());
-
-        let ready = sentences(&events);
-        assert_eq!(ready.len(), 2);
-        assert_eq!(ready[0].0, 0);
-        assert_eq!(ready[0].1, "こんにちは。");
-        assert_eq!(ready[1].0, 1);
-        assert_eq!(ready[1].1, "元気？");
-        let emotion = events
-            .iter()
-            .find_map(|event| match event {
-                StreamEvent::SentenceReady { emotion, .. } => Some(emotion.clone()),
-                _ => None,
-            })
-            .expect("sentence emotion");
-        assert_eq!(emotion.as_str(), "tease");
-    }
-
-    #[test]
     fn finish_flushes_unclosed_think_and_text() {
         let mut parser = StreamParser::new();
         let mut events = parser.push("[emotion:happy attitude:agree]\nhello <think>still thinking");
@@ -1287,7 +1175,6 @@ mod tests {
         let mut events = parser.push("plain text");
         events.extend(parser.finish());
         assert_eq!(text_of(&events), "plain text");
-        assert_eq!(sentences(&events), vec![(0, "plain text".to_owned())]);
     }
 
     #[test]

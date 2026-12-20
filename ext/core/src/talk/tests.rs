@@ -485,7 +485,7 @@ fn speech_settings() -> SpeechSettings {
 }
 
 #[tokio::test]
-async fn run_speech_plays_every_sentence_in_arrival_order() {
+async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
     let texts = Arc::new(Mutex::new(Vec::new()));
     let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
         texts: Arc::clone(&texts),
@@ -496,31 +496,25 @@ async fn run_speech_plays_every_sentence_in_arrival_order() {
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let (tx, rx) = mpsc::unbounded_channel();
-    tx.send(TtsSentence::new(0, "one", None)).expect("send");
-    tx.send(TtsSentence::new(1, "two", Some("happy")))
-        .expect("send");
-    drop(tx);
-    let digests = tokio::time::timeout(
+    let digest = tokio::time::timeout(
         Duration::from_secs(5),
-        run_speech(
+        run_reply_speech(
             queue,
             speech_settings(),
-            rx,
+            "Hi! Ready?".to_owned(),
+            Some("happy".to_owned()),
             output,
             CancellationToken::new(),
             Arc::new(PassThroughPreparer),
         ),
     )
     .await
-    .expect("speech finishes");
-    assert_eq!(*texts.lock().expect("texts"), vec!["one", "two"]);
-    assert_eq!(sink.played.lock().expect("played").len(), 2);
+    .expect("speech finishes")
+    .expect("digest");
+    assert_eq!(*texts.lock().expect("texts"), vec!["Hi! Ready?"]);
+    assert_eq!(sink.played.lock().expect("played").len(), 1);
     assert!(!sink.stopped.load(Ordering::SeqCst), "not cancelled");
-    assert_eq!(digests.len(), 2);
-    assert!(!digests[0].is_empty());
-    assert!(!digests[1].is_empty());
-    assert_ne!(digests[0], digests[1]);
+    assert!(!digest.is_empty());
 }
 
 #[tokio::test]
@@ -534,21 +528,23 @@ async fn cancellation_returns_without_contacting_the_voice_sink() {
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let (_tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
-    let task = tokio::spawn(run_speech(
-        queue,
-        speech_settings(),
-        rx,
-        output,
-        cancel.clone(),
-        Arc::new(PassThroughPreparer),
-    ));
     cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .expect("speech stops")
-        .expect("task");
+    let digest = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_reply_speech(
+            queue,
+            speech_settings(),
+            "hello".to_owned(),
+            None,
+            output,
+            cancel,
+            Arc::new(PassThroughPreparer),
+        ),
+    )
+    .await
+    .expect("speech stops");
+    assert!(digest.is_none());
     assert_eq!(
         sink.stop_calls(),
         0,
@@ -568,21 +564,19 @@ async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let (tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let slot = Mutex::new(Some(ActiveSpeech {
-        turn_id: "old".to_owned(),
-        sentences: Some(tx),
         cancel: cancel.clone(),
         sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
     }));
-    let task = tokio::spawn(run_speech(
+    let task = tokio::spawn(run_reply_speech(
         queue,
         speech_settings(),
-        rx,
+        "slow".to_owned(),
+        None,
         output,
         cancel,
-        Arc::new(PassThroughPreparer),
+        Arc::new(SleepyPreparer),
     ));
     tokio::task::yield_now().await;
 
@@ -617,34 +611,10 @@ fn speech_lang_prefers_the_tts_language_then_the_reply_language() {
     assert_eq!(speech_lang(&settings), "ja");
 }
 
-struct DelayFirstPreparer;
-
-impl LinePreparer for DelayFirstPreparer {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        _previous: Option<&'a str>,
-        _emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
-        let owned = text.to_owned();
-        Box::pin(async move {
-            if owned == "one" {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-            format!("{owned}!")
-        })
-    }
-}
-
 struct SleepyPreparer;
 
 impl LinePreparer for SleepyPreparer {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        _previous: Option<&'a str>,
-        _emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
+    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
         let owned = text.to_owned();
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -656,12 +626,7 @@ impl LinePreparer for SleepyPreparer {
 struct DropSighPreparer;
 
 impl LinePreparer for DropSighPreparer {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        _previous: Option<&'a str>,
-        _emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
+    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
         let owned = if text == "*sigh*" {
             String::new()
         } else {
@@ -669,38 +634,6 @@ impl LinePreparer for DropSighPreparer {
         };
         Box::pin(async move { owned })
     }
-}
-
-#[tokio::test]
-async fn prepare_completing_out_of_order_still_plays_in_index_order() {
-    let texts = Arc::new(Mutex::new(Vec::new()));
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
-        texts: Arc::clone(&texts),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (tx, rx) = mpsc::unbounded_channel();
-    tx.send(TtsSentence::new(0, "one", None)).expect("send");
-    tx.send(TtsSentence::new(1, "two", None)).expect("send");
-    drop(tx);
-    let _digests = tokio::time::timeout(
-        Duration::from_secs(5),
-        run_speech(
-            queue,
-            speech_settings(),
-            rx,
-            output,
-            CancellationToken::new(),
-            Arc::new(DelayFirstPreparer),
-        ),
-    )
-    .await
-    .expect("speech finishes");
-    assert_eq!(*texts.lock().expect("texts"), vec!["one!", "two!"]);
 }
 
 #[tokio::test]
@@ -714,29 +647,28 @@ async fn cancel_during_prepare_returns_without_playing() {
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let (tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
-    let task = tokio::spawn(run_speech(
+    let task = tokio::spawn(run_reply_speech(
         queue,
         speech_settings(),
-        rx,
+        "slow".to_owned(),
+        None,
         output,
         cancel.clone(),
         Arc::new(SleepyPreparer),
     ));
-    tx.send(TtsSentence::new(0, "slow", None)).expect("send");
     tokio::task::yield_now().await;
     cancel.cancel();
-    let digests = tokio::time::timeout(Duration::from_secs(2), task)
+    let digest = tokio::time::timeout(Duration::from_secs(2), task)
         .await
         .expect("cancels promptly")
         .expect("task");
-    assert!(digests.is_empty());
+    assert!(digest.is_none());
     assert!(sink.played.lock().expect("played").is_empty());
 }
 
 #[tokio::test]
-async fn an_empty_prepared_line_is_skipped() {
+async fn an_empty_prepared_reply_is_skipped() {
     let texts = Arc::new(Mutex::new(Vec::new()));
     let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
         texts: Arc::clone(&texts),
@@ -747,16 +679,13 @@ async fn an_empty_prepared_line_is_skipped() {
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let (tx, rx) = mpsc::unbounded_channel();
-    tx.send(TtsSentence::new(0, "*sigh*", None)).expect("send");
-    tx.send(TtsSentence::new(1, "next", None)).expect("send");
-    drop(tx);
-    let _digests = tokio::time::timeout(
+    let digest = tokio::time::timeout(
         Duration::from_secs(5),
-        run_speech(
+        run_reply_speech(
             queue,
             speech_settings(),
-            rx,
+            "*sigh*".to_owned(),
+            None,
             output,
             CancellationToken::new(),
             Arc::new(DropSighPreparer),
@@ -764,7 +693,9 @@ async fn an_empty_prepared_line_is_skipped() {
     )
     .await
     .expect("speech finishes");
-    assert_eq!(*texts.lock().expect("texts"), vec!["next"]);
+    assert!(digest.is_none());
+    assert!(texts.lock().expect("texts").is_empty());
+    assert!(sink.played.lock().expect("played").is_empty());
 }
 
 #[test]
@@ -849,7 +780,7 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
     };
     assert_eq!(
         replay_plan(&entry, |d| d == "a"),
-        ReplayPlan::Speak(vec!["Hi! How are you?".to_owned()])
+        ReplayPlan::Speak("Hi! How are you?".to_owned())
     );
 
     let no_clips = HistoryEntry {
@@ -858,7 +789,7 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
     };
     assert_eq!(
         replay_plan(&no_clips, |_| true),
-        ReplayPlan::Speak(vec!["Hi! How are you?".to_owned()])
+        ReplayPlan::Speak("Hi! How are you?".to_owned())
     );
 }
 
@@ -893,147 +824,4 @@ async fn play_cached_clips_plays_every_cached_digest_in_order() {
     .await;
     assert_eq!(played, vec![k1.digest_hex(), k2.digest_hex()]);
     assert_eq!(sink.played.lock().expect("played").len(), 2);
-}
-
-#[tokio::test]
-async fn close_speech_input_closes_matching_turn_only_and_lets_run_speech_finish() {
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
-        texts: Arc::new(Mutex::new(Vec::new())),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (tx, rx) = mpsc::unbounded_channel();
-    tx.send(TtsSentence::new(0, "one", None)).expect("send");
-    tx.send(TtsSentence::new(1, "two", None)).expect("send");
-    let cancel = CancellationToken::new();
-    let slot = Mutex::new(Some(ActiveSpeech {
-        turn_id: "t1".to_owned(),
-        sentences: Some(tx),
-        cancel: cancel.clone(),
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-    }));
-
-    let task = tokio::spawn(run_speech(
-        queue,
-        speech_settings(),
-        rx,
-        output,
-        cancel,
-        Arc::new(PassThroughPreparer),
-    ));
-
-    close_speech_slot(&slot, "other");
-    assert!(
-        slot.lock()
-            .expect("slot")
-            .as_ref()
-            .expect("active")
-            .sentences
-            .is_some(),
-        "non-matching turn stays open"
-    );
-
-    close_speech_slot(&slot, "t1");
-    assert!(
-        slot.lock()
-            .expect("slot")
-            .as_ref()
-            .expect("active")
-            .sentences
-            .is_none(),
-        "matching turn sender dropped"
-    );
-
-    let digests = tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .expect("run_speech finishes once sender closes")
-        .expect("task");
-    assert_eq!(digests.len(), 2);
-    assert!(!digests[0].is_empty() && !digests[1].is_empty());
-    assert_ne!(digests[0], digests[1]);
-}
-
-struct BlockSecondPreparer;
-
-impl LinePreparer for BlockSecondPreparer {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        _previous: Option<&'a str>,
-        _emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
-        let owned = text.to_owned();
-        Box::pin(async move {
-            if owned == "two" {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-            }
-            owned
-        })
-    }
-}
-
-struct NotifyingSink {
-    inner: RecordingSink,
-    played_once: Arc<tokio::sync::Notify>,
-}
-
-impl VoiceSink for NotifyingSink {
-    fn play_voice(&self, clip: Clip) -> Result<(), VoicePlayerError> {
-        let result = self.inner.play_voice(clip);
-        self.played_once.notify_waiters();
-        result
-    }
-
-    fn stop_voice(&self) {
-        self.inner.stop_voice();
-    }
-
-    fn is_voice_speaking(&self) -> bool {
-        self.inner.is_voice_speaking()
-    }
-}
-
-#[tokio::test]
-async fn cancel_during_prepare_returns_already_played_digests() {
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
-        texts: Arc::new(Mutex::new(Vec::new())),
-    }));
-    let played_once = Arc::new(tokio::sync::Notify::new());
-    let sink = Arc::new(NotifyingSink {
-        inner: RecordingSink::default(),
-        played_once: Arc::clone(&played_once),
-    });
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (tx, rx) = mpsc::unbounded_channel();
-    let cancel = CancellationToken::new();
-    let task = tokio::spawn(run_speech(
-        queue,
-        speech_settings(),
-        rx,
-        output,
-        cancel.clone(),
-        Arc::new(BlockSecondPreparer),
-    ));
-    tx.send(TtsSentence::new(0, "one", None)).expect("send");
-    tx.send(TtsSentence::new(1, "two", None)).expect("send");
-
-    tokio::time::timeout(Duration::from_secs(5), played_once.notified())
-        .await
-        .expect("first sentence plays");
-    cancel.cancel();
-
-    let digests = tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .expect("cancels promptly")
-        .expect("task");
-    assert_eq!(digests.len(), 1);
-    assert!(!digests[0].is_empty());
 }

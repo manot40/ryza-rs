@@ -189,14 +189,12 @@ pub struct JsStreamEvent {
     pub kind: String,
     /// Id of the turn that produced this event.
     pub turn_id: String,
-    /// Thinking chunk, dialogue chunk, or sentence text.
+    /// Thinking chunk or dialogue chunk.
     pub text: Option<String>,
-    /// Emotion tag (`tags` and `sentence` events).
+    /// Emotion tag (`tags` events).
     pub emotion: Option<String>,
     /// Attitude tag (`tags` events).
     pub attitude: Option<String>,
-    /// Zero-based sentence index (`sentence` events).
-    pub sentence_index: Option<u32>,
     /// Serialized `<state>` JSON delta (`state` events).
     pub state_json: Option<String>,
     /// Failure message (`error` and `cancelled` events).
@@ -231,17 +229,6 @@ impl JsStreamEvent {
             StreamEvent::TextDelta(text) => {
                 let mut out = Self::bare("text", turn_id);
                 out.text = Some(text);
-                out
-            }
-            StreamEvent::SentenceReady {
-                index,
-                text,
-                emotion,
-            } => {
-                let mut out = Self::bare("sentence", turn_id);
-                out.text = Some(text);
-                out.emotion = Some(emotion.to_string());
-                out.sentence_index = Some(index);
                 out
             }
             StreamEvent::StateDelta(delta) => {
@@ -1740,14 +1727,6 @@ mod tests {
             joined_text(&events, "text"),
             "Hello there. Second sentence here!"
         );
-        let sentences: Vec<_> = events
-            .iter()
-            .filter(|event| event.kind == "sentence")
-            .collect();
-        assert_eq!(sentences.len(), 2, "events: {events:?}");
-        assert_eq!(sentences[0].sentence_index, Some(0));
-        assert_eq!(sentences[0].text.as_deref(), Some("Hello there."));
-        assert_eq!(sentences[1].text.as_deref(), Some("Second sentence here!"));
         let state = events
             .iter()
             .find(|event| event.kind == "state")

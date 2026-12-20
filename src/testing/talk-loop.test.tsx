@@ -67,8 +67,8 @@ function fakeBackend() {
       const ids: JsTurnIds = { userId: 'u1', replyId: record.completed ? 'r1' : '' };
       return Promise.resolve(ids);
     },
-    speakSentence: (_turnId, index, text) => {
-      calls.push(`speak:${index}:${text}`);
+    speakReply: (_turnId, text) => {
+      calls.push(`speak:${text}`);
       return Promise.resolve(true);
     },
     stopSpeech: () => {
@@ -144,9 +144,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'tags', turnId: 'turn-a', emotion: 'happy', attitude: 'agree' });
   loop.handle({ kind: 'text', turnId: 'turn-x', text: 'ignored: another turn' });
   loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Hi! ' });
-  loop.handle({ kind: 'sentence', turnId: 'turn-a', text: 'Hi!', sentenceIndex: 0, emotion: 'happy' });
   loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Ready?' });
-  loop.handle({ kind: 'sentence', turnId: 'turn-a', text: 'Ready?', sentenceIndex: 1, emotion: 'happy' });
   loop.handle({ kind: 'state', turnId: 'turn-a', stateJson: '{"quest":{"step_add":1}}' });
   await settle();
   expect(stagePatches).toEqual(['happy/agree']);
@@ -158,7 +156,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'done', turnId: 'turn-a' });
   await settle();
   await settle();
-  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual(['speak:0:Hi! Ready?']);
+  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual(['speak:Hi! Ready?']);
   expect(fake.records).toEqual([
     {
       turnId: 'turn-a',
@@ -212,7 +210,7 @@ test('a delayed finalize keeps the finished turn intact and blocks the next send
       calls.push(`finish:${record.userText}`);
       return finishGate.promise;
     },
-    speakSentence: () => Promise.resolve(true),
+    speakReply: () => Promise.resolve(true),
     stopSpeech: () => {
       calls.push('stop-speech');
     },

@@ -65,13 +65,11 @@ pub fn same_language(a: &str, b: &str) -> bool {
     lang_prefix(a) == lang_prefix(b)
 }
 
-/// Inputs used to plan and build instructions for one spoken line.
+/// Inputs used to plan and build instructions for one spoken reply.
 #[derive(Debug, Clone, Copy)]
 pub struct LineInput<'a> {
-    /// Current sentence text.
+    /// Reply text to prepare.
     pub text: &'a str,
-    /// Immediately preceding sentence, if any.
-    pub previous: Option<&'a str>,
     /// Line emotion tag.
     pub emotion: &'a str,
     /// Language Ryza replied in.
@@ -141,16 +139,6 @@ pub fn build_instructions(task: LineTask, input: &LineInput<'_>, hint: Option<&C
             out.push_str(directive);
         }
         out.push_str(". Keep this feeling.");
-    }
-    if let Some(prev) = input.previous {
-        let prev_spoken = strip_actions(prev);
-        if !prev_spoken.is_empty() {
-            out.push_str(" The previous line was: \"");
-            out.push_str(&prev_spoken);
-            out.push_str(
-                "\". Keep the tone consistent with it, but do not repeat or translate it.",
-            );
-        }
     }
     out.push_str(" Lines may contain stage directions wrapped in *asterisks*; they are actions, not speech; never include them. Do not use em-dashes; use natural commas, periods, or ellipses instead. Output ONLY the line: no quotes, notes, or linebreaks.");
     if let Some(hint) = hint {
@@ -249,16 +237,11 @@ pub fn finish_line(
     })
 }
 
-/// Prepares one spoken sentence; never fails (falls back to the
+/// Prepares one spoken reply; never fails (falls back to the
 /// action-stripped text).
 pub trait LinePreparer: Send + Sync {
     /// Returns the text to synthesize for `text`.
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        previous: Option<&'a str>,
-        emotion: &'a str,
-    ) -> BoxFuture<'a, String>;
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, String>;
 }
 
 /// Returns the text unchanged (tests, replays with preparation disabled).
@@ -266,12 +249,7 @@ pub trait LinePreparer: Send + Sync {
 pub struct PassThroughPreparer;
 
 impl LinePreparer for PassThroughPreparer {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        _previous: Option<&'a str>,
-        _emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
+    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
         let owned = text.to_owned();
         Box::pin(async move { owned })
     }
@@ -328,14 +306,8 @@ impl<B: TranslationBackend> SpeechLinePreparer<B> {
 }
 
 impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
-    fn prepare<'a>(
-        &'a self,
-        text: &'a str,
-        previous: Option<&'a str>,
-        emotion: &'a str,
-    ) -> BoxFuture<'a, String> {
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, String> {
         let spoken = sanitize_dashes(&strip_actions(text));
-        let prev_owned = previous.map(str::to_owned);
         let emotion_owned = emotion.to_owned();
         Box::pin(async move {
             if spoken.is_empty() {
@@ -343,7 +315,6 @@ impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
             }
             let input = LineInput {
                 text: &spoken,
-                previous: prev_owned.as_deref(),
                 emotion: &emotion_owned,
                 reply_lang: &self.reply_lang,
                 speech_lang: &self.speech_lang,
@@ -542,7 +513,6 @@ mod tests {
         {
             let input = LineInput {
                 text,
-                previous: None,
                 emotion,
                 reply_lang,
                 speech_lang,
@@ -572,7 +542,6 @@ mod tests {
         let hint = cue_hint(CueEngine::FishS2, "s2", "happy").expect("hint");
         let input = LineInput {
             text: "Ready to go!",
-            previous: Some("Hello."),
             emotion: "happy",
             reply_lang: "en",
             speech_lang: "ja",
@@ -581,10 +550,6 @@ mod tests {
         assert!(instructions.contains("into Japanese"), "{instructions}");
         assert!(
             instructions.contains("currently feeling \"happy\""),
-            "{instructions}"
-        );
-        assert!(
-            instructions.contains("previous line was: \"Hello.\""),
             "{instructions}"
         );
         assert!(
@@ -635,7 +600,7 @@ mod tests {
             "ja",
             600,
         );
-        assert_eq!(preparer.prepare("*waves* Hi", None, "happy").await, "Hi");
+        assert_eq!(preparer.prepare("*waves* Hi", "happy").await, "Hi");
     }
 
     #[tokio::test]
@@ -644,7 +609,7 @@ mod tests {
         let calls = Arc::clone(&backend.calls);
         let preparer: SpeechLinePreparer<ScriptedBackend> =
             SpeechLinePreparer::new(leaked_translator(), None, None, "en", "ja", 600);
-        assert_eq!(preparer.prepare("*waves* Hi", None, "happy").await, "Hi");
+        assert_eq!(preparer.prepare("*waves* Hi", "happy").await, "Hi");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

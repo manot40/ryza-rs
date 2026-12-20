@@ -49,7 +49,7 @@ const scripted: TalkBackend = {
   },
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
-  speakSentence: () => {
+  speakReply: () => {
     spoken.update((n) => n + 1);
     return Promise.resolve(true);
   },
@@ -76,12 +76,6 @@ function streamReply() {
   emit({ kind: 'tags', emotion: 'happy', attitude: 'agree' });
   emit({ kind: 'text', text: 'Hello ' });
   emit({ kind: 'text', text: '**there**, traveler!' });
-  emit({
-    kind: 'sentence',
-    text: 'Hello there, traveler!',
-    sentenceIndex: 0,
-    emotion: 'happy',
-  });
   emit({ kind: 'state', stateJson: '{"exp_delta":1}' });
   emit({ kind: 'done' });
 }
@@ -90,12 +84,6 @@ function streamReply2() {
   emit({ kind: 'thinking', text: 'Second thought' });
   emit({ kind: 'tags', emotion: 'shy', attitude: 'nod' });
   emit({ kind: 'text', text: 'Second answer here.' });
-  emit({
-    kind: 'sentence',
-    text: 'Second answer here.',
-    sentenceIndex: 0,
-    emotion: 'shy',
-  });
   emit({ kind: 'done' });
 }
 
