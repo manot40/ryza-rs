@@ -349,6 +349,7 @@ export class TalkLoop {
       if (end.kind === "error") this.#onFailure?.(failure ?? "network", end.error);
     }
     const record: JsTurnRecord = {
+      turnId: turn.id,
       userText: live.userText,
       replyText: turn.reply,
       emotion: live.emotion,

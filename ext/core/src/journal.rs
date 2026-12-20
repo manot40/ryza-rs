@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn clear_history_drops_history_and_pending_but_keeps_cards() {
         let mut stores = SaveSnapshot::default();
-        stores.session.push_history("user", "hi", 1, None);
+        stores.session.push_history("user", "hi", 1, "");
         stores.memory.ingest("hi", "hello", None, 1);
         stores.memory.sessions.push(card("c1", "kept"));
         stores.longmem.push_pending("user", "hi", "t");

@@ -93,8 +93,9 @@ fn build_chat_request_sends_only_the_last_history_turns_of_session_history() {
             role: (*role).to_owned(),
             text: format!("line {index}"),
             at_ms: 0,
-            voice_key: None,
             favorite: false,
+            voice_clips: Vec::new(),
+            emotion: String::new(),
         });
     }
     let request =
@@ -202,6 +203,7 @@ fn record_turn_appends_both_lines_ingests_memory_and_spends_stamina() {
     let mut stores = stores_from(&ready_snapshot());
     let cost = turn_cost(&stores.settings);
     let record = JsTurnRecord {
+        turn_id: String::new(),
         user_text: "hi".to_owned(),
         reply_text: "Hey there!".to_owned(),
         emotion: "happy".to_owned(),
@@ -272,6 +274,7 @@ fn record_turn_ignores_memory_when_disabled() {
     snapshot.settings.memory.enabled = false;
     let mut stores = stores_from(&snapshot);
     let record = JsTurnRecord {
+        turn_id: String::new(),
         user_text: "hi".to_owned(),
         reply_text: "hey".to_owned(),
         emotion: "happy".to_owned(),
@@ -762,4 +765,56 @@ async fn an_empty_prepared_line_is_skipped() {
     .await
     .expect("speech finishes");
     assert_eq!(*texts.lock().expect("texts"), vec!["next"]);
+}
+
+#[test]
+fn ledger_pairs_clips_and_reply_in_either_order() {
+    let mut ledger = VoiceLedger::default();
+    assert_eq!(ledger.reply_recorded("t1", "r1"), None);
+    assert_eq!(
+        ledger.clips_ready("t1", vec!["d".to_owned()]),
+        Some(("r1".to_owned(), vec!["d".to_owned()]))
+    );
+
+    assert_eq!(ledger.clips_ready("t2", vec!["c".to_owned()]), None);
+    assert_eq!(
+        ledger.reply_recorded("t2", "r2"),
+        Some(("r2".to_owned(), vec!["c".to_owned()]))
+    );
+
+    assert_eq!(ledger.clips_ready("t1", vec!["d2".to_owned()]), None);
+}
+
+#[test]
+fn ledger_forgets_the_oldest_unpaired_turns_beyond_the_cap() {
+    let mut ledger = VoiceLedger::default();
+    for i in 0..=LEDGER_CAP {
+        assert_eq!(
+            ledger.reply_recorded(&format!("t{i}"), &format!("r{i}")),
+            None
+        );
+    }
+    assert_eq!(ledger.clips_ready("t0", vec!["d0".to_owned()]), None);
+    let last = format!("t{LEDGER_CAP}");
+    let last_reply = format!("r{LEDGER_CAP}");
+    assert_eq!(
+        ledger.clips_ready(&last, vec!["dl".to_owned()]),
+        Some((last_reply, vec!["dl".to_owned()]))
+    );
+}
+
+#[test]
+fn record_turn_stores_the_reply_emotion() {
+    let mut stores = stores_from(&ready_snapshot());
+    let record = JsTurnRecord {
+        turn_id: String::new(),
+        user_text: "hi".to_owned(),
+        reply_text: "Hey there!".to_owned(),
+        emotion: "happy".to_owned(),
+        completed: true,
+        ..JsTurnRecord::default()
+    };
+    record_turn(&mut stores, &record, 42);
+    assert_eq!(stores.session.history[0].emotion, "");
+    assert_eq!(stores.session.history[1].emotion, "happy");
 }

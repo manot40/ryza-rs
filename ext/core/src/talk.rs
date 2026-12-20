@@ -21,6 +21,7 @@
 //! they are unit-testable without an engine, audio device, or network.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -354,6 +355,8 @@ pub fn apply_state_delta(
 /// One finished (or interrupted) exchange, as reported by TSX.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct JsTurnRecord {
+    /// The turn id (links speech clips to the reply entry).
+    pub turn_id: String,
     /// The player's message.
     pub user_text: String,
     /// Ryza's full reply text (empty when the turn failed or was cancelled before any text).
@@ -392,14 +395,16 @@ pub fn record_turn(
     let mut ids = JsTurnIds::default();
     let user_text = record.user_text.trim();
     if !user_text.is_empty() {
-        ids.user_id = stores.session.push_history("user", user_text, at_ms, None);
+        ids.user_id = stores.session.push_history("user", user_text, at_ms, "");
         changed.session = true;
     }
     let reply = record.reply_text.trim();
     if !record.completed || reply.is_empty() {
         return (ids, changed);
     }
-    ids.reply_id = stores.session.push_history("assistant", reply, at_ms, None);
+    ids.reply_id = stores
+        .session
+        .push_history("assistant", reply, at_ms, &record.emotion);
     changed.session = true;
 
     let settings = &stores.settings;
@@ -851,6 +856,79 @@ pub(crate) fn speech_lang(settings: &Settings) -> String {
     reply_lang(settings)
 }
 
+/// Maximum unpaired turns kept on each side of [`VoiceLedger`].
+pub(crate) const LEDGER_CAP: usize = 16;
+
+/// Pairs a turn's recorded reply history id with the cache digests of the
+/// clips `run_speech` played, regardless of which finishes first.
+#[derive(Debug, Default)]
+pub(crate) struct VoiceLedger {
+    replies: VecDeque<(String, String)>,
+    clips: VecDeque<(String, Vec<String>)>,
+}
+
+impl VoiceLedger {
+    /// Pairs with clips already reported for `turn_id`, else remembers the reply.
+    pub(crate) fn reply_recorded(
+        &mut self,
+        turn_id: &str,
+        reply_id: &str,
+    ) -> Option<(String, Vec<String>)> {
+        if let Some(pos) = self.clips.iter().position(|(id, _)| id == turn_id) {
+            let (_, clips) = self.clips.remove(pos)?;
+            return Some((reply_id.to_owned(), clips));
+        }
+        if self.replies.len() >= LEDGER_CAP {
+            self.replies.pop_front();
+        }
+        self.replies
+            .push_back((turn_id.to_owned(), reply_id.to_owned()));
+        None
+    }
+
+    /// Pairs with a reply already recorded for `turn_id`, else remembers the clips.
+    pub(crate) fn clips_ready(
+        &mut self,
+        turn_id: &str,
+        clips: Vec<String>,
+    ) -> Option<(String, Vec<String>)> {
+        if let Some(pos) = self.replies.iter().position(|(id, _)| id == turn_id) {
+            let (_, reply_id) = self.replies.remove(pos)?;
+            return Some((reply_id, clips));
+        }
+        if self.clips.len() >= LEDGER_CAP {
+            self.clips.pop_front();
+        }
+        self.clips.push_back((turn_id.to_owned(), clips));
+        None
+    }
+}
+
+thread_local! {
+    static VOICE_LEDGER: RefCell<VoiceLedger> = RefCell::new(VoiceLedger::default());
+}
+
+/// Writes `clips` onto history entry `reply_id` (persist + republish); logs on failure.
+fn store_voice_clips(reply_id: &str, clips: Vec<String>) {
+    if let Err(error) = crate::nsh_exports::transact(|stores| {
+        stores.session.attach_voice_clips(reply_id, clips);
+        Ok(())
+    }) {
+        tracing::warn!(%error, reply_id, "failed to attach voice clips to history entry");
+    }
+}
+
+fn speech_finished(turn_id: &str, clips: Vec<String>) {
+    if clips.is_empty() || turn_id.starts_with("replay-") {
+        return;
+    }
+    if let Some((reply_id, clips)) =
+        VOICE_LEDGER.with(|ledger| ledger.borrow_mut().clips_ready(turn_id, clips))
+    {
+        store_voice_clips(&reply_id, clips);
+    }
+}
+
 /// Queues `sentence` on the pipeline of `turn_id`, starting a new pipeline
 /// (and cancelling the previous turn's) when the turn changed. Returns
 /// `false` when voice is off or no output/runtime is available.
@@ -890,9 +968,18 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
         tts: settings.tts,
     };
     let run_cancel = cancel.clone();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Vec<String>>();
     runtime.spawn(async move {
-        let _clips = run_speech(queue, speech, rx, output, run_cancel, preparer).await;
+        let clips = run_speech(queue, speech, rx, output, run_cancel, preparer).await;
+        let _ = done_tx.send(clips);
     });
+    let turn = turn_id.to_owned();
+    // nsh-core spawns detached tasks; dropping the handle does not cancel it.
+    drop(spawn(async move {
+        if let Ok(clips) = done_rx.await {
+            speech_finished(&turn, clips);
+        }
+    }));
     let accepted = tx.send(sentence).is_ok();
     *active = Some(ActiveSpeech {
         turn_id: turn_id.to_owned(),
@@ -968,6 +1055,16 @@ impl RyzaTalk {
         let mut stores = live_stores();
         let (ids, changed) = record_turn(&mut stores, &record, now_ms());
         commit(stores, changed)?;
+        if !record.turn_id.is_empty()
+            && !ids.reply_id.is_empty()
+            && let Some((reply, clips)) = VOICE_LEDGER.with(|ledger| {
+                ledger
+                    .borrow_mut()
+                    .reply_recorded(&record.turn_id, &ids.reply_id)
+            })
+        {
+            store_voice_clips(&reply, clips);
+        }
         if !ids.reply_id.is_empty()
             && !global::<crate::state::misc::WelcomeState>()
                 .with(|welcome| welcome.milestones.get("talk").copied().unwrap_or(false))

@@ -29,12 +29,15 @@ pub struct HistoryEntry {
     /// Epoch milliseconds.
     #[serde(rename = "at", default)]
     pub at_ms: i64,
-    /// Voice clip key for replay/favorite audio, when recorded.
-    #[serde(rename = "voiceKey", default, skip_serializing_if = "Option::is_none")]
-    pub voice_key: Option<String>,
     /// User favorite marker.
     #[serde(default)]
     pub favorite: bool,
+    /// Voice-cache digests of the clips spoken for this line, in order.
+    #[serde(rename = "voiceClips", default, skip_serializing_if = "Vec::is_empty")]
+    pub voice_clips: Vec<String>,
+    /// Line-1 emotion the line was spoken with (empty when none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub emotion: String,
 }
 
 /// Snapshot stored in one save slot.
@@ -103,23 +106,27 @@ impl Default for SessionState {
 
 impl SessionState {
     /// Appends a history entry and returns its id.
-    pub fn push_history(
-        &mut self,
-        role: &str,
-        text: &str,
-        at_ms: i64,
-        voice_key: Option<String>,
-    ) -> String {
+    pub fn push_history(&mut self, role: &str, text: &str, at_ms: i64, emotion: &str) -> String {
         let id = format!("h{at_ms}-{}", self.history.len());
         self.history.push(HistoryEntry {
             id: id.clone(),
             role: role.to_owned(),
             text: text.to_owned(),
             at_ms,
-            voice_key,
             favorite: false,
+            voice_clips: Vec::new(),
+            emotion: emotion.to_owned(),
         });
         id
+    }
+
+    /// Sets the clips of entry `id`; returns `false` when the id is unknown.
+    pub fn attach_voice_clips(&mut self, id: &str, clips: Vec<String>) -> bool {
+        let Some(entry) = self.history.iter_mut().find(|entry| entry.id == id) else {
+            return false;
+        };
+        entry.voice_clips = clips;
+        true
     }
 
     /// Toggles the favorite flag; returns the new flag, or `None` when
@@ -202,7 +209,7 @@ mod tests {
     #[test]
     fn toggle_favorite_flips_and_reports_unknown_ids() {
         let mut session = SessionState::default();
-        let id = session.push_history("user", "hi", 1, None);
+        let id = session.push_history("user", "hi", 1, "");
         assert_eq!(session.toggle_favorite(&id), Some(true));
         assert_eq!(session.toggle_favorite(&id), Some(false));
         assert_eq!(session.toggle_favorite("missing"), None);
@@ -214,7 +221,7 @@ mod tests {
         let mut session = SessionState::default();
         let mut memory = MemoryState::default();
         let mut longmem = LongMemState::default();
-        session.push_history("user", "hi", 1, None);
+        session.push_history("user", "hi", 1, "");
         memory.ingest("u", "a", None, 1);
         longmem.push_pending("user", "u", "2026-01-01");
         session.clear_history_and_memory(&mut memory, &mut longmem);
@@ -239,5 +246,38 @@ mod tests {
         let session = SessionState::default();
         assert_eq!(session.slots.len(), SAVE_SLOTS);
         assert!(session.slots.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn attach_voice_clips_sets_the_entry_and_rejects_unknown_ids() {
+        let mut session = SessionState::default();
+        let id = session.push_history("assistant", "hi", 1, "happy");
+        assert!(session.attach_voice_clips(&id, vec!["d1".to_owned(), "d2".to_owned()]));
+        assert_eq!(session.history[0].voice_clips, vec!["d1", "d2"]);
+        assert!(!session.attach_voice_clips("missing", vec!["d3".to_owned()]));
+    }
+
+    #[test]
+    fn history_entries_without_new_fields_still_load() {
+        let entry: HistoryEntry =
+            serde_json::from_str(r#"{"id":"h1","role":"assistant","content":"hi","at":1}"#)
+                .expect("deserialize legacy entry");
+        assert!(entry.voice_clips.is_empty());
+        assert!(entry.emotion.is_empty());
+
+        let with_clips = HistoryEntry {
+            id: "h2".to_owned(),
+            role: "assistant".to_owned(),
+            text: "hey".to_owned(),
+            at_ms: 2,
+            favorite: false,
+            voice_clips: vec!["d1".to_owned()],
+            emotion: "happy".to_owned(),
+        };
+        let json = serde_json::to_string(&with_clips).expect("serialize");
+        assert!(json.contains("\"voiceClips\""), "{json}");
+        let back: HistoryEntry = serde_json::from_str(&json).expect("roundtrip");
+        assert_eq!(back.voice_clips, vec!["d1"]);
+        assert_eq!(back.emotion, "happy");
     }
 }

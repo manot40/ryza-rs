@@ -150,7 +150,15 @@ test("a scripted turn drives the stage, typewriter, speech and history record", 
   await settle();
   await settle();
   expect(fake.records).toEqual([
-    { userText: "hello", replyText: "Hi!", emotion: "happy", attitude: "agree", completed: true, questReported: true },
+    {
+      turnId: "turn-a",
+      userText: "hello",
+      replyText: "Hi!",
+      emotion: "happy",
+      attitude: "agree",
+      completed: true,
+      questReported: true,
+    },
   ]);
   expect(loop.busy()).toBe(false);
   expect(loop.live()?.status).toBe("done");
@@ -222,7 +230,15 @@ test("a delayed finalize keeps the finished turn intact and blocks the next send
   stateGate.resolve(["exp+1", "quest"]);
   await settle();
   expect(records).toEqual([
-    { userText: "first", replyText: "Hello", emotion: "happy", attitude: "agree", completed: true, questReported: true },
+    {
+      turnId: "turn-1",
+      userText: "first",
+      replyText: "Hello",
+      emotion: "happy",
+      attitude: "agree",
+      completed: true,
+      questReported: true,
+    },
   ]);
   expect(calls).toEqual(["stop-speech", "begin:turn-1:first", "state", "finish:first"]);
 
@@ -356,7 +372,15 @@ test("a failing state delta still finishes and records the turn", async () => {
   await settle();
   await settle();
   expect(fake.records).toEqual([
-    { userText: "hi", replyText: "Hello", emotion: "", attitude: "", completed: true, questReported: false },
+    {
+      turnId: "turn-s",
+      userText: "hi",
+      replyText: "Hello",
+      emotion: "",
+      attitude: "",
+      completed: true,
+      questReported: false,
+    },
   ]);
   expect(loop.live()?.rewards).toEqual([]);
 });

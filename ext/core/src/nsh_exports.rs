@@ -531,8 +531,8 @@ pub struct HistoryEntrySnapshot {
     pub text: String,
     /// Timestamp, epoch milliseconds.
     pub at_ms: i64,
-    /// Cached voice-line key, when one was synthesized.
-    pub voice_key: Option<String>,
+    /// Recorded voice clips exist for this line.
+    pub has_voice: bool,
     /// Marked as a favorite.
     pub favorite: bool,
 }
@@ -544,7 +544,7 @@ impl From<&HistoryEntry> for HistoryEntrySnapshot {
             role: entry.role.clone(),
             text: entry.text.clone(),
             at_ms: entry.at_ms,
-            voice_key: entry.voice_key.clone(),
+            has_voice: !entry.voice_clips.is_empty(),
             favorite: entry.favorite,
         }
     }
