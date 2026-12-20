@@ -972,6 +972,7 @@ impl RyzaSettings {
             history: Vec::new(),
             temperature: 0.0,
             max_tokens: 256,
+            disable_reasoning: false,
         };
         let client = crate::ai::llm::LlmClient::new(Duration::from_secs(30))
             .map_err(|error| error.to_string())?;

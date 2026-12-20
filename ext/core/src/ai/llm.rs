@@ -127,6 +127,9 @@ pub struct ChatRequest {
     pub temperature: f64,
     /// Max output tokens (`0` = [`DEFAULT_MAX_TOKENS`]).
     pub max_tokens: u32,
+    /// Ask the provider not to think before answering (Ollama `think: false`);
+    /// ignored by providers without a switch.
+    pub disable_reasoning: bool,
 }
 
 impl ChatRequest {
@@ -307,6 +310,7 @@ impl JsChatRequest {
             user_text: self.user_text.clone(),
             temperature: self.temperature,
             max_tokens: self.max_tokens,
+            disable_reasoning: false,
         })
     }
 }
@@ -846,7 +850,7 @@ fn build_body(request: &ChatRequest, streaming: bool) -> Value {
                     json!({ "role": "system", "content": request.system_prompt }),
                 );
             }
-            json!({
+            let mut body = json!({
                 "model": request.model,
                 "messages": messages,
                 "stream": streaming,
@@ -854,7 +858,11 @@ fn build_body(request: &ChatRequest, streaming: bool) -> Value {
                     "temperature": temperature,
                     "num_predict": max_tokens,
                 },
-            })
+            });
+            if request.disable_reasoning {
+                body["think"] = json!(false);
+            }
+            body
         }
     }
 }
@@ -1320,7 +1328,7 @@ pub(crate) fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
 }
 
 /// The shared [`LlmClient`] used by the NSH module.
-fn shared_client() -> Option<&'static LlmClient> {
+pub(crate) fn shared_client() -> Option<&'static LlmClient> {
     static CLIENT: OnceLock<Option<LlmClient>> = OnceLock::new();
     CLIENT
         .get_or_init(|| LlmClient::new(DEFAULT_TIMEOUT).ok())
@@ -1581,6 +1589,7 @@ mod tests {
             user_text: "hi Ryza".to_owned(),
             temperature: 0.7,
             max_tokens: 128,
+            disable_reasoning: false,
         }
     }
 
@@ -2149,5 +2158,26 @@ mod tests {
         let recorded = requests.lock().expect("requests");
         assert_eq!(recorded.len(), 2);
         assert!(recorded[1].contains("\"stream\":false"), "{}", recorded[1]);
+    }
+
+    #[test]
+    fn disable_reasoning_sets_ollama_think_false_and_leaves_other_bodies_alone() {
+        let mut request = request_for(ProviderKind::Ollama, "http://localhost:11434");
+        request.disable_reasoning = true;
+        assert_eq!(
+            build_body(&request, false)["think"],
+            serde_json::json!(false)
+        );
+        request.disable_reasoning = false;
+        assert!(
+            build_body(&request, false).get("think").is_none(),
+            "no think key by default"
+        );
+        let mut openai = request_for(ProviderKind::OpenAiCompatible, "http://localhost:1234/v1");
+        openai.disable_reasoning = true;
+        assert!(
+            build_body(&openai, false).get("think").is_none(),
+            "OpenAI bodies unchanged"
+        );
     }
 }
