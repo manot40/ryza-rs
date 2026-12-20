@@ -2198,6 +2198,8 @@ pub struct SynthesizedSentence {
     pub audio: Vec<u8>,
     /// True when served from the disk cache.
     pub from_cache: bool,
+    /// SHA-256 disk-cache digest for this clip.
+    pub digest: String,
 }
 
 /// Ordered sentence synthesis queue with optional SHA-256 disk cache.
@@ -2273,6 +2275,7 @@ impl SentenceTtsQueue {
                 emotion_params: prepared.emotion_params,
                 audio,
                 from_cache: true,
+                digest: cache_key.digest_hex(),
             });
         }
         let audio = self.backend.synthesize(prepared.request).await?;
@@ -2287,6 +2290,7 @@ impl SentenceTtsQueue {
             emotion_params: prepared.emotion_params,
             audio,
             from_cache: false,
+            digest: cache_key.digest_hex(),
         })
     }
 

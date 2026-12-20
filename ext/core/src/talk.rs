@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use nsh_core::prelude::*;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
 use thiserror::Error;
@@ -50,6 +51,7 @@ use crate::state::quests::QuestState;
 use crate::state::session::SessionState;
 use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
 use crate::tts::cache::VoiceCache;
+use crate::tts::prepare::{LinePreparer, SpeechLinePreparer};
 use crate::tts::{HttpTtsBackend, SentenceTtsQueue, TtsBackend, TtsSentence};
 
 /// Why a turn could not start or a talk op failed.
@@ -576,29 +578,66 @@ pub struct SpeechSettings {
     pub mode: String,
 }
 
-/// Synthesizes sentences from `sentences` in arrival order and plays each
-/// on the Voice bus after the previous one finished.
+/// Maximum sentences prepared concurrently ahead of synthesis.
+pub const PREPARE_AHEAD: usize = 3;
+
+/// Prepares, synthesizes, and plays sentences from `sentences` in arrival
+/// order on the Voice bus, returning the cache digests of the clips it played
+/// in order (also when cancelled).
 ///
-/// Synthesis runs one sentence ahead of playback (a 2-slot hand-off), so
-/// sentence `N+1` is fetched while `N` plays. `cancel` stops both stages;
-/// the caller silences the Voice bus synchronously through the active
-/// speech sink before cancelling so a cancelled task cannot silence a
-/// newer replay. A sentence whose synthesis or decode fails
-/// is skipped (logged) so one bad clip never mutes the rest of the reply.
+/// Up to [`PREPARE_AHEAD`] lines are prepared concurrently (translate/enrich)
+/// while synthesis runs ahead of playback (2-slot hand-offs). `cancel` stops
+/// all three stages; the caller silences the Voice bus synchronously through
+/// the active speech sink before cancelling so a cancelled task cannot silence
+/// a newer replay. A sentence whose synthesis or decode fails is skipped
+/// (logged) so one bad clip never mutes the rest of the reply.
 pub async fn run_speech(
     queue: SentenceTtsQueue,
     settings: SpeechSettings,
     mut sentences: mpsc::UnboundedReceiver<TtsSentence>,
     output: SpeechOutput,
     cancel: CancellationToken,
-) {
-    let (ready_tx, mut ready_rx) = mpsc::channel::<Vec<u8>>(2);
+    preparer: Arc<dyn LinePreparer>,
+) -> Vec<String> {
+    let (prepared_tx, mut prepared_rx) = mpsc::channel::<TtsSentence>(2);
+    let (ready_tx, mut ready_rx) = mpsc::channel::<(Vec<u8>, String)>(2);
+    let prep_cancel = cancel.clone();
+    let prepare = async move {
+        let mut in_flight = futures_util::stream::FuturesOrdered::new();
+        let mut previous: Option<String> = None;
+        let mut input_open = true;
+        loop {
+            if !input_open && in_flight.is_empty() {
+                return;
+            }
+            tokio::select! {
+                () = prep_cancel.cancelled() => return,
+                next = sentences.recv(), if input_open && in_flight.len() < PREPARE_AHEAD => match next {
+                    Some(sentence) => {
+                        let prev = previous.replace(sentence.text.clone());
+                        let p = Arc::clone(&preparer);
+                        in_flight.push_back(async move {
+                            let emotion = sentence.emotion.clone().unwrap_or_default();
+                            let text = p.prepare(&sentence.text, prev.as_deref(), &emotion).await;
+                            TtsSentence { text, ..sentence }
+                        });
+                    }
+                    None => input_open = false,
+                },
+                Some(line) = in_flight.next(), if !in_flight.is_empty() => {
+                    if !line.text.trim().is_empty() && prepared_tx.send(line).await.is_err() {
+                        return;
+                    }
+                },
+            }
+        }
+    };
     let synth_cancel = cancel.clone();
     let synth = async move {
         loop {
             let sentence = tokio::select! {
                 () = synth_cancel.cancelled() => return,
-                next = sentences.recv() => match next {
+                next = prepared_rx.recv() => match next {
                     Some(sentence) => sentence,
                     None => return,
                 },
@@ -609,7 +648,7 @@ pub async fn run_speech(
             };
             match result {
                 Ok(clip) => {
-                    if ready_tx.send(clip.audio).await.is_err() {
+                    if ready_tx.send((clip.audio, clip.digest)).await.is_err() {
                         return;
                     }
                 }
@@ -625,7 +664,8 @@ pub async fn run_speech(
     };
     let play_cancel = cancel.clone();
     let play = async move {
-        while let Some(audio) = tokio::select! {
+        let mut played = Vec::new();
+        while let Some((audio, digest)) = tokio::select! {
             () = play_cancel.cancelled() => None,
             next = ready_rx.recv() => next,
         } {
@@ -645,13 +685,16 @@ pub async fn run_speech(
                 tracing::warn!(%error, "voice bus rejected sentence");
                 continue;
             }
+            played.push(digest);
             tokio::select! {
                 () = play_cancel.cancelled() => break,
                 () = tokio::time::sleep(wait) => {}
             }
         }
+        played
     };
-    tokio::join!(synth, play);
+    let ((), (), played) = tokio::join!(prepare, synth, play);
+    played
 }
 
 fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
@@ -784,12 +827,9 @@ fn tts_queue() -> Option<SentenceTtsQueue> {
         .clone()
 }
 
-/// Speech language: the voice locale, else the reply language, else `ja`.
-pub(crate) fn speech_lang(settings: &Settings) -> String {
-    let voice = settings.voice.lang.trim();
-    if !voice.is_empty() && !voice.eq_ignore_ascii_case("auto") {
-        return voice.to_owned();
-    }
+/// Reply language: `llm.lang` if set and not `"auto"`, else `app.lang` if
+/// non-empty, else `"ja"`.
+pub(crate) fn reply_lang(settings: &Settings) -> String {
     let llm = settings.llm.lang.trim();
     if !llm.is_empty() && !llm.eq_ignore_ascii_case("auto") {
         return llm.to_owned();
@@ -800,6 +840,15 @@ pub(crate) fn speech_lang(settings: &Settings) -> String {
     } else {
         app.to_owned()
     }
+}
+
+/// Speech language: `tts.lang` if set and not `"auto"`, else [`reply_lang`].
+pub(crate) fn speech_lang(settings: &Settings) -> String {
+    let tts = settings.tts.lang.trim();
+    if !tts.is_empty() && !tts.eq_ignore_ascii_case("auto") {
+        return tts.to_owned();
+    }
+    reply_lang(settings)
 }
 
 /// Queues `sentence` on the pipeline of `turn_id`, starting a new pipeline
@@ -831,12 +880,19 @@ fn enqueue_sentence(turn_id: &str, sentence: TtsSentence) -> bool {
     let (tx, rx) = mpsc::unbounded_channel();
     let cancel = CancellationToken::new();
     let sink = Arc::clone(&output.sink);
+    let reply = reply_lang(&settings);
+    let lang = speech_lang(&settings);
+    let preparer: Arc<dyn LinePreparer> =
+        Arc::new(SpeechLinePreparer::from_settings(&settings, &reply, &lang));
     let speech = SpeechSettings {
-        lang: speech_lang(&settings),
+        lang,
         mode: settings.state.mode.clone(),
         tts: settings.tts,
     };
-    runtime.spawn(run_speech(queue, speech, rx, output, cancel.clone()));
+    let run_cancel = cancel.clone();
+    runtime.spawn(async move {
+        let _clips = run_speech(queue, speech, rx, output, run_cancel, preparer).await;
+    });
     let accepted = tx.send(sentence).is_ok();
     *active = Some(ActiveSpeech {
         turn_id: turn_id.to_owned(),
