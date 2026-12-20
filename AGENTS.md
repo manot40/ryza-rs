@@ -67,11 +67,11 @@ comment, never a blanket `#[allow]`.
 Compare against this list before blaming a change. Update it in place (replace superseded counts/status rather than appending phase logs).
 
 - **Verified baseline (Phases 1–4.4b + B-001/B-002 landed):**
-  - `cargo test --workspace --no-fail-fast`: **686 passed** (+4 `#[ignore]` real-`.assets/` tests; 2 `avatar` `.assets/` tests also verified passing).
-  - `nsh test`: **752 tests — 748 passed, 0 failed, 4 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
+  - `cargo test --workspace --no-fail-fast`: **688 passed** (+4 `#[ignore]` real-`.assets/` tests; 2 `avatar` `.assets/` tests also verified passing).
+  - `nsh test`: **754 tests — 750 passed, 0 failed, 4 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
   - `cargo clippy --workspace --all-targets --all-features --locked`: **1 pre-existing deny error** (`collapsible_if` at `ext/core/src/tts/mod.rs:1331` on newer toolchains; untouched), ~145–190 advisory `pedantic` warnings (`avatar`: 0).
   - `nsh check` / `nsh build`: clean on NSH `0.10.1` (1 pre-existing `core` dead-code warning: `audio::mixer::create_mixer` in tests).
-  - **Known noise / flakiness:** `nsh-base 0.10` logs debug-only `warn a signal was written in a component body` in `Toast` (`announce_once` when `accessibilityLabel` is set — keep the label for screen readers) and `Tab` (`Segmented`); upstream and harmless.
+  - **Known noise / flakiness:** `nsh-base 0.10.1` fixed `Tab` (`Segmented`) `roving.rs`; `Toast` (`toast/root.rs::announce_once`) still writes `global::<Moves>()` in its component body when `accessibilityLabel` is set, so `ToastHost` omits `accessibilityLabel` and `toast.show` announces via `RyzaCore.announce` (`announce_for_accessibility`) for zero warnings.
 - **Landed scope:**
   - `ext/shared` + `ext/core`: workspace (`edition = 2024`, MSRV `1.100`), `xtask`, `AssetStore`, `LipSyncBus::global()`, 11 atomic JSON stores + `RyzaCore` (`Signal<T>` snapshots for every store; secrets never enter `ConfigSnapshot`), `RyzaAi` (streaming/parsers/LRU translator), `RyzaAudio` (4-bus mixer, VAD/STT, `bind_mic_level`), TTS queue/cache/6-locale voicebank, speech line preparation (`tts/prepare.rs` + `tts/cues.rs`) + exact replay (`RyzaTalk.replayEntry`), `RyzaTalk`, `RyzaRpg`, `RyzaJournal`, `RyzaSettings`.
   - `ext/avatar`: dual `rusty_spine` 4.2 loader, CPU PMA + `wgpu` 30 2-pass + `rim.wgsl` renderer, `.crf` store, trait-abstracted `dt`-independent controllers + `BB_*` hit-testing, `AvatarEngine` (`!Send` Spine engine thread producing recycled `Send` `FrameSnapshot`s via `FrameMailbox` + waker-driven `FramePacer`) + `AvatarGpuRenderer` (`nsh_gpu::GpuRenderer` registered as `"ryza.avatarStage"`), `RyzaAvatar` (`.crf` store + `sendCommand`/`sendPointer`/`sendWheel` via `StageRegistry`).

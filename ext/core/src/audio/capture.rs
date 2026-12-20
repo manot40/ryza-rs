@@ -815,18 +815,48 @@ impl SttClient {
 
         let mut request = self.http.post(&url).timeout(self.timeout).multipart(form);
         let api_key = endpoint.api_key.trim();
-        if !api_key.is_empty() {
+        let bearer = (!api_key.is_empty()).then(|| format!("Bearer {api_key}"));
+        let mut trace_headers: Vec<(&str, &str)> = vec![("content-type", "multipart/form-data")];
+        if let Some(ref auth) = bearer {
+            trace_headers.push(("Authorization", auth.as_str()));
+            trace_headers.push(("api-key", api_key));
             request = request
-                .header("Authorization", format!("Bearer {api_key}"))
+                .header("Authorization", auth.as_str())
                 .header("api-key", api_key);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| CaptureError::Transport(error.to_string()))?;
+        let lang_display = endpoint
+            .language
+            .map(str::trim)
+            .filter(|lang| !lang.is_empty())
+            .unwrap_or("<auto>");
+        let multipart_summary = format!(
+            "multipart: model={model}, language={lang_display}, response_format=json, file=speech.wav (audio/wav, {} bytes)",
+            wav.len()
+        );
+        let trace = crate::diag::HttpTrace::start(
+            "stt",
+            "POST",
+            &url,
+            &trace_headers,
+            Some(&multipart_summary),
+        );
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                trace.finish_error(&error.to_string());
+                return Err(CaptureError::Transport(error.to_string()));
+            }
+        };
         let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
+            trace.finish_text(status.as_u16(), &content_type, &text);
             crate::diag::log_http_error(
                 "stt",
                 "POST",
@@ -844,6 +874,7 @@ impl SttClient {
             .text()
             .await
             .map_err(|error| CaptureError::Transport(error.to_string()))?;
+        trace.finish_text(status.as_u16(), &content_type, &raw);
         let parsed: SttResponse = serde_json::from_str(&raw)
             .map_err(|error| CaptureError::InvalidResponse(format!("{error}: {}", raw.trim())))?;
         Ok(parsed.text.unwrap_or_default().trim().to_owned())

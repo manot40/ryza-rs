@@ -1488,6 +1488,13 @@ impl RyzaCore {
         publish_snapshot(&bundle.current);
         persist_changed_snapshot(&store(), &before, &bundle.current)
     }
+
+    /// Announces `message` to the platform screen reader.
+    pub fn announce(message: String, _cx: &mut ModuleCx) {
+        if !message.trim().is_empty() {
+            announce_for_accessibility(message);
+        }
+    }
 }
 
 /// `msgid` translated into `lang` by `catalog` (`{lang: {msgid: text}}`).

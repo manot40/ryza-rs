@@ -1,6 +1,7 @@
 // Ephemeral toast queue (UI-only state: nothing here is persisted). The
 // lifecycle (enter, auto-hide, exit) is `nsh/base`'s `ToastManager`; `ToastHost`
 // renders `toastQueue()` in a `ToastStack`.
+import { RyzaCore } from 'core';
 import { signal, type Accessor } from 'nsh';
 import { ToastManager, type ToastEntry } from 'nsh/base';
 
@@ -69,6 +70,9 @@ export const toast = {
     manager.push(id, { message: display, isError } satisfies ToastValue, {
       timeout: isError ? ERROR_MS : INFO_MS,
     });
+    // Announce once from the event handler rather than `<Toast accessibilityLabel>`,
+    // which triggers a component-body signal write inside `nsh-base 0.10.1` (`toast/root.rs::announce_once`).
+    RyzaCore.announce(display);
     sync();
     startTicker();
     return id;

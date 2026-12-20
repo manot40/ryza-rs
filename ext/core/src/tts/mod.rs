@@ -259,28 +259,41 @@ pub async fn probe_openai_tts_models(base_url: &str, api_key: &str) -> TtsResult
         .map_err(|error| TtsError::Transport(error.to_string()))?;
     let url = openai_models_url(base);
     let mut request = client.get(&url).header("Accept", "application/json");
-    if !key.is_empty() {
+    let bearer = (!key.is_empty()).then(|| format!("Bearer {key}"));
+    let mut trace_headers: Vec<(&str, &str)> = vec![("Accept", "application/json")];
+    if let Some(ref auth) = bearer {
+        trace_headers.push(("Authorization", auth.as_str()));
+        trace_headers.push(("api-key", key));
         request = request
-            .header("Authorization", format!("Bearer {key}"))
+            .header("Authorization", auth.as_str())
             .header("api-key", key);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| TtsError::Transport(error.to_string()))?;
+    let trace = crate::diag::HttpTrace::start("tts", "GET", &url, &trace_headers, None);
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            trace.finish_error(&error.to_string());
+            return Err(TtsError::Transport(error.to_string()));
+        }
+    };
     let status = response.status();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let raw = response.text().await.unwrap_or_default();
+    trace.finish_text(status.as_u16(), &content_type, &raw);
     if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        crate::diag::log_http_error("tts", "GET", &url, status.as_u16(), "probe models", &body);
+        crate::diag::log_http_error("tts", "GET", &url, status.as_u16(), "probe models", &raw);
         return Err(TtsError::Http {
             status: status.as_u16(),
-            message: error_message_from_body(&body),
+            message: error_message_from_body(&raw),
         });
     }
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
     Ok(parse_openai_tts_models(&body))
 }
 
@@ -1921,6 +1934,8 @@ impl HttpTtsBackend {
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
             .map(|(_, value)| value.clone());
+        let mut trace_headers: Vec<(&str, &str)> = Vec::with_capacity(request.headers.len() + 1);
+        trace_headers.push(("content-type", "application/json"));
         let mut builder = self.http.post(&request.url).json(&request.body);
         for (name, value) in &request.headers {
             // `.json()` already sets `Content-Type: application/json`; adding it
@@ -1929,15 +1944,33 @@ impl HttpTtsBackend {
             if name.eq_ignore_ascii_case("content-type") {
                 continue;
             }
+            trace_headers.push((name.as_str(), value.as_str()));
             builder = builder.header(name, value);
         }
-        let response = builder
-            .send()
-            .await
-            .map_err(|error| TtsError::Transport(error.to_string()))?;
+        let trace = crate::diag::HttpTrace::start_json(
+            "tts",
+            "POST",
+            &request.url,
+            &trace_headers,
+            &request.body,
+        );
+        let response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                trace.finish_error(&error.to_string());
+                return Err(TtsError::Transport(error.to_string()));
+            }
+        };
         let status = response.status();
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            trace.finish_text(status.as_u16(), &content_type, &body);
             let model = request
                 .body
                 .get("model")
@@ -1953,17 +1986,14 @@ impl HttpTtsBackend {
         }
         match request.response {
             TtsResponseKind::Binary => {
-                let is_pcm_content = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("pcm"));
+                let is_pcm_content = content_type.to_ascii_lowercase().contains("pcm");
                 let requested_pcm = request_audio_format(&request.body)
                     .is_some_and(|fmt| fmt.eq_ignore_ascii_case("pcm"));
                 let bytes = response
                     .bytes()
                     .await
                     .map_err(|error| TtsError::Transport(error.to_string()))?;
+                trace.finish_binary(status.as_u16(), &content_type, bytes.len());
                 if bytes.is_empty() {
                     return Err(TtsError::InvalidResponse(
                         "empty audio response body".to_owned(),
@@ -1976,9 +2006,12 @@ impl HttpTtsBackend {
                 Ok(bytes.to_vec())
             }
             TtsResponseKind::ChatAudioBase64 => {
-                let body: Value = response
-                    .json()
+                let raw = response
+                    .text()
                     .await
+                    .map_err(|error| TtsError::Transport(error.to_string()))?;
+                trace.finish_text(status.as_u16(), &content_type, &raw);
+                let body: Value = serde_json::from_str(&raw)
                     .map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
                 let data = body
                     .pointer("/choices/0/message/audio/data")
@@ -1991,9 +2024,12 @@ impl HttpTtsBackend {
                 base64_decode(data)
             }
             TtsResponseKind::QwenAudio => {
-                let body: Value = response
-                    .json()
+                let raw = response
+                    .text()
                     .await
+                    .map_err(|error| TtsError::Transport(error.to_string()))?;
+                trace.finish_text(status.as_u16(), &content_type, &raw);
+                let body: Value = serde_json::from_str(&raw)
                     .map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
                 if let Some(data) = body
                     .pointer("/output/audio/data")
@@ -2009,17 +2045,33 @@ impl HttpTtsBackend {
                     .map(str::trim)
                     .filter(|url| !url.is_empty())
                 {
+                    let mut dl_headers: Vec<(&str, &str)> = Vec::new();
                     let mut download = self.http.get(url);
-                    if let Some(auth) = auth {
-                        download = download.header("Authorization", auth);
+                    if let Some(ref auth_val) = auth {
+                        dl_headers.push(("Authorization", auth_val.as_str()));
+                        download = download.header("Authorization", auth_val.as_str());
                     }
-                    let response = download
-                        .send()
-                        .await
-                        .map_err(|error| TtsError::Transport(error.to_string()))?;
-                    if !response.status().is_success() {
+                    let dl_trace =
+                        crate::diag::HttpTrace::start("tts", "GET", url, &dl_headers, None);
+                    let response = match download.send().await {
+                        Ok(response) => response,
+                        Err(error) => {
+                            dl_trace.finish_error(&error.to_string());
+                            return Err(TtsError::Transport(error.to_string()));
+                        }
+                    };
+                    let dl_status = response.status();
+                    let dl_ct = response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !dl_status.is_success() {
+                        let err_body = response.text().await.unwrap_or_default();
+                        dl_trace.finish_text(dl_status.as_u16(), &dl_ct, &err_body);
                         return Err(TtsError::Http {
-                            status: response.status().as_u16(),
+                            status: dl_status.as_u16(),
                             message: "audio download failed".to_owned(),
                         });
                     }
@@ -2027,6 +2079,7 @@ impl HttpTtsBackend {
                         .bytes()
                         .await
                         .map_err(|error| TtsError::Transport(error.to_string()))?;
+                    dl_trace.finish_binary(dl_status.as_u16(), &dl_ct, bytes.len());
                     return Ok(bytes.to_vec());
                 }
                 Err(TtsError::InvalidResponse(
@@ -2044,39 +2097,75 @@ impl HttpTtsBackend {
         adjustment: Option<VoicevoxAdjustment>,
     ) -> TtsResult<Vec<u8>> {
         let base = format!("{}/", base_url.trim_end_matches('/'));
-        let query_response = self
+        let query_url = format!("{base}audio_query");
+        let query_meta = format!("query: speaker={speaker}, text={text}");
+        let query_trace =
+            crate::diag::HttpTrace::start("voicevox", "POST", &query_url, &[], Some(&query_meta));
+        let query_response = match self
             .http
-            .post(format!("{base}audio_query"))
+            .post(&query_url)
             .query(&[("text", text), ("speaker", speaker)])
             .send()
             .await
-            .map_err(|error| TtsError::Transport(error.to_string()))?;
-        if !query_response.status().is_success() {
-            let status = query_response.status().as_u16();
-            let body = query_response.text().await.unwrap_or_default();
+        {
+            Ok(response) => response,
+            Err(error) => {
+                query_trace.finish_error(&error.to_string());
+                return Err(TtsError::Transport(error.to_string()));
+            }
+        };
+        let query_status = query_response.status();
+        let query_ct = query_response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let query_raw = query_response.text().await.unwrap_or_default();
+        query_trace.finish_text(query_status.as_u16(), &query_ct, &query_raw);
+        if !query_status.is_success() {
             return Err(TtsError::Http {
-                status,
-                message: format!("voicevox audio_query failed: {body}"),
+                status: query_status.as_u16(),
+                message: format!("voicevox audio_query failed: {query_raw}"),
             });
         }
-        let mut query: Value = query_response
-            .json()
-            .await
+        let mut query: Value = serde_json::from_str(&query_raw)
             .map_err(|error| TtsError::InvalidResponse(error.to_string()))?;
         if let Some(adjustment) = adjustment {
             adjustment.apply_to_json(&mut query);
         }
-        let synthesis_response = self
+        let synth_url = format!("{base}synthesis?speaker={speaker}");
+        let synth_trace = crate::diag::HttpTrace::start_json(
+            "voicevox",
+            "POST",
+            &synth_url,
+            &[("content-type", "application/json")],
+            &query,
+        );
+        let synthesis_response = match self
             .http
             .post(format!("{base}synthesis"))
             .query(&[("speaker", speaker)])
             .json(&query)
             .send()
             .await
-            .map_err(|error| TtsError::Transport(error.to_string()))?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                synth_trace.finish_error(&error.to_string());
+                return Err(TtsError::Transport(error.to_string()));
+            }
+        };
         let status = synthesis_response.status();
+        let synth_ct = synthesis_response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
         if !status.is_success() {
             let body = synthesis_response.text().await.unwrap_or_default();
+            synth_trace.finish_text(status.as_u16(), &synth_ct, &body);
             return Err(TtsError::Http {
                 status: status.as_u16(),
                 message: error_message_from_body(&body),
@@ -2086,6 +2175,7 @@ impl HttpTtsBackend {
             .bytes()
             .await
             .map_err(|error| TtsError::Transport(error.to_string()))?;
+        synth_trace.finish_binary(status.as_u16(), &synth_ct, bytes.len());
         if bytes.is_empty() {
             return Err(TtsError::InvalidResponse(
                 "empty voicevox audio body".to_owned(),

@@ -1,15 +1,16 @@
-//! Voice listening for the talk view's `VoiceToggle`: one engine-thread
+//! Voice listening for the talk view's `VoiceToggle`: one dedicated-thread
 //! [`MicCapture`] whose utterances are transcribed by the configured
 //! Whisper-compatible endpoint and fanned out to `RyzaAudio.onTranscript`
 //! subscribers.
 //!
-//! `cpal::Stream` is not `Send`, so the capture lives in a thread-local on
-//! the engine thread that started it; the capture worker only holds the
-//! `Send + Sync` utterance sink.
+//! `cpal::Stream` is not `Send`, and on Windows WASAPI its `Drop` accesses
+//! `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting `MicCapture` on a
+//! dedicated thread's stack (rather than `nsh-engine`'s TLS) prevents the
+//! TLS-destruction-order panic (`0xc0000409`) when the engine thread exits.
 
 use std::cell::RefCell;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nsh_core::prelude::*;
@@ -22,8 +23,29 @@ use crate::state::config::{Settings, SttConfig};
 /// STT upload timeout.
 const STT_TIMEOUT: Duration = Duration::from_secs(60);
 
-thread_local! {
-    static CAPTURE: RefCell<Option<MicCapture>> = const { RefCell::new(None) };
+struct CaptureHandle {
+    running: Arc<AtomicBool>,
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CaptureHandle {
+    fn stop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        self.stop_tx.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+static CAPTURE: Mutex<Option<CaptureHandle>> = Mutex::new(None);
+
+fn lock_capture() -> std::sync::MutexGuard<'static, Option<CaptureHandle>> {
+    match CAPTURE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 /// Live transcript subscribers: `(id, sender)`.
@@ -114,32 +136,75 @@ pub fn start_listening(settings: &Settings) -> Result<(), ListenError> {
         .ok_or_else(|| ListenError::Device("runtime unavailable".to_owned()))?;
     let client = SttClient::new(STT_TIMEOUT).map_err(ListenError::from)?;
     let handle = runtime.handle().clone();
-    // The capture worker hands each finished utterance over as a 16 kHz mono WAV.
-    let mut capture = MicCapture::new(shared_voice_speaking()).with_utterance_sink(move |wav| {
-        let client = client.clone();
-        let endpoint = endpoint.clone();
-        handle.spawn(async move {
-            let request = SttEndpoint {
-                base_url: &endpoint.base_url,
-                api_key: &endpoint.api_key,
-                model: &endpoint.model,
-                language: Some(endpoint.language.as_str()),
-            };
-            match client.transcribe(&request, &wav).await {
-                Ok(text) if !text.trim().is_empty() => broadcast_transcript(text.trim()),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(%error, "speech-to-text failed"),
+    let running = Arc::new(AtomicBool::new(false));
+    let thread_running = Arc::clone(&running);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), ListenError>>(1);
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::Builder::new()
+        .name("ryza-audio-capture".to_owned())
+        .spawn(move || {
+            // The capture worker hands each finished utterance over as a 16 kHz mono WAV.
+            let mut capture =
+                MicCapture::new(shared_voice_speaking()).with_utterance_sink(move |wav| {
+                    let client = client.clone();
+                    let endpoint = endpoint.clone();
+                    handle.spawn(async move {
+                        let request = SttEndpoint {
+                            base_url: &endpoint.base_url,
+                            api_key: &endpoint.api_key,
+                            model: &endpoint.model,
+                            language: Some(endpoint.language.as_str()),
+                        };
+                        match client.transcribe(&request, &wav).await {
+                            Ok(text) if !text.trim().is_empty() => {
+                                broadcast_transcript(text.trim());
+                            }
+                            Ok(_) => {}
+                            Err(error) => tracing::warn!(%error, "speech-to-text failed"),
+                        }
+                    });
+                });
+            match capture.start() {
+                Ok(()) => {
+                    thread_running.store(true, Ordering::Release);
+                    let _ = ready_tx.send(Ok(()));
+                    // Keep `capture` on this thread's stack until `stop_listening`;
+                    // dropping it here runs before this thread's COM TLS tears down.
+                    let _ = stop_rx.recv();
+                    capture.stop();
+                    thread_running.store(false, Ordering::Release);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(ListenError::from(error)));
+                }
             }
-        });
-    });
-    capture.start()?;
-    CAPTURE.with(|cell| *cell.borrow_mut() = Some(capture));
-    Ok(())
+        })
+        .map_err(|error| ListenError::Device(format!("capture thread spawn failed: {error}")))?;
+    match ready_rx.recv() {
+        Ok(Ok(())) => {
+            *lock_capture() = Some(CaptureHandle {
+                running,
+                stop_tx: Some(stop_tx),
+                thread: Some(thread),
+            });
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            Err(error)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(ListenError::Device(
+                "capture thread exited before starting".to_owned(),
+            ))
+        }
+    }
 }
 
 /// Stops listening (a no-op when idle).
 pub fn stop_listening() {
-    let capture = CAPTURE.with(|cell| cell.borrow_mut().take());
+    let capture = lock_capture().take();
     if let Some(mut capture) = capture {
         capture.stop();
     }
@@ -148,7 +213,9 @@ pub fn stop_listening() {
 /// Whether the microphone is open.
 #[must_use]
 pub fn is_listening() -> bool {
-    CAPTURE.with(|cell| cell.borrow().as_ref().is_some_and(MicCapture::is_running))
+    lock_capture()
+        .as_ref()
+        .is_some_and(|handle| handle.running.load(Ordering::Acquire))
 }
 
 /// Subscribes `cb` to transcripts; the returned [`Stop`] unsubscribes.
