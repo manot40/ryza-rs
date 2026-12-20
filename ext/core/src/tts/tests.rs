@@ -653,6 +653,8 @@ fn model_profile_registry_matches_ordered_profiles() {
     assert_eq!(
         ids,
         vec![
+            "higgs",
+            "omnivoice",
             "irodori-v5",
             "irodori-v4",
             "fish-drama3",

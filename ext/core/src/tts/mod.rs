@@ -7,6 +7,7 @@
 //! plays).
 
 pub mod cache;
+pub mod cues;
 pub mod profiles;
 pub mod voicebank;
 
@@ -662,7 +663,7 @@ fn voicevox_adjustment(emotion: &str) -> Option<VoicevoxAdjustment> {
     Some(adjustment)
 }
 
-fn drama3_emotion_direction(emotion: &str) -> Option<&'static str> {
+pub(crate) fn drama3_emotion_direction(emotion: &str) -> Option<&'static str> {
     match normalize_emotion(emotion) {
         "happy" => Some("cheerful and bright, upbeat tone"),
         "laughing" => Some("laughing warmly, barely containing a giggle"),
@@ -685,7 +686,7 @@ fn drama3_mode_direction(mode: &str) -> Option<&'static str> {
     }
 }
 
-fn has_inline_cue(line: &str) -> bool {
+pub(crate) fn has_inline_cue(line: &str) -> bool {
     if let Some(open) = line.find('[')
         && let Some(relative_close) = line[open + 1..].find(']')
         && relative_close >= 2

@@ -85,6 +85,18 @@ fn no_options(_: &SpeechOptionInput<'_>) -> Map<String, Value> {
     Map::new()
 }
 
+fn matches_higgs(key: &TtsProfileKey<'_>) -> bool {
+    let provider = key.provider.to_ascii_lowercase();
+    let model = key.model.to_ascii_lowercase();
+    provider.contains("higgs") || provider.contains("boson") || model.contains("higgs")
+}
+
+fn matches_omnivoice(key: &TtsProfileKey<'_>) -> bool {
+    let provider = key.provider.to_ascii_lowercase();
+    let model = key.model.to_ascii_lowercase();
+    provider.contains("omnivoice") || model.contains("omnivoice")
+}
+
 fn matches_irodori_v5(key: &TtsProfileKey<'_>) -> bool {
     let family = key.model_family.trim().to_ascii_lowercase();
     let model = key.model.to_ascii_lowercase();
@@ -190,6 +202,22 @@ const DEFAULT_PROFILE: TtsModelProfile = TtsModelProfile {
 
 /// Ordered model profiles; the first matching row wins and `default` is last.
 pub const TTS_MODEL_PROFILES: &[TtsModelProfile] = &[
+    TtsModelProfile {
+        id: "higgs",
+        matches: matches_higgs,
+        emotion: EmotionStrategy::Instruction,
+        audio_cpp_options: no_options,
+        omit_reference_text: false,
+        include_mode_style: false,
+    },
+    TtsModelProfile {
+        id: "omnivoice",
+        matches: matches_omnivoice,
+        emotion: EmotionStrategy::Instruction,
+        audio_cpp_options: no_options,
+        omit_reference_text: false,
+        include_mode_style: false,
+    },
     TtsModelProfile {
         id: "irodori-v5",
         matches: matches_irodori_v5,
