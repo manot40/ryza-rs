@@ -496,6 +496,7 @@ async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let digest = tokio::time::timeout(
         Duration::from_secs(5),
         run_reply_speech(
@@ -506,11 +507,13 @@ async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
             output,
             CancellationToken::new(),
             Arc::new(PassThroughPreparer),
+            Some(started_tx),
         ),
     )
     .await
     .expect("speech finishes")
     .expect("digest");
+    assert!(started_rx.await.expect("start notified") > 0);
     assert_eq!(*texts.lock().expect("texts"), vec!["Hi! Ready?"]);
     assert_eq!(sink.played.lock().expect("played").len(), 1);
     assert!(!sink.stopped.load(Ordering::SeqCst), "not cancelled");
@@ -540,6 +543,7 @@ async fn cancellation_returns_without_contacting_the_voice_sink() {
             output,
             cancel,
             Arc::new(PassThroughPreparer),
+            None,
         ),
     )
     .await
@@ -577,6 +581,7 @@ async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_
         output,
         cancel,
         Arc::new(SleepyPreparer),
+        None,
     ));
     tokio::task::yield_now().await;
 
@@ -656,6 +661,7 @@ async fn cancel_during_prepare_returns_without_playing() {
         output,
         cancel.clone(),
         Arc::new(SleepyPreparer),
+        None,
     ));
     tokio::task::yield_now().await;
     cancel.cancel();
@@ -689,6 +695,7 @@ async fn an_empty_prepared_reply_is_skipped() {
             output,
             CancellationToken::new(),
             Arc::new(DropSighPreparer),
+            None,
         ),
     )
     .await

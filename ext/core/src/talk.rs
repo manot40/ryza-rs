@@ -546,11 +546,14 @@ pub(crate) fn world_data() -> Option<&'static WorldData> {
     static WORLD: OnceLock<Option<WorldData>> = OnceLock::new();
     WORLD
         .get_or_init(|| {
-            let root = shared::FsAssetStore::discover();
-            let hierarchy =
-                std::fs::read_to_string(root.join("_index/world_hierarchy.json")).ok()?;
-            let placement = std::fs::read_to_string(root.join("_index/npc_placement.json"))
-                .unwrap_or_else(|_| r#"{"npcs":[]}"#.to_owned());
+            let store = shared::default_asset_store();
+            let hierarchy_bytes = store.read("_index/world_hierarchy.json").ok()?;
+            let hierarchy = String::from_utf8(hierarchy_bytes).ok()?;
+            let placement = store
+                .read("_index/npc_placement.json")
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+                .unwrap_or_else(|| r#"{"npcs":[]}"#.to_owned());
             WorldData::from_json(&hierarchy, &placement).ok()
         })
         .as_ref()
@@ -587,6 +590,7 @@ async fn play_audio(
     output: &SpeechOutput,
     cancel: &CancellationToken,
     played: &mut Vec<String>,
+    on_start: Option<tokio::sync::oneshot::Sender<u32>>,
 ) -> bool {
     let clip = match decode_bytes(audio, None, output.sample_rate) {
         Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
@@ -599,10 +603,14 @@ async fn play_audio(
             return true;
         }
     };
-    let wait = Duration::from_millis(clip.playback_duration_ms());
+    let duration_ms = clip.playback_duration_ms();
+    let wait = Duration::from_millis(duration_ms);
     if let Err(error) = output.sink.play_voice(clip) {
         tracing::warn!(%error, "voice bus rejected sentence");
         return true;
+    }
+    if let Some(tx) = on_start {
+        let _ = tx.send(u32::try_from(duration_ms).unwrap_or(u32::MAX));
     }
     played.push(digest.to_owned());
     let completed = tokio::select! {
@@ -670,7 +678,7 @@ pub async fn play_cached_clips(
                 continue;
             }
         };
-        if !play_audio(&audio, &digest, &output, &cancel, &mut played).await {
+        if !play_audio(&audio, &digest, &output, &cancel, &mut played, None).await {
             break;
         }
     }
@@ -679,11 +687,16 @@ pub async fn play_cached_clips(
 
 /// Prepares, synthesizes, and plays one full reply on the Voice bus,
 /// returning its cache digest when played (or `None` when cancelled, blank,
-/// or failed).
+/// or failed). When `on_start` is provided, sends the clip's playback
+/// duration in milliseconds the moment playback starts on the Voice bus.
 ///
 /// `cancel` stops preparation, synthesis, or playback; the caller silences
 /// the Voice bus synchronously through the active speech sink before
 /// cancelling so a cancelled task cannot silence a newer replay.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure testable entry point taking explicit dependencies"
+)]
 pub async fn run_reply_speech(
     queue: SentenceTtsQueue,
     settings: SpeechSettings,
@@ -692,9 +705,14 @@ pub async fn run_reply_speech(
     output: SpeechOutput,
     cancel: CancellationToken,
     preparer: Arc<dyn LinePreparer>,
+    on_start: Option<tokio::sync::oneshot::Sender<u32>>,
 ) -> Option<String> {
+    if cancel.is_cancelled() {
+        return None;
+    }
     let emotion_str = emotion.as_deref().unwrap_or_default();
     let prepared = tokio::select! {
+        biased;
         () = cancel.cancelled() => return None,
         line = preparer.prepare(&text, emotion_str) => line,
     };
@@ -703,6 +721,7 @@ pub async fn run_reply_speech(
     }
     let sentence = TtsSentence::new(0, prepared, emotion.as_deref());
     let clip = match tokio::select! {
+        biased;
         () = cancel.cancelled() => return None,
         result = queue.synthesize_sentence(&settings.tts, &settings.lang, &settings.mode, &sentence) => result,
     } {
@@ -712,8 +731,19 @@ pub async fn run_reply_speech(
             return None;
         }
     };
+    if cancel.is_cancelled() {
+        return None;
+    }
     let mut played = Vec::with_capacity(1);
-    let _ = play_audio(&clip.audio, &clip.digest, &output, &cancel, &mut played).await;
+    let _ = play_audio(
+        &clip.audio,
+        &clip.digest,
+        &output,
+        &cancel,
+        &mut played,
+        on_start,
+    )
+    .await;
     played.pop()
 }
 
@@ -884,9 +914,8 @@ fn tts_queue() -> Option<SentenceTtsQueue> {
     QUEUE
         .get_or_init(|| {
             let backend: Arc<dyn TtsBackend> = Arc::new(HttpTtsBackend::new().ok()?);
-            let mut queue = SentenceTtsQueue::new(backend).with_assets(Arc::new(
-                shared::FsAssetStore::new(shared::FsAssetStore::discover()),
-            ));
+            let mut queue =
+                SentenceTtsQueue::new(backend).with_assets(shared::default_asset_store());
             if let Some(dir) = nsh_core::data_dir() {
                 queue = queue.with_cache(Arc::new(VoiceCache::new(dir.join("tts-cache"))));
             }
@@ -998,12 +1027,18 @@ fn speech_finished(turn_id: &str, clips: Vec<String>) {
 }
 
 /// Starts preparing, synthesizing, and playing `text` on the Voice bus for
-/// `turn_id` (cancelling any previous speech). Returns `false` when voice is
-/// off, `text` is blank, or no output/runtime is available.
-fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> bool {
+/// `turn_id` (cancelling any previous speech). Returns a oneshot receiver
+/// that yields the clip's playback duration in milliseconds once audio
+/// starts playing, or `None` when voice is off, `text` is blank, or no
+/// output/runtime is available.
+fn start_reply_speech(
+    turn_id: &str,
+    text: String,
+    emotion: Option<&str>,
+) -> Option<tokio::sync::oneshot::Receiver<u32>> {
     let settings = global::<Settings>().with(Clone::clone);
     if !settings.app.voice || text.trim().is_empty() {
-        return false;
+        return None;
     }
     let mut active = lock_speech();
     if let Some(previous) = active.take() {
@@ -1015,7 +1050,7 @@ fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> boo
         tts_queue(),
         voice_output(&settings.state.mode),
     ) else {
-        return false;
+        return None;
     };
     let cancel = CancellationToken::new();
     let sink = Arc::clone(&output.sink);
@@ -1030,6 +1065,7 @@ fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> boo
     };
     let run_cancel = cancel.clone();
     let emotion_owned = emotion.map(ToOwned::to_owned);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<u32>();
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
     runtime.spawn(async move {
         let clip = run_reply_speech(
@@ -1040,6 +1076,7 @@ fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> boo
             output,
             run_cancel,
             preparer,
+            Some(started_tx),
         )
         .await;
         let _ = done_tx.send(clip);
@@ -1052,7 +1089,7 @@ fn start_reply_speech(turn_id: &str, text: String, emotion: Option<&str>) -> boo
         }
     }));
     *active = Some(ActiveSpeech { cancel, sink });
-    true
+    Some(started_rx)
 }
 
 // --- NSH module ---------------------------------------------------------------
@@ -1164,11 +1201,14 @@ impl RyzaTalk {
         Ok(favorite)
     }
 
-    /// Speaks the finished reply of turn `turn_id` as one clip on the Voice bus. Resolves `false` when voice replies are off, `text` is blank, or no audio output is available.
-    pub fn speak_reply(turn_id: String, text: String, emotion: String, _cx: &mut ModuleCx) -> bool {
+    /// Speaks the finished reply of turn `turn_id` as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, playback failed, or speech was cancelled.
+    pub async fn speak_reply(turn_id: String, text: String, emotion: String) -> u32 {
         ensure_initialized();
         let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
-        start_reply_speech(&turn_id, text, emotion)
+        let Some(started_rx) = start_reply_speech(&turn_id, text, emotion) else {
+            return 0;
+        };
+        started_rx.await.unwrap_or(0)
     }
 
     /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
@@ -1217,7 +1257,7 @@ impl RyzaTalk {
             }
             ReplayPlan::Speak(text) => {
                 let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
-                start_reply_speech(&turn_id, text, emotion)
+                start_reply_speech(&turn_id, text, emotion).is_some()
             }
         }
     }

@@ -11,8 +11,10 @@
 //   view is mounted.
 // - Line-1 tags reach the avatar the moment they stream (`tags`), not after
 //   the whole reply arrives.
-// - Once the reply finishes (`done`), `RyzaTalk.speakReply` prepares,
-//   synthesizes, and plays the full reply as one clip on the Voice bus.
+// - Once the reply finishes (`done`), `RyzaTalk.speakReply` prepares and
+//   synthesizes the full reply as one clip on the Voice bus; the typewriter
+//   waits until playback starts (or voice is off/failed) so voice and text
+//   begin together.
 // - `<state>` deltas apply in Rust as they stream (`RyzaTalk.applyState`); the
 //   Rust signals republish and the UI follows.
 //
@@ -32,7 +34,7 @@ export interface TalkBackend {
   abortTurn(turnId: string): Promise<boolean>;
   applyState(stateJson: string): Promise<string[]>;
   finishTurn(record: JsTurnRecord): Promise<JsTurnIds>;
-  speakReply(turnId: string, text: string, emotion: string): Promise<boolean>;
+  speakReply(turnId: string, text: string, emotion: string): Promise<number>;
   stopSpeech(): void;
 }
 
@@ -95,6 +97,14 @@ export function failureOf(message: string): TurnFailure {
   if (message.includes('no-key')) return 'no-key';
   if (message.includes('no-stamina')) return 'no-stamina';
   return 'network';
+}
+
+/** Picks a comfortable ms/char pace so the reveal finishes just ahead of audio. */
+function syncedIntervalMs(text: string, durationMs: number): number | undefined {
+  if (durationMs <= 0) return undefined;
+  const chars = Array.from(text).length;
+  if (chars <= 0) return undefined;
+  return Math.max(14, Math.min(70, Math.round((durationMs * 0.9) / chars)));
 }
 
 /** One chat turn: its reactive snapshot, its event queue and mutable accumulators. */
@@ -307,8 +317,6 @@ export class TalkLoop {
           case 'text': {
             const chunk = event.text ?? '';
             turn.reply += chunk;
-            this.typewriter.push(chunk);
-            if (this.#away) this.typewriter.flush();
             if (turn.state().status === 'pending') turn.patch({ status: 'streaming' });
             break;
           }
@@ -336,13 +344,21 @@ export class TalkLoop {
     const live = turn.state();
     const failure: TurnFailure | undefined =
       end.kind === 'done' ? undefined : end.kind === 'cancelled' ? 'cancelled' : failureOf(end.error);
-    turn.patch({ status: end.kind, failure, error: end.error || undefined });
     if (end.kind === 'done') {
       const spoken = turn.reply.trim();
-      if (spoken) {
-        await this.#backend.speakReply(turn.id, spoken, live.emotion).catch(() => false);
+      const durationMs = spoken
+        ? await this.#backend.speakReply(turn.id, spoken, live.emotion).catch(() => 0)
+        : 0;
+      turn.patch({ status: 'done' });
+      if (turn.reply) {
+        const pace = syncedIntervalMs(turn.reply, durationMs);
+        if (pace !== undefined) this.typewriter.setIntervalMs(pace);
+        this.typewriter.push(turn.reply);
+        if (this.#away) this.typewriter.flush();
       }
     } else {
+      turn.patch({ status: end.kind, failure, error: end.error || undefined });
+      if (turn.reply) this.typewriter.push(turn.reply);
       this.typewriter.flush();
       this.#backend.stopSpeech();
       if (end.kind === 'error') this.#onFailure?.(failure ?? 'network', end.error);

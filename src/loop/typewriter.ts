@@ -35,12 +35,14 @@ export class TypewriterBuffer {
   #chars: string[] = [];
   #index = 0;
   #timer: number | undefined;
+  readonly #baseIntervalMs: number;
   #intervalMs: number;
   readonly #clock: TypewriterClock;
   readonly #onIdle: (() => void) | undefined;
 
   constructor(options: TypewriterOptions = {}) {
-    this.#intervalMs = Math.max(1, options.intervalMs ?? DEFAULT_TYPE_MS);
+    this.#baseIntervalMs = Math.max(1, options.intervalMs ?? DEFAULT_TYPE_MS);
+    this.#intervalMs = this.#baseIntervalMs;
     this.#clock = options.clock ?? SYSTEM_CLOCK;
     this.#onIdle = options.onIdle;
   }
@@ -84,9 +86,10 @@ export class TypewriterBuffer {
     this.#shown.set(this.#target());
   }
 
-  /** Clears the buffer for the next turn. */
+  /** Clears the buffer for the next turn and restores the base pace. */
   reset(): void {
     this.#stopTimer();
+    this.#intervalMs = this.#baseIntervalMs;
     this.#chars = [];
     this.#index = 0;
     this.#target.set('');

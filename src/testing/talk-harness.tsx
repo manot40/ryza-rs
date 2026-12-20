@@ -51,7 +51,7 @@ const scripted: TalkBackend = {
   finishTurn: (record) => RyzaTalk.finishTurn(record),
   speakReply: () => {
     spoken.update((n) => n + 1);
-    return Promise.resolve(true);
+    return Promise.resolve(0);
   },
   stopSpeech: () => undefined,
 };

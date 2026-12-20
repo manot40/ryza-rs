@@ -69,7 +69,7 @@ function fakeBackend() {
     },
     speakReply: (_turnId, text) => {
       calls.push(`speak:${text}`);
-      return Promise.resolve(true);
+      return Promise.resolve(0);
     },
     stopSpeech: () => {
       calls.push('stop-speech');
@@ -152,7 +152,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   expect(loop.live()?.thinking).toBe('hmm');
 
   clock.tick(1);
-  expect(loop.typewriter.shown()).toBe('H');
+  expect(loop.typewriter.shown()).toBe('');
   loop.handle({ kind: 'done', turnId: 'turn-a' });
   await settle();
   await settle();
@@ -170,7 +170,9 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   ]);
   expect(loop.busy()).toBe(false);
   expect(loop.live()?.status).toBe('done');
-  // The live bubble hands over to history once the reveal catches up.
+  // The typewriter starts once TTS is ready and hands over to history once caught up.
+  clock.tick(1);
+  expect(loop.typewriter.shown()).toBe('H');
   clock.tick(9);
   expect(loop.live()).toBe(null);
   expect(loop.thinkingFor('r1')).toBe('hmm');
@@ -187,6 +189,45 @@ test('send passes the live stage emotion and attitude into beginTurn', async () 
   });
   await loop.send('hi');
   expect(fake.beginArgs).toEqual([{ turnId: 'turn-tags', text: 'hi', emotion: 'shy', attitude: 'question' }]);
+});
+
+test('typewriter stays deferred until speakReply resolves and reveals once audio starts', async () => {
+  const fake = fakeBackend();
+  const speechGate = deferred<number>();
+  const intervals: number[] = [];
+  const clock = manualClock();
+  const loop = new TalkLoop({
+    backend: {
+      ...fake.backend,
+      speakReply: () => speechGate.promise,
+    },
+    stage: { set: () => undefined },
+    typewriter: {
+      clock: {
+        setInterval: (handler, ms) => {
+          intervals.push(ms);
+          return clock.clock.setInterval(handler, ms);
+        },
+        clearInterval: (id) => clock.clock.clearInterval(id),
+      },
+    },
+    nextTurnId: () => 'turn-sync',
+  });
+  await loop.send('hi');
+  loop.handle({ kind: 'text', turnId: 'turn-sync', text: 'Hello!' });
+  loop.handle({ kind: 'done', turnId: 'turn-sync' });
+  await settle();
+  // Still awaiting TTS: thinking indicator stays up and nothing has typed.
+  expect(loop.busy()).toBe(true);
+  expect(loop.typewriter.shown()).toBe('');
+
+  speechGate.resolve(300);
+  await settle();
+  await settle();
+  expect(loop.busy()).toBe(false);
+  expect(intervals).toEqual([45]);
+  clock.tick(6);
+  expect(loop.live()).toBe(null);
 });
 
 test('a delayed finalize keeps the finished turn intact and blocks the next send', async () => {
@@ -210,7 +251,7 @@ test('a delayed finalize keeps the finished turn intact and blocks the next send
       calls.push(`finish:${record.userText}`);
       return finishGate.promise;
     },
-    speakReply: () => Promise.resolve(true),
+    speakReply: () => Promise.resolve(0),
     stopSpeech: () => {
       calls.push('stop-speech');
     },
@@ -567,10 +608,11 @@ test('browsing back holds while streaming and send jumps to newest', async () =>
     await app.press('id:turn-next');
     await app.waitUntil(() => replyTextHas(app, 'Second answer here.'));
 
-    // A slow live turn becomes the newest dot and shows its streaming text.
+    // A slow live turn becomes the newest dot and stays on the thinking indicator until done + TTS.
     await send(app, 'slow prompt');
     await app.press('id:probe-stream-partial');
-    await app.waitUntil(() => replyTextHas(app, 'Partial reply'));
+    await app.waitUntil(() => stateOf(app).live === 'streaming');
+    expect(app.shows('id:thinking-indicator')).toBe(true);
     const newest = Math.min(turnsOf(app), 5) - 1;
     expect(app.accessibility(`id:turn-dot-${newest}`)?.selected).toBe(true);
     expect(replyTextHas(app, 'Second answer here.')).toBe(false);
