@@ -1,16 +1,23 @@
-//! Translation service with a 128-entry LRU cache and timeout fallback.
+//! Speech-line translation/enrichment service with a shared 128-entry LRU
+//! cache, timeout fallback, and LLM backend.
 //!
 //! Ported from `legacy/src/lib/api/translator.ts`. The backend call is
 //! abstracted behind [`TranslationBackend`], so this module stays
 //! decoupled from the HTTP transport and fully unit-testable.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use shared::Emotion;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
+
+use crate::ai::llm::{ChatRequest, shared_client};
+use crate::ai::providers::ProviderKind;
+use crate::state::config::Settings;
 
 /// Default request timeout (20 s, matching the legacy service).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -18,6 +25,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const CACHE_CAPACITY: usize = 128;
 /// Translation requests always reserve at least this many output tokens.
 pub const MIN_TOKEN_QUOTA: u32 = 400;
+/// Sampling temperature used for speech-line preparation calls.
+const TRANSLATOR_TEMPERATURE: f64 = 0.3;
 
 /// A boxed, `Send` future used by [`TranslationBackend`].
 pub type TranslationFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -30,88 +39,53 @@ pub enum TranslationError {
     Backend(String),
 }
 
-/// One translation request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranslationRequest<'a> {
-    /// Ryza's reply text.
-    pub text: &'a str,
-    /// Language Ryza replied in.
-    pub reply_lang: &'a str,
-    /// Configured TTS speech language (the translation target).
-    pub speech_lang: &'a str,
-    /// Emotion of the line, passed to the backend for tone hints.
-    pub emotion: Emotion,
+/// Which speech-line preparation task produced a cached entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LineTask {
+    /// Translate the line into the target speech language.
+    Translate,
+    /// Enrich the line with delivery tags or prosody cues for an engine.
+    Enrich,
 }
 
-impl<'a> TranslationRequest<'a> {
-    /// Builds a request with a neutral emotion.
-    #[must_use]
-    pub fn new(text: &'a str, reply_lang: &'a str, speech_lang: &'a str) -> Self {
-        Self {
-            text,
-            reply_lang,
-            speech_lang,
-            emotion: Emotion::default(),
-        }
-    }
+/// Cache key scoping a prepared speech line by task, language, emotion, and engine.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TranslationCacheKey {
+    /// Preparation task (`Translate` or `Enrich`).
+    pub task: LineTask,
+    /// Source line text.
+    pub text: String,
+    /// Target speech language code.
+    pub target_lang: String,
+    /// Line emotion tag.
+    pub emotion: String,
+    /// Synthesis engine identifier (e.g. `fish:<model>`).
+    pub engine: String,
+}
 
-    /// The effective target language.
-    #[must_use]
-    pub fn target_lang(&self) -> &'a str {
-        self.speech_lang.trim()
-    }
-
-    /// Whether translation is required.
-    ///
-    /// Mirrors the legacy early return: no text, no target, `auto`, or a
-    /// reply already in the speech language passes through untouched.
-    #[must_use]
-    pub fn requires_translation(&self) -> bool {
-        let target = self.target_lang();
-        let reply = self.reply_lang.trim();
-        !self.text.trim().is_empty()
-            && !target.is_empty()
-            && !target.eq_ignore_ascii_case("auto")
-            && !reply.is_empty()
-            && !reply.eq_ignore_ascii_case(target)
-    }
+/// One speech-line translation or enrichment request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslationRequest<'a> {
+    /// System instructions sent to the backend.
+    pub instructions: &'a str,
+    /// Source line text sent as the user message.
+    pub text: &'a str,
+    /// Normalized cache key for this request.
+    pub key: TranslationCacheKey,
 }
 
 /// Async translation call abstraction.
 ///
-/// Implemented by the LLM client in production and by test doubles
+/// Implemented by [`LlmTranslationBackend`] in production and by test doubles
 /// in unit tests. The `Send` bound keeps the future usable from a Tokio
 /// task; the returned box keeps the trait object-safe for `dyn`.
 pub trait TranslationBackend: Send + Sync {
-    /// Translates `request`, using at most `max_tokens` output tokens.
+    /// Runs `request`, using at most `max_tokens` output tokens.
     fn translate<'a>(
         &'a self,
         request: &'a TranslationRequest<'a>,
         max_tokens: u32,
     ) -> TranslationFuture<'a, Result<String, TranslationError>>;
-}
-
-/// Cache key: trimmed text, target language, and emotion.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TranslationCacheKey {
-    /// Trimmed source text.
-    pub text: String,
-    /// Target language code.
-    pub target_lang: String,
-    /// Line emotion.
-    pub emotion: Emotion,
-}
-
-impl TranslationCacheKey {
-    /// Builds a normalized key from a request.
-    #[must_use]
-    pub fn from_request(request: &TranslationRequest<'_>) -> Self {
-        Self {
-            text: request.text.trim().to_owned(),
-            target_lang: request.target_lang().to_owned(),
-            emotion: request.emotion.clone(),
-        }
-    }
 }
 
 /// Least-recently-used cache with a fixed capacity.
@@ -131,11 +105,6 @@ impl LruCache {
 
     fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    #[cfg(test)]
-    fn contains(&self, key: &TranslationCacheKey) -> bool {
-        self.entries.iter().any(|(cached, _)| cached == key)
     }
 
     fn get(&mut self, key: &TranslationCacheKey) -> Option<&str> {
@@ -158,21 +127,26 @@ impl LruCache {
     }
 }
 
-/// Translates Ryza's replies into the configured speech language.
+/// Shared mutex-backed LRU translator for speech-line preparation.
 #[derive(Debug)]
 pub struct Translator {
-    cache: LruCache,
-    max_tokens: u32,
+    cache: Mutex<LruCache>,
     timeout: Duration,
 }
 
+impl Default for Translator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Translator {
-    /// Creates a translator sized from the main LLM token budget.
+    /// Creates a translator with a [`CACHE_CAPACITY`]-entry LRU cache and
+    /// [`DEFAULT_TIMEOUT`].
     #[must_use]
-    pub fn new(llm_max_tokens: u32) -> Self {
+    pub fn new() -> Self {
         Self {
-            cache: LruCache::new(CACHE_CAPACITY),
-            max_tokens: llm_max_tokens,
+            cache: Mutex::new(LruCache::new(CACHE_CAPACITY)),
             timeout: DEFAULT_TIMEOUT,
         }
     }
@@ -184,56 +158,57 @@ impl Translator {
         self
     }
 
-    /// Dynamic output-token quota: `max(400, llm_max_tokens / 2)`.
-    #[must_use]
-    pub fn token_quota(&self) -> u32 {
-        token_quota(self.max_tokens)
+    fn lock_cache(&self) -> MutexGuard<'_, LruCache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Number of cached translations.
-    #[must_use]
-    pub fn cache_size(&self) -> usize {
-        self.cache.len()
-    }
-
-    /// Drops every cached translation.
-    pub fn clear_cache(&mut self) {
-        self.cache.entries.clear();
-    }
-
-    /// Translates `request`, falling back to the original text on any
-    /// backend error, timeout, or empty result.
+    /// Cached or fresh model output (trimmed, newlines collapsed to spaces);
+    /// returns `None` on backend error, timeout, or empty output.
     pub async fn translate<B: ?Sized + TranslationBackend>(
-        &mut self,
+        &self,
         request: &TranslationRequest<'_>,
         backend: &B,
-    ) -> String {
-        let original = request.text.to_owned();
-        if !request.requires_translation() {
-            return original;
+        llm_max_tokens: u32,
+    ) -> Option<String> {
+        if let Some(cached) = self.lock_cache().get(&request.key).map(str::to_owned) {
+            return Some(cached);
         }
 
-        let key = TranslationCacheKey::from_request(request);
-        if let Some(cached) = self.cache.get(&key) {
-            return cached.to_owned();
-        }
-
-        let quota = self.token_quota();
-        let translated =
+        let quota = token_quota(llm_max_tokens);
+        let prepared =
             match tokio::time::timeout(self.timeout, backend.translate(request, quota)).await {
                 Ok(Ok(text)) => {
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
-                        return original;
+                        return None;
                     }
                     trimmed.replace('\n', " ")
                 }
-                Ok(Err(_)) | Err(_) => return original,
+                Ok(Err(_)) | Err(_) => return None,
             };
 
-        self.cache.insert(key, translated.clone());
-        translated
+        self.lock_cache()
+            .insert(request.key.clone(), prepared.clone());
+        Some(prepared)
     }
+
+    /// Number of cached entries.
+    #[must_use]
+    pub fn cache_size(&self) -> usize {
+        self.lock_cache().len()
+    }
+
+    /// Drops every cached entry.
+    pub fn clear_cache(&self) {
+        self.lock_cache().entries.clear();
+    }
+}
+
+/// Process-wide shared [`Translator`] instance.
+#[must_use]
+pub fn shared_translator() -> &'static Translator {
+    static TRANSLATOR: LazyLock<Translator> = LazyLock::new(Translator::new);
+    &TRANSLATOR
 }
 
 /// Dynamic output-token quota: `max(400, llm_max_tokens / 2)`.
@@ -242,12 +217,112 @@ pub fn token_quota(llm_max_tokens: u32) -> u32 {
     (llm_max_tokens / 2).max(MIN_TOKEN_QUOTA)
 }
 
+/// [`TranslationBackend`] backed by the shared [`crate::ai::llm::LlmClient`].
+pub struct LlmTranslationBackend {
+    kind: ProviderKind,
+    base_url: String,
+    api_key: String,
+    model: String,
+}
+
+impl fmt::Debug for LlmTranslationBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LlmTranslationBackend")
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl LlmTranslationBackend {
+    /// Builds a backend from `settings.translator_llm`, falling back field by
+    /// field to `settings.llm`. Returns `None` when there is no usable
+    /// endpoint (empty model, or a provider that requires a key and has none).
+    #[must_use]
+    pub fn from_settings(settings: &Settings) -> Option<Self> {
+        let pick = |override_val: &str, main_val: &str| {
+            let trimmed = override_val.trim();
+            if trimmed.is_empty() {
+                main_val.trim().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        let base_url = pick(&settings.translator_llm.base_url, &settings.llm.base_url);
+        let api_key = pick(&settings.translator_llm.api_key, &settings.llm.api_key);
+        let model = pick(&settings.translator_llm.model, &settings.llm.model);
+        let kind = ProviderKind::detect(&base_url, &model);
+        if model.is_empty() || (kind.requires_api_key() && api_key.is_empty()) {
+            return None;
+        }
+        Some(Self {
+            kind,
+            base_url,
+            api_key,
+            model,
+        })
+    }
+
+    #[cfg(test)]
+    fn model(&self) -> &str {
+        &self.model
+    }
+}
+
+impl TranslationBackend for LlmTranslationBackend {
+    fn translate<'a>(
+        &'a self,
+        request: &'a TranslationRequest<'a>,
+        max_tokens: u32,
+    ) -> TranslationFuture<'a, Result<String, TranslationError>> {
+        let kind = self.kind;
+        let base_url = self.base_url.clone();
+        let api_key = self.api_key.clone();
+        let model = self.model.clone();
+        let system_prompt = request.instructions.to_owned();
+        let user_text = request.text.to_owned();
+        Box::pin(async move {
+            let client = shared_client()
+                .ok_or_else(|| TranslationError::Backend("no http client".to_owned()))?;
+            client
+                .chat_once(
+                    &ChatRequest {
+                        turn_id: "speech-line".to_owned(),
+                        kind,
+                        base_url,
+                        api_key,
+                        model,
+                        system_prompt,
+                        history: Vec::new(),
+                        user_text,
+                        temperature: TRANSLATOR_TEMPERATURE,
+                        max_tokens,
+                        disable_reasoning: true,
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+                .map_err(|e| TranslationError::Backend(e.to_string()))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::state::config::Settings;
 
     struct CountingBackend {
         calls: Arc<AtomicUsize>,
@@ -285,175 +360,139 @@ mod tests {
         }
     }
 
-    fn request<'a>(text: &'a str, reply: &'a str, speech: &'a str) -> TranslationRequest<'a> {
-        TranslationRequest::new(text, reply, speech)
-    }
-
-    #[test]
-    fn token_quota_is_half_with_400_floor() {
-        assert_eq!(token_quota(600), 400);
-        assert_eq!(token_quota(100), 400);
-        assert_eq!(token_quota(4_000), 2_000);
-        assert_eq!(Translator::new(1_200).token_quota(), 600);
-    }
-
-    #[test]
-    fn key_is_trimmed_text_target_and_emotion() {
-        let mut req = request("  hello  ", "ja", "en");
-        req.emotion = Emotion::parse("happy");
-        let key = TranslationCacheKey::from_request(&req);
-        assert_eq!(key.text, "hello");
-        assert_eq!(key.target_lang, "en");
-        assert_eq!(key.emotion.as_str(), "happy");
-    }
-
-    #[test]
-    fn lru_cache_hits_move_the_entry_to_the_front() {
-        let mut cache = LruCache::new(2);
-        let key_a = TranslationCacheKey {
-            text: "a".to_owned(),
-            target_lang: "en".to_owned(),
-            emotion: Emotion::default(),
-        };
-        let key_b = TranslationCacheKey {
-            text: "b".to_owned(),
-            target_lang: "en".to_owned(),
-            emotion: Emotion::default(),
-        };
-        let key_c = TranslationCacheKey {
-            text: "c".to_owned(),
-            target_lang: "en".to_owned(),
-            emotion: Emotion::default(),
-        };
-        cache.insert(key_a.clone(), "A".to_owned());
-        cache.insert(key_b.clone(), "B".to_owned());
-        assert_eq!(cache.get(&key_a), Some("A"));
-        cache.insert(key_c.clone(), "C".to_owned());
-
-        assert!(cache.contains(&key_a), "recently used entry must survive");
-        assert!(
-            !cache.contains(&key_b),
-            "least recently used entry is evicted"
-        );
-        assert!(cache.contains(&key_c));
-        assert_eq!(cache.len(), 2);
-    }
-
-    #[test]
-    fn lru_cache_evicts_at_128_entries() {
-        let mut cache = LruCache::new(CACHE_CAPACITY);
-        let key = |index: usize| TranslationCacheKey {
-            text: format!("text {index}"),
-            target_lang: "en".to_owned(),
-            emotion: Emotion::default(),
-        };
-        for index in 0..CACHE_CAPACITY {
-            cache.insert(key(index), format!("value {index}"));
+    fn key(text: &str, engine: &str) -> TranslationCacheKey {
+        TranslationCacheKey {
+            task: LineTask::Translate,
+            text: text.to_owned(),
+            target_lang: "ja".to_owned(),
+            emotion: "happy".to_owned(),
+            engine: engine.to_owned(),
         }
-        assert_eq!(cache.len(), CACHE_CAPACITY);
-        assert_eq!(cache.get(&key(0)), Some("value 0"));
-        cache.insert(key(CACHE_CAPACITY), "overflow".to_owned());
+    }
 
-        assert_eq!(cache.len(), CACHE_CAPACITY);
-        assert!(cache.contains(&key(0)));
-        assert!(!cache.contains(&key(1)));
-        assert!(cache.contains(&key(CACHE_CAPACITY)));
+    fn request(text: &str, key: TranslationCacheKey) -> TranslationRequest<'_> {
+        TranslationRequest {
+            instructions: "translate",
+            text,
+            key,
+        }
     }
 
     #[tokio::test]
-    async fn same_language_passes_through_without_a_backend_call() {
-        let backend = CountingBackend::new("translated");
-        let mut translator = Translator::new(600);
-        let text = translator
-            .translate(&request("こんにちは", "ja", "ja"), &backend)
-            .await;
-        assert_eq!(text, "こんにちは");
-        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(translator.cache_size(), 0);
-    }
+    async fn a_cache_hit_skips_the_backend() {
+        let backend = CountingBackend::new("こんにちは");
+        let translator = Translator::new();
+        let req = request("hello", key("hello", "fish:a"));
 
-    #[tokio::test]
-    async fn auto_target_and_empty_text_pass_through() {
-        let backend = CountingBackend::new("translated");
-        let mut translator = Translator::new(600);
         assert_eq!(
-            translator
-                .translate(&request("hello", "ja", "auto"), &backend)
-                .await,
-            "hello"
+            translator.translate(&req, &backend, 600).await.as_deref(),
+            Some("こんにちは")
         );
         assert_eq!(
-            translator
-                .translate(&request("  ", "ja", "en"), &backend)
-                .await,
-            "  "
+            translator.translate(&req, &backend, 600).await.as_deref(),
+            Some("こんにちは")
         );
-        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn cache_hit_avoids_a_second_backend_call() {
-        let backend = CountingBackend::new("Hello there");
-        let mut translator = Translator::new(600);
-        let single = TranslationRequest::new("こんにちは", "ja", "en");
-
-        assert_eq!(translator.translate(&single, &backend).await, "Hello there");
-        assert_eq!(translator.translate(&single, &backend).await, "Hello there");
         assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
         assert_eq!(translator.cache_size(), 1);
     }
 
     #[tokio::test]
-    async fn timeout_falls_back_to_original_text() {
-        let backend = CountingBackend {
-            calls: Arc::new(AtomicUsize::new(0)),
-            delay: Duration::from_millis(500),
-            result: Ok("late"),
-        };
-        let mut translator = Translator::new(600).with_timeout(Duration::from_millis(20));
-        let text = translator
-            .translate(&request("こんにちは", "ja", "en"), &backend)
-            .await;
-        assert_eq!(text, "こんにちは");
-        assert_eq!(translator.cache_size(), 0);
+    async fn the_engine_is_part_of_the_cache_key() {
+        let backend = CountingBackend::new("こんにちは");
+        let translator = Translator::new();
+        let req_a = request("hello", key("hello", "fish:a"));
+        let req_b = request("hello", key("hello", "fish:b"));
+
+        let _ = translator.translate(&req_a, &backend, 600).await;
+        let _ = translator.translate(&req_b, &backend, 600).await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(translator.cache_size(), 2);
     }
 
     #[tokio::test]
-    async fn backend_error_falls_back_to_original_text() {
-        let backend = CountingBackend {
+    async fn backend_errors_and_empty_output_return_none() {
+        let err_backend = CountingBackend {
             calls: Arc::new(AtomicUsize::new(0)),
             delay: Duration::ZERO,
             result: Err(()),
         };
-        let mut translator = Translator::new(600);
-        let text = translator
-            .translate(&request("こんにちは", "ja", "en"), &backend)
-            .await;
-        assert_eq!(text, "こんにちは");
+        let empty_backend = CountingBackend::new("   ");
+        let translator = Translator::new();
+        let req = request("hello", key("hello", "fish:a"));
+
+        assert_eq!(translator.translate(&req, &err_backend, 600).await, None);
+        assert_eq!(translator.translate(&req, &empty_backend, 600).await, None);
         assert_eq!(translator.cache_size(), 0);
     }
 
     #[tokio::test]
-    async fn empty_backend_output_falls_back_to_original_text() {
-        let backend = CountingBackend::new("   ");
-        let mut translator = Translator::new(600);
-        let text = translator
-            .translate(&request("こんにちは", "ja", "en"), &backend)
-            .await;
-        assert_eq!(text, "こんにちは");
+    async fn a_slow_backend_times_out_to_none() {
+        let backend = CountingBackend {
+            calls: Arc::new(AtomicUsize::new(0)),
+            delay: Duration::from_millis(200),
+            result: Ok("late"),
+        };
+        let translator = Translator::new().with_timeout(Duration::from_millis(20));
+        let req = request("hello", key("hello", "fish:a"));
+
+        assert_eq!(translator.translate(&req, &backend, 600).await, None);
         assert_eq!(translator.cache_size(), 0);
     }
 
     #[tokio::test]
-    async fn newlines_are_collapsed_and_clear_cache_empties_lru() {
-        let backend = CountingBackend::new("Hello\nthere");
-        let mut translator = Translator::new(600);
-        let text = translator
-            .translate(&request("こんにちは", "ja", "en"), &backend)
-            .await;
-        assert_eq!(text, "Hello there");
-        assert_eq!(translator.cache_size(), 1);
-        translator.clear_cache();
-        assert_eq!(translator.cache_size(), 0);
+    async fn newlines_are_collapsed_to_spaces() {
+        let backend = CountingBackend::new("a\nb\n");
+        let translator = Translator::new();
+        let req = request("hello", key("hello", "fish:a"));
+
+        assert_eq!(
+            translator.translate(&req, &backend, 600).await.as_deref(),
+            Some("a b")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_cache_evicts_the_least_recently_used_entry_at_capacity() {
+        let backend = CountingBackend::new("ok");
+        let translator = Translator::new();
+
+        for i in 0..=CACHE_CAPACITY {
+            let text = format!("line-{i}");
+            let req = request(&text, key(&text, "fish:a"));
+            let _ = translator.translate(&req, &backend, 600).await;
+        }
+        assert_eq!(translator.cache_size(), CACHE_CAPACITY);
+
+        let req_zero = request("line-0", key("line-0", "fish:a"));
+        let _ = translator.translate(&req_zero, &backend, 600).await;
+        assert_eq!(backend.calls.load(Ordering::SeqCst), CACHE_CAPACITY + 2);
+    }
+
+    #[test]
+    fn token_quota_is_half_the_main_budget_with_a_400_floor() {
+        assert_eq!(token_quota(100), 400);
+        assert_eq!(token_quota(2000), 1000);
+    }
+
+    #[test]
+    fn llm_backend_falls_back_to_the_main_llm_fields() {
+        let mut settings = Settings::default();
+        settings.llm.base_url = "https://api.openai.com/v1".to_owned();
+        settings.llm.api_key = "k".to_owned();
+        settings.llm.model = "gpt-x".to_owned();
+
+        let backend = LlmTranslationBackend::from_settings(&settings).expect("fallback backend");
+        assert_eq!(backend.model(), "gpt-x");
+
+        settings.llm.api_key.clear();
+        assert!(LlmTranslationBackend::from_settings(&settings).is_none());
+
+        settings.translator_llm.api_key = "t".to_owned();
+        assert!(LlmTranslationBackend::from_settings(&settings).is_some());
+
+        settings.translator_llm.model = "gpt-translator".to_owned();
+        let overridden =
+            LlmTranslationBackend::from_settings(&settings).expect("override model backend");
+        assert_eq!(overridden.model(), "gpt-translator");
     }
 }
