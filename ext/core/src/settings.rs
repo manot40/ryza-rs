@@ -1085,9 +1085,11 @@ impl RyzaSettings {
     /// Rejects when the cache directory or an entry cannot be read or removed.
     pub fn clear_tts_cache(_cx: &mut ModuleCx) -> Result<u64, String> {
         ensure_initialized();
-        VoiceCache::new(tts_cache_dir())
+        let removed = VoiceCache::new(tts_cache_dir())
             .clear()
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        crate::ai::translator::shared_translator().clear_cache();
+        Ok(removed)
     }
 
     /// Factory reset: resets all 11 stores to defaults, persists every store,

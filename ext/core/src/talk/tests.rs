@@ -818,3 +818,79 @@ fn record_turn_stores_the_reply_emotion() {
     assert_eq!(stores.session.history[0].emotion, "");
     assert_eq!(stores.session.history[1].emotion, "happy");
 }
+
+#[test]
+fn replay_plan_uses_recorded_clips_when_all_are_cached() {
+    let entry = HistoryEntry {
+        id: "h1".to_owned(),
+        role: "assistant".to_owned(),
+        text: "Hi! How are you?".to_owned(),
+        at_ms: 1,
+        favorite: false,
+        voice_clips: vec!["a".to_owned(), "b".to_owned()],
+        emotion: "happy".to_owned(),
+    };
+    assert_eq!(
+        replay_plan(&entry, |_| true),
+        ReplayPlan::Clips(vec!["a".to_owned(), "b".to_owned()])
+    );
+}
+
+#[test]
+fn replay_plan_falls_back_when_any_clip_is_missing() {
+    let entry = HistoryEntry {
+        id: "h1".to_owned(),
+        role: "assistant".to_owned(),
+        text: "Hi! How are you?".to_owned(),
+        at_ms: 1,
+        favorite: false,
+        voice_clips: vec!["a".to_owned(), "b".to_owned()],
+        emotion: "happy".to_owned(),
+    };
+    assert_eq!(
+        replay_plan(&entry, |d| d == "a"),
+        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&entry.text))
+    );
+
+    let no_clips = HistoryEntry {
+        voice_clips: Vec::new(),
+        ..entry
+    };
+    assert_eq!(
+        replay_plan(&no_clips, |_| true),
+        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&no_clips.text))
+    );
+}
+
+#[tokio::test]
+async fn play_cached_clips_plays_every_cached_digest_in_order() {
+    use crate::tts::VoiceCacheKey;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::new(VoiceCache::new(dir.path().to_path_buf()));
+    let k1 = VoiceCacheKey::new("openai", "v", "", "one");
+    let k2 = VoiceCacheKey::new("openai", "v", "", "two");
+    let wav = short_wav();
+    cache.put(&k1, &wav).expect("put k1");
+    cache.put(&k2, &wav).expect("put k2");
+
+    let sink = Arc::new(RecordingSink::default());
+    let output = SpeechOutput {
+        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
+        sample_rate: 16_000,
+        fx: PlaybackFx::default(),
+    };
+    let played = play_cached_clips(
+        Arc::clone(&cache),
+        vec![
+            k1.digest_hex(),
+            "missing-digest".to_owned(),
+            k2.digest_hex(),
+        ],
+        output,
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(played, vec![k1.digest_hex(), k2.digest_hex()]);
+    assert_eq!(sink.played.lock().expect("played").len(), 2);
+}

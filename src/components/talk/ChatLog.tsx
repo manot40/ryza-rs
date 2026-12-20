@@ -99,10 +99,7 @@ function ChatLogRow(props: ChatLogRowProps) {
             variant="ghost"
             accessibilityLabel={t("talkview.replay_voice")}
             onPress={() => {
-              void replayReply({
-                entryId: props.row().id,
-                text: props.row().text,
-              });
+              void replayReply(props.row().id);
             }}
           >
             <Icon name="volume-2" size={12} color="muted-foreground" />

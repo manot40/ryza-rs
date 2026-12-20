@@ -136,13 +136,13 @@ impl VoiceCache {
         self.path_for_digest(&key.digest_hex())
     }
 
-    /// Loads cached audio bytes; `Ok(None)` on a miss.
+    /// Loads cached audio bytes by hex digest; `Ok(None)` on a miss.
     ///
     /// # Errors
     ///
     /// Returns [`VoiceCacheError::Io`] when the file exists but cannot be read.
-    pub fn get(&self, key: &VoiceCacheKey) -> VoiceCacheResult<Option<Vec<u8>>> {
-        let path = self.path_for(key);
+    pub fn get_digest(&self, digest: &str) -> VoiceCacheResult<Option<Vec<u8>>> {
+        let path = self.path_for_digest(digest);
         match std::fs::read(&path) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -150,10 +150,25 @@ impl VoiceCache {
         }
     }
 
+    /// True when an entry exists for hex `digest`.
+    #[must_use]
+    pub fn contains_digest(&self, digest: &str) -> bool {
+        self.path_for_digest(digest).is_file()
+    }
+
+    /// Loads cached audio bytes; `Ok(None)` on a miss.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceCacheError::Io`] when the file exists but cannot be read.
+    pub fn get(&self, key: &VoiceCacheKey) -> VoiceCacheResult<Option<Vec<u8>>> {
+        self.get_digest(&key.digest_hex())
+    }
+
     /// True when an entry exists for `key`.
     #[must_use]
     pub fn contains(&self, key: &VoiceCacheKey) -> bool {
-        self.path_for(key).is_file()
+        self.contains_digest(&key.digest_hex())
     }
 
     /// Stores audio bytes atomically under `key` (creating the directory on

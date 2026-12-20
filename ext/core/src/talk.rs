@@ -49,7 +49,7 @@ use crate::state::game::GameState;
 use crate::state::memory::{MemoryCard, MemoryState, Role, fallback_summary};
 use crate::state::misc::NsfwState;
 use crate::state::quests::QuestState;
-use crate::state::session::SessionState;
+use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
 use crate::tts::cache::VoiceCache;
 use crate::tts::prepare::{LinePreparer, SpeechLinePreparer};
@@ -586,6 +586,83 @@ pub struct SpeechSettings {
 /// Maximum sentences prepared concurrently ahead of synthesis.
 pub const PREPARE_AHEAD: usize = 3;
 
+async fn play_audio(
+    audio: &[u8],
+    digest: &str,
+    output: &SpeechOutput,
+    cancel: &CancellationToken,
+    played: &mut Vec<String>,
+) -> bool {
+    let clip = match decode_bytes(audio, None, output.sample_rate) {
+        Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
+        Err(error) => {
+            crate::diag::log_error(
+                "tts",
+                "synthesized sentence failed to decode",
+                &error.to_string(),
+            );
+            return true;
+        }
+    };
+    let wait = Duration::from_millis(clip.playback_duration_ms());
+    if let Err(error) = output.sink.play_voice(clip) {
+        tracing::warn!(%error, "voice bus rejected sentence");
+        return true;
+    }
+    played.push(digest.to_owned());
+    tokio::select! {
+        () = cancel.cancelled() => false,
+        () = tokio::time::sleep(wait) => true,
+    }
+}
+
+/// How to replay one assistant history entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReplayPlan {
+    /// Play the exact recorded cache digests in order.
+    Clips(Vec<String>),
+    /// Re-prepare and re-synthesize these sentences.
+    Speak(Vec<String>),
+}
+
+/// Chooses exact cached-clip replay when every recorded digest is present,
+/// else falls back to re-speaking the entry's sentences.
+pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool) -> ReplayPlan {
+    if !entry.voice_clips.is_empty() && entry.voice_clips.iter().all(|d| has_clip(d)) {
+        ReplayPlan::Clips(entry.voice_clips.clone())
+    } else {
+        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&entry.text))
+    }
+}
+
+/// Plays cached clips in order on the Voice bus; stops on cancel. Returns the
+/// digests played.
+pub async fn play_cached_clips(
+    cache: Arc<VoiceCache>,
+    digests: Vec<String>,
+    output: SpeechOutput,
+    cancel: CancellationToken,
+) -> Vec<String> {
+    let mut played = Vec::new();
+    for digest in digests {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let audio = match cache.get_digest(&digest) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(error) => {
+                crate::diag::log_error("tts", "failed to read cached clip", &error.to_string());
+                continue;
+            }
+        };
+        if !play_audio(&audio, &digest, &output, &cancel, &mut played).await {
+            break;
+        }
+    }
+    played
+}
+
 /// Prepares, synthesizes, and plays sentences from `sentences` in arrival
 /// order on the Voice bus, returning the cache digests of the clips it played
 /// in order (also when cancelled).
@@ -674,26 +751,8 @@ pub async fn run_speech(
             () = play_cancel.cancelled() => None,
             next = ready_rx.recv() => next,
         } {
-            let clip = match decode_bytes(&audio, None, output.sample_rate) {
-                Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
-                Err(error) => {
-                    crate::diag::log_error(
-                        "tts",
-                        "synthesized sentence failed to decode",
-                        &error.to_string(),
-                    );
-                    continue;
-                }
-            };
-            let wait = Duration::from_millis(clip.playback_duration_ms());
-            if let Err(error) = output.sink.play_voice(clip) {
-                tracing::warn!(%error, "voice bus rejected sentence");
-                continue;
-            }
-            played.push(digest);
-            tokio::select! {
-                () = play_cancel.cancelled() => break,
-                () = tokio::time::sleep(wait) => {}
+            if !play_audio(&audio, &digest, &output, &play_cancel, &mut played).await {
+                break;
             }
         }
         played
@@ -1112,15 +1171,72 @@ impl RyzaTalk {
         enqueue_sentence(&turn_id, TtsSentence::new(index, text, emotion))
     }
 
-    /// Speaks `text` again (a chat bubble's replay button), interrupting whatever is speaking. Resolves `false` when voice replies are off or no audio output is available.
-    pub fn replay_line(text: String, emotion: String, _cx: &mut ModuleCx) -> bool {
+    /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
+    pub fn replay_entry(entry_id: String, _cx: &mut ModuleCx) -> bool {
         ensure_initialized();
         stop_active_speech();
-        let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
-        enqueue_sentence(
-            &format!("replay-{}", now_ms()),
-            TtsSentence::new(0, text, emotion),
-        )
+        let settings = global::<Settings>().with(Clone::clone);
+        if !settings.app.voice {
+            return false;
+        }
+        let Some(entry) = global::<SessionState>().with(|session| {
+            session
+                .history
+                .iter()
+                .find(|entry| entry.id == entry_id && entry.role == "assistant")
+                .cloned()
+        }) else {
+            return false;
+        };
+        let (Some(runtime), Some(queue), Some(output)) = (
+            shared_runtime(),
+            tts_queue(),
+            voice_output(&settings.state.mode),
+        ) else {
+            return false;
+        };
+        let turn_id = format!("replay-{}", now_ms());
+        let cache = queue.cache().cloned();
+        match replay_plan(&entry, |digest| {
+            cache.as_ref().is_some_and(|c| c.contains_digest(digest))
+        }) {
+            ReplayPlan::Clips(digests) => {
+                let Some(cache) = cache else {
+                    return false;
+                };
+                let cancel = CancellationToken::new();
+                let sink = Arc::clone(&output.sink);
+                let (tx, _dropped_rx) = mpsc::unbounded_channel();
+                *lock_speech() = Some(ActiveSpeech {
+                    turn_id,
+                    sentences: tx,
+                    cancel: cancel.clone(),
+                    sink,
+                });
+                runtime.spawn(async move {
+                    let _digests = play_cached_clips(cache, digests, output, cancel).await;
+                });
+                true
+            }
+            ReplayPlan::Speak(sentences) => {
+                let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
+                let mut first = None;
+                for (index, sentence) in sentences.into_iter().enumerate() {
+                    let accepted = enqueue_sentence(
+                        &turn_id,
+                        TtsSentence::new(
+                            u32::try_from(index).unwrap_or(u32::MAX),
+                            sentence,
+                            emotion,
+                        ),
+                    );
+                    if first.is_none() {
+                        first = Some(accepted);
+                    }
+                }
+                first.unwrap_or(false)
+            }
+        }
     }
 
     /// Stops speech and silences the Voice bus (an aborted turn, a new message).

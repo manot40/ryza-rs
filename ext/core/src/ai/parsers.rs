@@ -1052,6 +1052,24 @@ fn sentence_boundary(text: &str) -> Option<usize> {
     None
 }
 
+/// Splits finished text into sentences with the streaming parser's boundary
+/// rule; the remainder is the last sentence.
+pub(crate) fn split_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut rest = text.trim();
+    while let Some(end) = sentence_boundary(rest) {
+        let head = rest[..end].trim();
+        if !head.is_empty() {
+            sentences.push(head.to_owned());
+        }
+        rest = rest[end..].trim();
+    }
+    if !rest.is_empty() {
+        sentences.push(rest.to_owned());
+    }
+    sentences
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1327,5 +1345,13 @@ mod tests {
             _ => None,
         });
         assert_eq!(delta.and_then(|d| d.time_advance), Some(2.0));
+    }
+
+    #[test]
+    fn split_sentences_matches_the_stream_boundaries() {
+        assert_eq!(
+            split_sentences("Hi! How are you? Fine"),
+            vec!["Hi!", "How are you?", "Fine"]
+        );
     }
 }

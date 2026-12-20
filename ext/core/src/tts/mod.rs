@@ -2231,6 +2231,12 @@ impl SentenceTtsQueue {
         self
     }
 
+    /// The configured SHA-256 disk cache, if any.
+    #[must_use]
+    pub fn cache(&self) -> Option<&std::sync::Arc<VoiceCache>> {
+        self.cache.as_ref()
+    }
+
     /// Supplies an asset store for clone-reference requests.
     #[must_use]
     pub fn with_assets(mut self, assets: std::sync::Arc<dyn AssetStore>) -> Self {

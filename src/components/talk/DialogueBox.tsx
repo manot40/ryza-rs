@@ -253,7 +253,7 @@ export function DialogueBox(props: DialogueBoxProps) {
   const replay = () => {
     const turn = shown();
     if (!turn) return;
-    void replayReply({ entryId: turn.replyEntryId, text: turn.replyText });
+    void replayReply(turn.replyEntryId);
   };
   const back = () => pick(index() - 1);
   const next = () => pick(index() + 1);
