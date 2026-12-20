@@ -2,8 +2,16 @@
 // layer's slide/fade on the UI thread (no per-frame JS crossings), and a second
 // value fades the "tap anywhere" pill in after the layers leave. Animations
 // finish and leave the values at rest, so the engine goes quiet while idle.
-import { batch, createAnimatedValue, type AnimatedValue, type Easing, type ViewStyle } from 'nsh';
+import { batch, createAnimatedValue, platform, type AnimatedValue, type Easing, type ViewStyle } from 'nsh';
 import { hudHidden, modePopoverOpen, sidebarOpen } from '../../state/views';
+
+/**
+ * Frosted glass style for HUD chips (`backdrop-blur-md`). Disabled on Android
+ * because each `backdropFilter` view over a live `TextureView` forces HWUI to
+ * replay and GPU-blur the stage into a separate `RenderNode` every frame.
+ */
+export const HUD_GLASS: ViewStyle | undefined =
+  platform.os === 'android' ? undefined : { backdropFilter: 'blur(12px)' };
 
 /** 0 = HUD shown, 1 = HUD hidden; every HUD layer's slide/fade reads it (no per-frame JS). */
 export const hudMotion: AnimatedValue = createAnimatedValue(0);

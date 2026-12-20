@@ -102,10 +102,13 @@ pub(crate) fn rig_source_at(assets: Option<&Path>, max_dim: Option<u32>) -> Asse
     AssetRigSource::new(store, DATA_DIR.get().map(CrfStore::in_data_dir), max_dim)
 }
 
+/// Maximum atlas edge length (pixels) when the low-RAM texture cap is active.
+pub const LOW_RAM_TEXTURE_CAP_DIM: u32 = 2048;
+
 /// [`rig_source_at`] with the discovered asset root and optional low-RAM Android cap.
 pub(crate) fn default_rig_source() -> AssetRigSource {
     #[cfg(target_os = "android")]
-    let max_dim = low_ram_android().then_some(2048);
+    let max_dim = low_ram_android().then_some(LOW_RAM_TEXTURE_CAP_DIM);
     #[cfg(not(target_os = "android"))]
     let max_dim = None;
     rig_source_at(None, max_dim)

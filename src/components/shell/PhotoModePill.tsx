@@ -5,7 +5,7 @@
 import { Text, View } from 'nsh';
 import { t } from '../../i18n';
 import { Button } from '../../ui';
-import { pillMotion, showHud } from './hud';
+import { HUD_GLASS, pillMotion, showHud } from './hud';
 
 /** The "Tap to show HUD" pill shown while the HUD is hidden; the rest passes taps to the stage. */
 export function PhotoModePill() {
@@ -20,7 +20,7 @@ export function PhotoModePill() {
         accessibilityLabel={t('shell.tap_to_show_hud')}
         class="h-auto border border-white/15 bg-black/55 px-3.5 py-1.5 hover:bg-black/70 active:bg-black/70"
         style={{
-          backdropFilter: 'blur(12px)',
+          ...HUD_GLASS,
           opacity: pillMotion,
           translate: [
             0,

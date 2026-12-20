@@ -4,14 +4,14 @@ import { View } from 'nsh';
 import { t } from '../../i18n';
 import { RAIL_MENUS, setView } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { hideHud, hudRailStyle } from './hud';
+import { hideHud, HUD_GLASS, hudRailStyle } from './hud';
 import { NAV } from './nav';
 
 /** Dark translucent round button shared by the rail (36 pt). */
 const RAIL_BUTTON = 'size-9 border border-white/15 bg-black/55 hover:bg-black/70 active:bg-black/70';
 
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
-const GLASS = { backdropFilter: 'blur(12px)' } as const;
+const GLASS = HUD_GLASS;
 
 /** The right-edge rail: rail views plus the hide-HUD toggle. */
 export function RailMenu() {

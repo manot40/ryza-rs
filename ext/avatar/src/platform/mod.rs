@@ -22,6 +22,10 @@ use crate::types::{HitZone, MaxFps};
 /// TSX sends one prop at a time ([`StageProps::set`]); the engine diffs the whole struct so
 /// unchanged values never reload rigs or textures.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent TSX boolean stage props (rimEnabled, interactive, hidden, lowRamTextureCap)"
+)]
 pub struct StageProps {
     /// Skin id (`skinId`), e.g. `crf_skn_002_0001_99` or an imported `.crf` id.
     pub skin_id: Option<String>,
@@ -45,6 +49,9 @@ pub struct StageProps {
     pub interactive: bool,
     /// Character hidden (`hidden`): no avatar draw, rim, or taps.
     pub hidden: bool,
+    /// Downscale atlas pages to 2048 px (`lowRamTextureCap`, default `false`; low-RAM
+    /// Android `< 6 GiB` also auto-enables the 2048 px cap natively).
+    pub low_ram_texture_cap: bool,
 }
 
 impl Default for StageProps {
@@ -61,13 +68,14 @@ impl Default for StageProps {
             max_fps: MaxFps::platform_default(),
             interactive: true,
             hidden: false,
+            low_ram_texture_cap: false,
         }
     }
 }
 
 impl StageProps {
     /// TSX prop names this component reads.
-    pub const NAMES: [&'static str; 11] = [
+    pub const NAMES: [&'static str; 12] = [
         "skinId",
         "sceneKey",
         "atlasVariant",
@@ -79,6 +87,7 @@ impl StageProps {
         "maxFps",
         "interactive",
         "hidden",
+        "lowRamTextureCap",
     ];
 
     /// Applies TSX prop `name` (`None`: removed, back to its default). Returns `true` when
@@ -125,6 +134,10 @@ impl StageProps {
             ),
             "hidden" => replace(
                 &mut self.hidden,
+                value.and_then(Value::as_bool).unwrap_or_default(),
+            ),
+            "lowRamTextureCap" => replace(
+                &mut self.low_ram_texture_cap,
                 value.and_then(Value::as_bool).unwrap_or_default(),
             ),
             _ => false,
@@ -342,8 +355,10 @@ pub struct FramePacer {
 }
 
 impl FramePacer {
-    /// Fraction of the interval a frame may start early.
-    pub const SLACK: f32 = 0.1;
+    /// Fraction of the interval a frame may start early so Spine CPU stepping and the
+    /// `GpuWaker`→`VSync` handoff finish before the next display tick (`0.25`: 12.5 ms for
+    /// 60 fps, staying above one 120 Hz tick while leaving 4.2 ms of headroom).
+    pub const SLACK: f32 = 0.25;
 
     /// A pacer for `max_fps`.
     #[must_use]

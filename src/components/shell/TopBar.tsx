@@ -6,7 +6,7 @@ import { t } from '../../i18n';
 import { shell } from '../../state/game-loop';
 import { openSheet, setView, sidebarOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { hudTopStyle } from './hud';
+import { HUD_GLASS, hudTopStyle } from './hud';
 import { WIDE_BREAKPOINT } from './layout';
 import { TodToggle } from './TodToggle';
 
@@ -17,7 +17,7 @@ const CHIP =
   'h-7 gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 text-[11px] font-medium text-foreground hover:bg-black/70 active:bg-black/70';
 
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
-const GLASS = { backdropFilter: 'blur(12px)' } as const;
+const GLASS = HUD_GLASS;
 
 /** The HUD status strip: hamburger, location, time of day, stamina and (wide) gold. */
 export function TopBar() {

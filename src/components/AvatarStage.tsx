@@ -2,7 +2,7 @@
 // `nsh-gpu` (`gpuView`). Mount it ONCE (see `AppShell`); every prop below is
 // diffed natively, so changing one never reloads rigs it does not touch. Props
 // mirror `ext/avatar/src/platform/mod.rs` (`StageProps::NAMES`, `StageEvent::NAMES`).
-import { gpuView, split, type GpuViewProps } from 'nsh';
+import { cleanup, gpuView, split, type GpuViewProps } from 'nsh';
 import { RyzaAvatar } from 'avatar';
 import { stageMounts } from '../state/stage-handle';
 
@@ -32,6 +32,8 @@ export interface AvatarStageNativeProps {
   rimEnabled?: boolean;
   /** Frame-rate cap (default `native` on desktop, `60` on Android). */
   maxFps?: MaxFps;
+  /** Downscale outfit/scene atlases to 2048px (auto-enabled on < 6 GiB Android). */
+  lowRamTextureCap?: boolean;
   /** Pointer input reaches the stage (default true). */
   interactive?: boolean;
   /** Hide the character: no avatar draw, rim, or taps. */
@@ -71,6 +73,7 @@ const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatar
     'timeOfDay',
     'rimEnabled',
     'maxFps',
+    'lowRamTextureCap',
     'interactive',
     'hidden',
   ],
@@ -120,21 +123,71 @@ export function AvatarStage(props: AvatarStageProps) {
   const stageId = nextStageId++;
   stageMounts.update((count) => count + 1);
   own.ref?.(makeHandle(stageId));
+
+  // Coalesce high-rate touch/mouse moves (120–240 Hz on Android) to one bridge
+  // crossing per display frame while keeping down/up/leave immediate.
+  let pendingMove: { x: number; y: number } | null = null;
+  let moveRaf: number | undefined;
+  const cancelMove = () => {
+    pendingMove = null;
+    if (moveRaf !== undefined) {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = undefined;
+    }
+  };
+  const flushMove = () => {
+    if (moveRaf !== undefined) {
+      cancelAnimationFrame(moveRaf);
+      moveRaf = undefined;
+    }
+    if (pendingMove !== null) {
+      const next = pendingMove;
+      pendingMove = null;
+      RyzaAvatar.sendPointer(stageId, 'move', next.x, next.y);
+    }
+  };
+  const queueMove = (x: number, y: number) => {
+    pendingMove = { x, y };
+    if (moveRaf === undefined) {
+      moveRaf = requestAnimationFrame(() => {
+        moveRaf = undefined;
+        if (pendingMove !== null) {
+          const next = pendingMove;
+          pendingMove = null;
+          RyzaAvatar.sendPointer(stageId, 'move', next.x, next.y);
+        }
+      });
+    }
+  };
+  cleanup(cancelMove);
+
   return (
     <GpuStage
       {...rest}
       stageId={stageId}
-      onTouchStart={(e) => RyzaAvatar.sendPointer(stageId, 'down', e.locationX, e.locationY)}
-      onTouchMove={(e) => RyzaAvatar.sendPointer(stageId, 'move', e.locationX, e.locationY)}
-      onTouchEnd={(e) => RyzaAvatar.sendPointer(stageId, 'up', e.locationX, e.locationY)}
-      onTouchCancel={() => RyzaAvatar.sendPointer(stageId, 'leave', 0, 0)}
+      onTouchStart={(e) => {
+        cancelMove();
+        RyzaAvatar.sendPointer(stageId, 'down', e.locationX, e.locationY);
+      }}
+      onTouchMove={(e) => queueMove(e.locationX, e.locationY)}
+      onTouchEnd={(e) => {
+        flushMove();
+        RyzaAvatar.sendPointer(stageId, 'up', e.locationX, e.locationY);
+      }}
+      onTouchCancel={() => {
+        cancelMove();
+        RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+      }}
       onMouseMove={(e) => {
         // Active drags already stream through `onTouchMove`; only forward hover gaze here.
         if (e.pressedButton === null) {
-          RyzaAvatar.sendPointer(stageId, 'move', e.position.x, e.position.y);
+          queueMove(e.position.x, e.position.y);
         }
       }}
-      onMouseLeave={() => RyzaAvatar.sendPointer(stageId, 'leave', 0, 0)}
+      onMouseLeave={() => {
+        cancelMove();
+        RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+      }}
       onWheel={(e) => {
         if (e.delta.y !== 0) {
           RyzaAvatar.sendWheel(stageId, e.delta.y);

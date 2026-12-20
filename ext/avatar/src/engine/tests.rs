@@ -603,3 +603,30 @@ fn posture_camera_is_none_without_the_data_file() {
 
     assert!(source.posture_camera().is_none());
 }
+
+#[test]
+fn set_max_dim_toggles_runtime_cap_and_preserves_platform_low_ram_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(shared::FsAssetStore::new(temp.path()));
+
+    // Normal RAM host: runtime toggle enables and disables the 2048 px cap.
+    let mut normal = AssetRigSource::new(Arc::clone(&store) as Arc<dyn AssetStore>, None, None);
+    assert_eq!(normal.max_dim(), None);
+    assert!(!normal.set_max_dim(None));
+    assert!(normal.set_max_dim(Some(crate::LOW_RAM_TEXTURE_CAP_DIM)));
+    assert_eq!(normal.max_dim(), Some(crate::LOW_RAM_TEXTURE_CAP_DIM));
+    assert!(!normal.set_max_dim(Some(crate::LOW_RAM_TEXTURE_CAP_DIM)));
+    assert!(normal.set_max_dim(None));
+    assert_eq!(normal.max_dim(), None);
+
+    // Low-RAM Android (< 6 GiB): platform cap stays active even when the user toggle is off.
+    let mut low_ram = AssetRigSource::new(
+        store as Arc<dyn AssetStore>,
+        None,
+        Some(crate::LOW_RAM_TEXTURE_CAP_DIM),
+    );
+    assert_eq!(low_ram.max_dim(), Some(crate::LOW_RAM_TEXTURE_CAP_DIM));
+    assert!(!low_ram.set_max_dim(None));
+    assert_eq!(low_ram.max_dim(), Some(crate::LOW_RAM_TEXTURE_CAP_DIM));
+    assert!(!low_ram.set_max_dim(Some(crate::LOW_RAM_TEXTURE_CAP_DIM)));
+}

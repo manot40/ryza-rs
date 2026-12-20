@@ -25,7 +25,7 @@ import { ChatLog } from '../talk/ChatLog';
 import { DialogueBox } from '../talk/DialogueBox';
 import { ConfirmOverlay } from '../overlays/ConfirmOverlay';
 import { OverlayHost } from '../overlays/OverlayHost';
-import { hudBottomStyle, showHud } from './hud';
+import { HUD_GLASS, hudBottomStyle, showHud } from './hud';
 import { PhotoModePill } from './PhotoModePill';
 import { QuickSheetHost } from './QuickSheetHost';
 import { Sidebar } from './Sidebar';
@@ -96,6 +96,7 @@ export function AppShell() {
         hidden={stage.state().hidden}
         interactive={stage.state().interactive}
         maxFps={stageMaxFps(config().maxFps)}
+        lowRamTextureCap={config().lowRamTextureCap}
         onVariantMiss={announceVariantMiss}
         onError={(event) => {
           console.error('[AvatarStage]', event.message);
@@ -127,7 +128,7 @@ export function AppShell() {
       <QuickSheetHost />
       <Sidebar />
       <If when={chatLogOpen()}>
-        <ChatLog />
+        <ChatLog style={HUD_GLASS} />
       </If>
       <OverlayHost />
       <ConfirmOverlay />

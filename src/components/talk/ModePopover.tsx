@@ -8,6 +8,7 @@ import { t } from '../../i18n';
 import { config, shell } from '../../state/game-loop';
 import { modePopoverOpen } from '../../state/views';
 import { Button, Icon, Popover, type IconName } from '../../ui';
+import { HUD_GLASS } from '../shell/hud';
 import { toastRejection } from '../../views/rpg-text';
 
 const MODES = ['chat', 'story', 'immersive', 'asmr'] as const;
@@ -29,7 +30,7 @@ const MODE_DESC: Record<Mode, () => string> = {
 };
 
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
-const GLASS = { backdropFilter: 'blur(12px)' } as const;
+const GLASS = HUD_GLASS;
 
 /** Localized conversation-mode label. */
 export function modeLabel(mode: Mode): string {

@@ -31,8 +31,11 @@ use super::{
     StageSize,
 };
 use crate::engine::{AvatarEngine, RigSource};
+#[cfg(not(target_os = "android"))]
+use crate::renderer::DESKTOP_SAMPLE_COUNT;
 use crate::renderer::texture::AtlasTextureUploader;
-use crate::renderer::{AvatarRenderer, DESKTOP_SAMPLE_COUNT, FrameSnapshot, RendererConfig};
+use crate::renderer::{AvatarRenderer, FrameSnapshot, RendererConfig};
+use crate::types::MaxFps;
 
 /// Messages sent from the GPU thread or `RyzaAvatar` module methods to the engine thread.
 #[derive(Debug)]
@@ -439,8 +442,11 @@ pub struct AvatarGpuRenderer {
     renderer: Option<AvatarRenderer>,
     current: Option<FrameSnapshot>,
     last_size: Option<StageSize>,
+    max_fps: MaxFps,
     #[cfg(target_os = "android")]
     last_skin: Option<String>,
+    #[cfg(target_os = "android")]
+    last_low_ram_cap: bool,
 }
 
 impl std::fmt::Debug for AvatarGpuRenderer {
@@ -487,8 +493,11 @@ impl AvatarGpuRenderer {
             renderer: None,
             current: None,
             last_size: None,
+            max_fps: MaxFps::platform_default(),
             #[cfg(target_os = "android")]
             last_skin: None,
+            #[cfg(target_os = "android")]
+            last_low_ram_cap: false,
         }
     }
 
@@ -542,6 +551,13 @@ impl GpuRenderer for AvatarGpuRenderer {
             self.set_stage_id(id);
             return;
         }
+        if name == "maxFps" {
+            self.max_fps = value.map_or_else(MaxFps::platform_default, |v| match v {
+                Value::Number(n) => MaxFps::parse(&n.to_string()),
+                Value::String(s) => MaxFps::parse(s),
+                _ => MaxFps::platform_default(),
+            });
+        }
         #[cfg(target_os = "android")]
         if name == "skinId" {
             let next_skin = value
@@ -557,15 +573,27 @@ impl GpuRenderer for AvatarGpuRenderer {
                 self.mailbox.clear_ready();
             }
         }
+        #[cfg(target_os = "android")]
+        if name == "lowRamTextureCap" {
+            let next_cap = value.and_then(Value::as_bool).unwrap_or_default();
+            if self.last_low_ram_cap != next_cap {
+                self.last_low_ram_cap = next_cap;
+                self.current = None;
+                self.mailbox.clear_ready();
+            }
+        }
         let _ = self
             .tx
             .send(StageMsg::Prop(name.to_owned(), value.cloned()));
     }
 
     fn animating(&self) -> bool {
-        // Frames are driven on demand by the engine thread's `GpuWaker` (paced by
-        // `FramePacer` and paused automatically while the view is out of sight).
-        false
+        // When uncapped (`native`), keep the host VSync/Choreographer clock armed directly so
+        // frames never stall on a per-frame `GpuWaker`→UI-thread round-trip (NSH still pauses
+        // automatically while the view is hidden/minimized). When capped (`60`/`120`), drive
+        // frames on demand via `GpuWaker` + `FramePacer` so high-refresh displays do not
+        // present duplicate frames between cap intervals.
+        self.max_fps == MaxFps::Native
     }
 
     fn render(&mut self, frame: &mut GpuFrame<'_>) {
@@ -610,6 +638,11 @@ impl GpuRenderer for AvatarGpuRenderer {
         let device = frame.device().clone();
         let queue = frame.queue().clone();
         let format = frame.format();
+        // High-DPI mobile screens (~3× DPR) skip MSAA to avoid mobile TBDR resolve &
+        // bandwidth overhead; desktop keeps 4× MSAA when supported.
+        #[cfg(target_os = "android")]
+        let sample_count = 1;
+        #[cfg(not(target_os = "android"))]
         let sample_count = if format
             .guaranteed_format_features(device.features())
             .flags

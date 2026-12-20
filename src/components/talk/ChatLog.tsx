@@ -1,7 +1,8 @@
 // Full-screen chat log over the shell (replaces the old `history` route):
 // search, favorites filter, voice replay, per-reply "Thought" toggles (keyed
 // by history entry id) and clearing behind a confirmation.
-import { computed, createMotion, List, signal, Text, View, type Accessor } from 'nsh';
+import type { StyleProp, ViewStyle, Accessor } from 'nsh';
+import { computed, createMotion, List, signal, Text, View } from 'nsh';
 import { RyzaJournal, RyzaTalk, type HistoryEntrySnapshot } from 'core';
 import { t } from '../../i18n';
 import { talkLoop, type TalkLoop } from '../../loop/talk-loop';
@@ -114,6 +115,7 @@ function ChatLogRow(props: ChatLogRowProps) {
 export interface ChatLogProps {
   /** The talk loop for session reasoning (default: the app's shared loop). */
   loop?: TalkLoop;
+  style?: StyleProp<ViewStyle>;
 }
 
 /** Full-screen chat log over the shell: search, favorites, voice replay, reasoning. */
@@ -156,7 +158,7 @@ export function ChatLog(props: ChatLogProps) {
     <View
       testID="chat-log"
       class="absolute inset-0 gap-2 bg-background/92 px-3.5 pt-[calc(env(safe-area-inset-top)+14px)] pb-[calc(env(safe-area-inset-bottom)+14px)]"
-      style={{ backdropFilter: 'blur(16px)', ...panel.style }}>
+      style={{ ...props.style, ...panel.style }}>
       <View class="max-w-2xl size-full mx-auto">
         <View class="flex-row items-center gap-1.5 mb-3">
           <Text role="header" class="flex-1 text-sm font-semibold text-gold">

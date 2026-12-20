@@ -31,7 +31,7 @@ fn props_default_to_the_documented_values() {
     assert_eq!(props.emotion.as_str(), "neutral");
     assert_eq!(props.attitude.as_str(), "agree");
     assert_eq!(props.time_of_day, TimeOfDay::Aft);
-    assert!(props.rim_enabled && props.interactive && !props.hidden);
+    assert!(props.rim_enabled && props.interactive && !props.hidden && !props.low_ram_texture_cap);
     assert_eq!(props.max_fps, MaxFps::platform_default());
 }
 
@@ -78,6 +78,7 @@ fn every_declared_prop_name_is_understood() {
         json!(false),
         json!("120"),
         json!(false),
+        json!(true),
         json!(true),
     ];
     let mut props = StageProps::default();
@@ -694,11 +695,17 @@ fn gpu_renderer_reports_ready_handles_registry_commands_and_rebuilds_for_bgra() 
     });
 
     let mut renderer = AvatarGpuRenderer::with_source(|| NoRigs);
-    assert!(!renderer.animating());
+    assert_eq!(
+        renderer.animating(),
+        MaxFps::platform_default() == MaxFps::Native
+    );
 
     let stage_id = 42_424;
     renderer.set_prop("stageId", Some(&json!(stage_id)));
+    renderer.set_prop("maxFps", Some(&json!("60")));
+    assert!(!renderer.animating());
     renderer.set_prop("maxFps", Some(&json!("native")));
+    assert!(renderer.animating());
     let cx = NshGpuContext::new(&gpu.device, &gpu.queue).with_waker(waker);
     renderer.prepare(&cx);
 

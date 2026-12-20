@@ -28,6 +28,7 @@ import { config, session } from '../../state/game-loop';
 import { chatLogOpen, setView, showOverlay } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, DURATION, Icon, LINE_REVEAL, TextField, type IconName } from '../../ui';
+import { HUD_GLASS } from '../shell/hud';
 import { VoiceToggle, type VoiceFailure, type VoiceListener } from '../fx/VoiceToggle';
 import { rewardBadge } from './chat-rows';
 import { dialogueTurns, dotWindowStart, MAX_TURN_DOTS } from './dialogue-turns';
@@ -40,7 +41,7 @@ const VIGNETTE =
 /** Text shadow mapped from the mockup's `.text-shadow-vn`. */
 const TEXT_SHADOW = [{ x: 0, y: 1, blur: 3, color: '#000000d9' }];
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
-const GLASS = { backdropFilter: 'blur(12px)' } as const;
+const GLASS = HUD_GLASS;
 
 function RewardBadges(props: { tags: Accessor<string[]> }) {
   const badges = computed(() =>

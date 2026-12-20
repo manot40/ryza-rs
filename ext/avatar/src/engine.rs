@@ -120,6 +120,12 @@ pub trait RigSource: Send + 'static {
     fn posture_camera(&mut self) -> Option<PostureCameraCatalog> {
         None
     }
+
+    /// Applies a runtime atlas max-dimension cap (`Some(2048)` when enabled, `None` to fall
+    /// back to the platform default). Returns `true` when the effective cap changed.
+    fn set_max_dim(&mut self, _max_dim: Option<u32>) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -143,6 +149,7 @@ fn asset_rel(path: &str) -> &str {
 pub struct AssetRigSource {
     store: Arc<dyn AssetStore>,
     crfs: Option<CrfStore>,
+    default_max_dim: Option<u32>,
     max_dim: Option<u32>,
     skins: Option<Vec<SkinEntry>>,
     scenes: Option<SceneIndex>,
@@ -153,24 +160,33 @@ impl std::fmt::Debug for AssetRigSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssetRigSource")
             .field("crfs", &self.crfs)
+            .field("default_max_dim", &self.default_max_dim)
             .field("max_dim", &self.max_dim)
             .finish_non_exhaustive()
     }
 }
 
 impl AssetRigSource {
-    /// A source reading `store`, with imported outfits from `crfs`. `max_dim` caps atlas
-    /// pages (`Some(2048)` on low-RAM Android).
+    /// A source reading `store`, with imported outfits from `crfs`. `max_dim` sets the
+    /// platform-default atlas cap (`Some(2048)` on low-RAM Android); runtime overrides via
+    /// [`RigSource::set_max_dim`] can tighten it further without lifting a platform cap.
     #[must_use]
     pub fn new(store: Arc<dyn AssetStore>, crfs: Option<CrfStore>, max_dim: Option<u32>) -> Self {
         Self {
             store,
             crfs,
+            default_max_dim: max_dim,
             max_dim,
             skins: None,
             scenes: None,
             stage_map: None,
         }
+    }
+
+    /// The currently active atlas max-dimension cap.
+    #[must_use]
+    pub fn max_dim(&self) -> Option<u32> {
+        self.max_dim
     }
 
     fn read_json<T: for<'de> Deserialize<'de>>(
@@ -288,6 +304,20 @@ impl RigSource for AssetRigSource {
         self.read_json("data/posture_camera.json", "posture camera")
             .map_err(|err| tracing::debug!(%err, "posture camera unavailable"))
             .ok()
+    }
+
+    fn set_max_dim(&mut self, max_dim: Option<u32>) -> bool {
+        let effective = match (self.default_max_dim, max_dim) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if self.max_dim == effective {
+            return false;
+        }
+        self.max_dim = effective;
+        true
     }
 }
 
@@ -493,9 +523,16 @@ impl<S: RigSource> AvatarEngine<S> {
             self.posture_cam = self.source.posture_camera();
         }
 
-        let scene_changed = prev
-            .is_none_or(|p| p.scene_key != props.scene_key || p.time_of_day != props.time_of_day);
-        let skin_changed = prev.is_none_or(|p| p.skin_id != props.skin_id);
+        let cap_changed = self.source.set_max_dim(
+            props
+                .low_ram_texture_cap
+                .then_some(crate::LOW_RAM_TEXTURE_CAP_DIM),
+        );
+        let scene_changed = cap_changed
+            || prev.is_none_or(|p| {
+                p.scene_key != props.scene_key || p.time_of_day != props.time_of_day
+            });
+        let skin_changed = cap_changed || prev.is_none_or(|p| p.skin_id != props.skin_id);
         let mut failed = false;
         if scene_changed {
             self.awaiting_ready = true;
