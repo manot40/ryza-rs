@@ -46,6 +46,17 @@ function stageMaxFps(raw: string): "60" | "120" | "native" {
   return platform.os === "android" ? "60" : "native";
 }
 
+/** What Android back unwinds, topmost first: the first open entry closes. */
+const BACK_STACK: readonly { open: () => boolean; close: () => void }[] = [
+  { open: () => activeOverlay() !== null, close: closeOverlay },
+  { open: chatLogOpen, close: () => chatLogOpen.set(false) },
+  { open: modePopoverOpen, close: () => modePopoverOpen.set(false) },
+  { open: () => activeSheet() !== null, close: closeSheet },
+  { open: () => activeView() !== null, close: closeView },
+  { open: sidebarOpen, close: () => sidebarOpen.set(false) },
+  { open: hudHidden, close: showHud },
+];
+
 export function AppShell() {
   // Keep looping BGM and stage ambient audio in sync with the active route,
   // stage and time of day (Rust deduplicates unchanged tracks and decodes off
@@ -62,37 +73,12 @@ export function AppShell() {
     void RyzaAudio.syncSceneAudio(route, s.stage, timeOfDayCode(s.tod));
   });
 
-  // Android hardware/gesture back: unwind transient UI before leaving the app.
+  // Android hardware/gesture back: close the topmost transient UI, or let the
+  // app leave when nothing is open.
   BackHandler.on("press", () => {
-    if (activeOverlay()) {
-      closeOverlay();
-      return true;
-    }
-    if (chatLogOpen()) {
-      chatLogOpen.set(false);
-      return true;
-    }
-    if (modePopoverOpen()) {
-      modePopoverOpen.set(false);
-      return true;
-    }
-    if (activeSheet()) {
-      closeSheet();
-      return true;
-    }
-    if (activeView() !== null) {
-      closeView();
-      return true;
-    }
-    if (sidebarOpen()) {
-      sidebarOpen.set(false);
-      return true;
-    }
-    if (hudHidden()) {
-      showHud();
-      return true;
-    }
-    return false;
+    const layer = BACK_STACK.find((entry) => entry.open());
+    layer?.close();
+    return layer !== undefined;
   });
   return (
     <View testID="app-shell" class="flex-1 bg-background">
