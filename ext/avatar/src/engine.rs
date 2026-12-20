@@ -34,9 +34,9 @@ use crate::controllers::{
 use crate::crfstore::{CrfError, CrfStore};
 use crate::hit_test::HitTester;
 use crate::platform::{PointerAction, StageCommand, StageEvent, StageProps};
-use crate::renderer::spine_pass::view_projection;
+use crate::renderer::spine_pass::{RigLayer, view_projection};
 use crate::renderer::texture::AtlasTextureUploader;
-use crate::renderer::{AvatarRenderer, FrameParams, GpuContext, RendererConfig};
+use crate::renderer::{AvatarRenderer, FrameParams, FrameSnapshot, GpuContext, RendererConfig};
 use crate::spine_rig::{DualRigStage, SpineRig, SpineRigError, VariantSwapResult};
 use crate::types::{
     CameraView, GestureData, HitZone, PostureCameraCatalog, SceneConfigData, SkinEntry,
@@ -313,11 +313,6 @@ impl TalkDetector {
     }
 }
 
-struct EngineGpu {
-    uploader: AtlasTextureUploader,
-    renderer: AvatarRenderer,
-}
-
 /// The shared `"ryza.avatarStage"` engine (see the module docs).
 #[expect(
     clippy::struct_excessive_bools,
@@ -325,7 +320,8 @@ struct EngineGpu {
 )]
 pub struct AvatarEngine<S: RigSource> {
     source: S,
-    gpu: Option<EngineGpu>,
+    uploader: Option<AtlasTextureUploader>,
+    renderer: Option<AvatarRenderer>,
     stage: DualRigStage,
     applied: Option<StageProps>,
     awaiting_ready: bool,
@@ -380,7 +376,16 @@ impl<S: RigSource> AvatarEngine<S> {
         let uploader = AtlasTextureUploader::new(gpu.device.clone(), gpu.queue.clone());
         let renderer = AvatarRenderer::new(&gpu.device, uploader.layout(), config);
         let mut engine = Self::headless(source);
-        engine.gpu = Some(EngineGpu { uploader, renderer });
+        engine.uploader = Some(uploader);
+        engine.renderer = Some(renderer);
+        engine
+    }
+
+    /// An engine that uploads atlas textures with `uploader` and produces [`FrameSnapshot`]s
+    /// for an external GPU renderer (`nsh-gpu`), without owning pipelines itself.
+    pub fn with_uploader(source: S, uploader: AtlasTextureUploader) -> Self {
+        let mut engine = Self::headless(source);
+        engine.uploader = Some(uploader);
         engine
     }
 
@@ -389,7 +394,8 @@ impl<S: RigSource> AvatarEngine<S> {
     pub fn headless(source: S) -> Self {
         Self {
             source,
-            gpu: None,
+            uploader: None,
+            renderer: None,
             stage: DualRigStage::new(),
             applied: None,
             awaiting_ready: false,
@@ -543,7 +549,7 @@ impl<S: RigSource> AvatarEngine<S> {
             self.update_view();
             return true;
         };
-        let uploader = self.gpu.as_ref().map(|g| &g.uploader);
+        let uploader = self.uploader.as_ref();
         let loaded = self.source.load_scene(key, tod, uploader);
         match loaded {
             Ok(LoadedScene { mut rig, config }) => {
@@ -599,7 +605,7 @@ impl<S: RigSource> AvatarEngine<S> {
             self.update_view();
             return true;
         };
-        let uploader = self.gpu.as_ref().map(|g| &g.uploader);
+        let uploader = self.uploader.as_ref();
         let loaded = self.source.load_skin(id, uploader);
         match loaded {
             Ok(rig) => {
@@ -1327,6 +1333,47 @@ impl<S: RigSource> AvatarEngine<S> {
         blinking.update(dt, Some(avatar.animation_state_mut()), &inputs, rng);
     }
 
+    /// Batches the current posed stage into `out` (`Send`), reusing its allocations.
+    /// Returns `false` before the view has been laid out (nothing to draw).
+    pub fn snapshot_into(&mut self, seq: u64, out: &mut FrameSnapshot) -> bool {
+        let Some(view) = self.view else {
+            return false;
+        };
+        let hidden = self.applied.as_ref().is_some_and(|p| p.hidden);
+        let rim_enabled = self.applied.as_ref().is_none_or(|p| p.rim_enabled) && !hidden;
+        let light = self
+            .scene_config
+            .as_ref()
+            .and_then(|c| c.config.as_ref())
+            .and_then(|c| c.light.as_ref())
+            .cloned();
+
+        out.seq = seq;
+        out.view_proj = view_projection(view.left, view.bottom, view.world_w, view.world_h);
+        out.logical_size = self.css;
+        out.light = light;
+        out.rim_enabled = rim_enabled;
+        out.batcher.begin();
+        out.scene_pages.clear();
+        out.avatar_pages.clear();
+
+        if let Some(scene) = self.stage.scene.as_mut() {
+            let renderables = scene.controller_mut().combined_renderables();
+            out.batcher
+                .push_combined(RigLayer::Scene, &renderables, |_| 0);
+            out.scene_pages
+                .extend(scene.pages().iter().map(|p| p.bind_group().cloned()));
+        }
+        if !hidden && let Some(avatar) = self.stage.avatar.as_mut() {
+            let renderables = avatar.controller_mut().combined_renderables();
+            out.batcher
+                .push_combined(RigLayer::Avatar, &renderables, |_| 0);
+            out.avatar_pages
+                .extend(avatar.pages().iter().map(|p| p.bind_group().cloned()));
+        }
+        true
+    }
+
     /// Records the stage into `output` (`output_size` physical pixels). Does nothing
     /// headless or before layout.
     pub fn render(
@@ -1336,7 +1383,7 @@ impl<S: RigSource> AvatarEngine<S> {
         output: &wgpu::TextureView,
         output_size: [u32; 2],
     ) {
-        let (Some(engine_gpu), Some(view)) = (self.gpu.as_mut(), self.view) else {
+        let (Some(renderer), Some(view)) = (self.renderer.as_mut(), self.view) else {
             return;
         };
         let hidden = self.applied.as_ref().is_some_and(|p| p.hidden);
@@ -1358,14 +1405,7 @@ impl<S: RigSource> AvatarEngine<S> {
         } else {
             None
         };
-        engine_gpu.renderer.encode_stage(
-            gpu,
-            encoder,
-            output,
-            output_size,
-            &frame,
-            &mut self.stage,
-        );
+        renderer.encode_stage(gpu, encoder, output, output_size, &frame, &mut self.stage);
         if parked.is_some() {
             self.stage.avatar = parked;
         }

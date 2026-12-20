@@ -106,10 +106,11 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 #[must_use]
 pub fn shared_instance() -> wgpu::Instance {
     static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
-        wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: RENDER_BACKENDS,
             flags: wgpu::InstanceFlags::from_build_config().with_env(),
             backend_options: wgpu::BackendOptions::default(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         })
     });
     INSTANCE.clone()
@@ -168,23 +169,22 @@ impl GpuContext {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 force_fallback_adapter,
                 compatible_surface,
+                ..Default::default()
             }))
+            .ok()
         };
         let adapter = request(false)
             .or_else(|| request(true))
             .ok_or(RendererError::NoAdapter)?;
         let required_features =
             adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
-        let (device, queue) = block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("ryza-avatar-device"),
-                required_features,
-                required_limits:
-                    wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))?;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("ryza-avatar-device"),
+            required_features,
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            memory_hints: wgpu::MemoryHints::Performance,
+            ..Default::default()
+        }))?;
         Ok(Self {
             instance,
             adapter,
@@ -258,6 +258,28 @@ impl FrameParams<'_> {
     pub fn rim_active(&self, has_avatar: bool) -> bool {
         self.rim_enabled && has_avatar && self.light.is_some_and(LightConfig::rim_on)
     }
+}
+
+/// CPU-side snapshot of one stepped frame, `Send` so the `!Send` Spine engine thread can
+/// hand batched geometry and atlas bind groups to the `nsh-gpu` render thread.
+#[derive(Debug, Default)]
+pub struct FrameSnapshot {
+    /// Monotonic frame sequence number (`0` = empty/unrendered).
+    pub seq: u64,
+    /// Batched Spine vertices, indices, and draw ranges (reused across frames).
+    pub batcher: SpineBatcher,
+    /// World → clip transform.
+    pub view_proj: Mat4,
+    /// Viewport size in logical (CSS) pixels; rim glow widths are in these units.
+    pub logical_size: [f32; 2],
+    /// Scene light block (`config.light`); `None` disables the rim.
+    pub light: Option<LightConfig>,
+    /// App-level rim toggle (`rimEnabled && !hidden`).
+    pub rim_enabled: bool,
+    /// Resident scene atlas page bind groups, indexed by page.
+    pub scene_pages: Vec<Option<wgpu::BindGroup>>,
+    /// Resident avatar atlas page bind groups, indexed by page.
+    pub avatar_pages: Vec<Option<wgpu::BindGroup>>,
 }
 
 /// What a frame recorded.
@@ -353,6 +375,68 @@ impl AvatarRenderer {
         &self.rim
     }
 
+    /// Clears `output` to [`SCENE_CLEAR_COLOR`] without drawing geometry (used before the
+    /// first stepped frame arrives).
+    pub fn clear_only(encoder: &mut wgpu::CommandEncoder, output: &wgpu::TextureView) {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ryza-pass1-clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: output,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(SCENE_CLEAR_COLOR),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    }
+
+    /// Uploads `snapshot` and records Passes 1–3 into `encoder`, targeting `output`
+    /// (`output_size` physical pixels, format `config.target_format`).
+    pub fn encode_snapshot(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        output_size: [u32; 2],
+        snapshot: &FrameSnapshot,
+    ) -> FrameReport {
+        let frame = FrameParams {
+            view_proj: snapshot.view_proj,
+            logical_size: snapshot.logical_size,
+            light: snapshot.light.as_ref(),
+            rim_enabled: snapshot.rim_enabled,
+        };
+        Self::encode_passes(
+            &mut self.spine,
+            &mut self.rim,
+            &mut self.msaa,
+            self.config,
+            &snapshot.batcher,
+            device,
+            queue,
+            encoder,
+            output,
+            output_size,
+            &frame,
+            |layer, page| {
+                let pages = match layer {
+                    RigLayer::Scene => &snapshot.scene_pages,
+                    RigLayer::Avatar => &snapshot.avatar_pages,
+                };
+                pages
+                    .get(usize::try_from(page).ok()?)
+                    .and_then(Option::as_ref)
+            },
+        )
+    }
+
     /// Uploads the batched geometry and records Passes 1–3 into `encoder`, targeting
     /// `output` (`output_size` physical pixels, format `config.target_format`).
     ///
@@ -370,6 +454,43 @@ impl AvatarRenderer {
         output: &wgpu::TextureView,
         output_size: [u32; 2],
         frame: &FrameParams<'_>,
+        bind_group_for: B,
+    ) -> FrameReport
+    where
+        B: FnMut(RigLayer, u32) -> Option<&'g wgpu::BindGroup>,
+    {
+        Self::encode_passes(
+            &mut self.spine,
+            &mut self.rim,
+            &mut self.msaa,
+            self.config,
+            &self.batcher,
+            device,
+            queue,
+            encoder,
+            output,
+            output_size,
+            frame,
+            bind_group_for,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared render-graph helper separating internal batcher from snapshot batcher"
+    )]
+    fn encode_passes<'g, B>(
+        spine: &mut SpinePass,
+        rim: &mut RimPass,
+        msaa: &mut Option<MsaaTarget>,
+        config: RendererConfig,
+        batcher: &SpineBatcher,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        output: &wgpu::TextureView,
+        output_size: [u32; 2],
+        frame: &FrameParams<'_>,
         mut bind_group_for: B,
     ) -> FrameReport
     where
@@ -378,13 +499,12 @@ impl AvatarRenderer {
         if output_size[0] == 0 || output_size[1] == 0 {
             return FrameReport::default();
         }
-        self.spine
-            .upload(device, queue, &self.batcher, frame.view_proj);
-        self.ensure_msaa(device, output_size);
+        spine.upload(device, queue, batcher, frame.view_proj);
+        ensure_msaa_target(msaa, config, device, output_size);
 
         // Pass 1: background, scene rig, avatar rig (MSAA → resolve into `output`).
         {
-            let (view, resolve_target, store) = match &self.msaa {
+            let (view, resolve_target, store) = match msaa {
                 Some(msaa) => (&msaa.view, Some(output), wgpu::StoreOp::Discard),
                 None => (output, None, wgpu::StoreOp::Store),
             };
@@ -392,6 +512,7 @@ impl AvatarRenderer {
                 label: Some("ryza-pass1-main"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
+                    depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(SCENE_CLEAR_COLOR),
@@ -401,30 +522,31 @@ impl AvatarRenderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
-            self.spine.draw(
+            spine.draw(
                 &mut pass,
-                &self.batcher,
+                batcher,
                 SpineTarget::Main,
                 |_| true,
                 &mut bind_group_for,
             );
         }
-        let main_batches = self.batcher.batches().len();
+        let main_batches = batcher.batches().len();
 
-        if !frame.rim_active(self.batcher.has_layer(RigLayer::Avatar)) {
+        if !frame.rim_active(batcher.has_layer(RigLayer::Avatar)) {
             return FrameReport {
                 main_batches,
                 rim_drawn: false,
             };
         }
 
-        self.rim.ensure_target(device, output_size);
-        self.rim.write_uniforms(
+        rim.ensure_target(device, output_size);
+        rim.write_uniforms(
             queue,
             &RimUniforms::from_light(frame.logical_size[0], frame.logical_size[1], frame.light),
         );
-        let Some(silhouette) = self.rim.silhouette_view() else {
+        let Some(silhouette) = rim.silhouette_view() else {
             return FrameReport {
                 main_batches,
                 rim_drawn: false,
@@ -437,6 +559,7 @@ impl AvatarRenderer {
                 label: Some("ryza-pass2-rim-silhouette"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: silhouette,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
@@ -446,10 +569,11 @@ impl AvatarRenderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
-            self.spine.draw(
+            spine.draw(
                 &mut pass,
-                &self.batcher,
+                batcher,
                 SpineTarget::Silhouette,
                 |layer| layer == RigLayer::Avatar,
                 &mut bind_group_for,
@@ -462,6 +586,7 @@ impl AvatarRenderer {
                 label: Some("ryza-pass3-rim-composite"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: output,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
@@ -471,8 +596,9 @@ impl AvatarRenderer {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
-            self.rim.draw(&mut pass);
+            rim.draw(&mut pass);
         }
 
         FrameReport {
@@ -527,34 +653,39 @@ impl AvatarRenderer {
             },
         )
     }
+}
 
-    fn ensure_msaa(&mut self, device: &wgpu::Device, size: [u32; 2]) {
-        if self.config.sample_count <= 1 {
-            self.msaa = None;
-            return;
-        }
-        if self.msaa.as_ref().is_some_and(|m| m.size == size) {
-            return;
-        }
-        // Drop the outgoing MSAA target before allocating the resized one.
-        self.msaa = None;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ryza-pass1-msaa"),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: self.config.sample_count,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.config.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        self.msaa = Some(MsaaTarget {
-            size,
-            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
-        });
+fn ensure_msaa_target(
+    msaa: &mut Option<MsaaTarget>,
+    config: RendererConfig,
+    device: &wgpu::Device,
+    size: [u32; 2],
+) {
+    if config.sample_count <= 1 {
+        *msaa = None;
+        return;
     }
+    if msaa.as_ref().is_some_and(|m| m.size == size) {
+        return;
+    }
+    // Drop the outgoing MSAA target before allocating the resized one.
+    *msaa = None;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ryza-pass1-msaa"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: config.sample_count,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.target_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    *msaa = Some(MsaaTarget {
+        size,
+        view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+    });
 }

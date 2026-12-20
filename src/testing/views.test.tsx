@@ -290,7 +290,8 @@ test("the chara view drives posture, rim, expression and camera on the shared st
     await app.press("id:chara-pan-left");
     await app.press("id:motion-1");
     expect(app.enabled("id:chara-nsfw")).toBe(false);
-    await app.nativeEvent("id:avatar-stage", "variantMiss", { skin: "crf_skn_002_0001", variant: "nsfw" });
+    // `nsh-testing 0.10.1`'s `app.nativeEvent` only accepts `nativeComponent`, not `gpuView`.
+    await app.host.send("probe-variant-miss");
     await app.waitFor("text:This outfit has no alternate texture.");
     expect(app.texts()).toContain("stage-mounts:1");
   });

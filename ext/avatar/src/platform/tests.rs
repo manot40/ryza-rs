@@ -1,18 +1,21 @@
 //! Platform-independent stage plumbing: props, commands, events, frame pacing, pointer
-//! gestures, offscreen readback, and (when a GPU adapter exists) the render thread.
+//! gestures, snapshot mailbox, stage command registry, and (when a GPU adapter exists)
+//! [`AvatarGpuRenderer`].
 
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use nsh_gpu::{
+    GpuContext as NshGpuContext, GpuEvent, GpuFrame, GpuFrameParts, GpuRenderer, GpuWaker,
+};
 use serde_json::json;
 use shared::{AtlasVariant, TimeOfDay};
 
-use super::offscreen::{CpuFrame, FrameExchange, OffscreenPresenter, ReadbackLayout};
-use super::surface::pick_surface_format;
 use super::*;
 use crate::engine::{EngineError, LoadedScene, RigSource};
 use crate::renderer::texture::AtlasTextureUploader;
+use crate::renderer::{FrameSnapshot, GpuContext};
 use crate::spine_rig::SpineRig;
 
 // ---------------------------------------------------------------------------
@@ -499,165 +502,75 @@ fn physical_size_clamps_negative_and_huge_values() {
 }
 
 // ---------------------------------------------------------------------------
-// Offscreen readback
+// FrameMailbox
 // ---------------------------------------------------------------------------
 
-#[test]
-fn readback_rows_are_padded_to_256_bytes() {
-    let cases = [(1, 256), (64, 256), (65, 512), (540, 2304)];
-
-    for (width, padded) in cases {
-        let layout = ReadbackLayout::new(width, 3);
-        assert_eq!(layout.padded_bytes_per_row, padded, "width {width}");
-        assert_eq!(layout.unpadded_bytes_per_row(), width * 4);
-        assert_eq!(layout.buffer_size(), u64::from(padded) * 3);
-        assert_eq!(layout.tight_len(), width as usize * 4 * 3);
-    }
-}
-
-/// A padded buffer whose pixel bytes encode (row, byte) and whose padding is `0xEE`.
-fn padded_rows(layout: ReadbackLayout) -> Vec<u8> {
-    let mut bytes = vec![0xEE; usize::try_from(layout.buffer_size()).unwrap()];
-    for row in 0..layout.height as usize {
-        for byte in 0..layout.unpadded_bytes_per_row() as usize {
-            #[expect(clippy::cast_possible_truncation, reason = "test pattern wraps")]
-            let value = (row * 7 + byte) as u8 & 0x7F;
-            bytes[row * layout.padded_bytes_per_row as usize + byte] = value;
-        }
-    }
-    bytes
-}
-
-#[test]
-fn unpack_rows_drops_row_padding() {
-    let layout = ReadbackLayout::new(3, 4);
-    let padded = padded_rows(layout);
-    let mut out = vec![1, 2, 3];
-
-    layout.unpack_rows(&padded, &mut out);
-
-    assert_eq!(out.len(), layout.tight_len());
-    assert!(!out.contains(&0xEE), "padding leaked: {out:?}");
-    assert_eq!(
-        &out[12..16],
-        &[7, 8, 9, 10],
-        "second row starts with row 1 bytes"
-    );
-}
-
-#[test]
-fn unpack_rows_copies_aligned_rows_straight_through() {
-    let layout = ReadbackLayout::new(64, 2);
-    let padded = padded_rows(layout);
-    let mut out = Vec::new();
-
-    layout.unpack_rows(&padded, &mut out);
-
-    assert_eq!(out, padded);
-}
-
-#[test]
-fn unpack_rows_keeps_only_complete_rows_of_a_short_buffer() {
-    let layout = ReadbackLayout::new(3, 4);
-    let padded = padded_rows(layout);
-    let short = &padded[..256 + 5];
-    let mut out = Vec::new();
-
-    layout.unpack_rows(short, &mut out);
-
-    assert_eq!(out.len(), 12);
-}
-
-fn frame(width: u32, fill: u8) -> CpuFrame {
-    CpuFrame {
-        width,
-        height: 1,
-        pixels: vec![fill; width as usize * 4],
+fn snapshot(seq: u64) -> FrameSnapshot {
+    FrameSnapshot {
+        seq,
+        ..FrameSnapshot::default()
     }
 }
 
 #[test]
-fn exchange_hands_over_the_newest_frame_once() {
-    let exchange = FrameExchange::new();
-    exchange.publish(frame(1, 1));
-    exchange.publish(frame(1, 2));
+fn mailbox_hands_over_the_newest_snapshot_once() {
+    let mailbox = FrameMailbox::new();
+    mailbox.publish(snapshot(1));
+    mailbox.publish(snapshot(2));
 
-    assert_eq!(exchange.take(), Some(frame(1, 2)));
-    assert_eq!(exchange.take(), None);
+    assert_eq!(mailbox.take_snapshot().map(|s| s.seq), Some(2));
+    assert!(mailbox.take_snapshot().is_none());
 }
 
 #[test]
-fn exchange_recycles_buffers_for_the_producer() {
-    let exchange = FrameExchange::new();
-    let mut recycled = frame(8, 9);
-    recycled.pixels.reserve(1024);
-    let capacity = recycled.pixels.capacity();
+fn mailbox_recycles_snapshots_for_the_engine_thread() {
+    let mailbox = FrameMailbox::new();
+    let mut recycled = snapshot(7);
+    recycled.scene_pages.push(None);
+    recycled.avatar_pages.push(None);
 
-    exchange.recycle(recycled);
+    mailbox.recycle(recycled);
 
-    assert_eq!(exchange.take_spare().pixels.capacity(), capacity);
-    assert_eq!(exchange.take_spare(), CpuFrame::default());
+    let spare = mailbox.take_spare();
+    assert_eq!(spare.seq, 7);
+    assert_eq!(spare.scene_pages.len(), 0);
+    assert_eq!(spare.avatar_pages.len(), 0);
+    assert_eq!(mailbox.take_spare().seq, 0);
 }
 
 #[test]
-fn a_replaced_unconsumed_frame_becomes_a_spare() {
-    let exchange = FrameExchange::new();
-    exchange.publish(frame(2, 1));
+fn mailbox_replaces_unconsumed_snapshot_into_spare_pool() {
+    let mailbox = FrameMailbox::new();
+    mailbox.publish(snapshot(1));
+    mailbox.publish(snapshot(2));
 
-    exchange.publish(frame(2, 2));
-
-    assert_eq!(exchange.take_spare(), frame(2, 1));
+    assert_eq!(mailbox.take_spare().seq, 1);
 }
 
 #[test]
-fn wait_taken_is_immediate_when_nothing_is_pending() {
-    let exchange = FrameExchange::new();
-
-    assert!(exchange.wait_taken(Duration::from_secs(5)));
-}
-
-#[test]
-fn wait_taken_times_out_while_the_ui_has_not_taken_the_frame() {
-    let exchange = FrameExchange::new();
-    exchange.publish(frame(1, 1));
-
-    assert!(!exchange.wait_taken(Duration::from_millis(10)));
-}
-
-#[test]
-fn taking_a_frame_wakes_a_waiting_producer() {
-    let exchange = FrameExchange::new();
-    exchange.publish(frame(1, 1));
-    let ui = Arc::clone(&exchange);
-    let ui_thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
-        ui.take()
-    });
-
-    let taken = exchange.wait_taken(Duration::from_secs(10));
-
-    assert!(taken);
-    assert_eq!(ui_thread.join().unwrap(), Some(frame(1, 1)));
-}
-
-#[test]
-fn surface_format_prefers_linear_eight_bit_formats() {
-    use wgpu::TextureFormat as F;
+fn mailbox_drains_events_in_fifo_order() {
+    let mailbox = FrameMailbox::new();
+    mailbox.push_events([
+        StageEvent::Ready,
+        StageEvent::Error {
+            message: "bad".into(),
+        },
+    ]);
 
     assert_eq!(
-        pick_surface_format(&[F::Bgra8UnormSrgb, F::Rgba8Unorm, F::Bgra8Unorm]),
-        Some(F::Bgra8Unorm)
+        mailbox.drain_events(),
+        vec![
+            StageEvent::Ready,
+            StageEvent::Error {
+                message: "bad".into()
+            }
+        ]
     );
-    assert_eq!(
-        pick_surface_format(&[F::Rgba16Float, F::Rgba8Unorm]),
-        Some(F::Rgba8Unorm)
-    );
-    assert_eq!(pick_surface_format(&[F::Rgba16Float]), Some(F::Rgba16Float));
-    assert_eq!(pick_surface_format(&[]), None);
+    assert_eq!(mailbox.drain_events(), Vec::new());
 }
 
 // ---------------------------------------------------------------------------
-// GPU: offscreen presenter and the render thread (skipped without an adapter)
+// GPU: AvatarGpuRenderer (skipped without an adapter)
 // ---------------------------------------------------------------------------
 
 fn gpu() -> Option<GpuContext> {
@@ -666,108 +579,6 @@ fn gpu() -> Option<GpuContext> {
         Err(err) => {
             eprintln!("skipping GPU test: {err}");
             None
-        }
-    }
-}
-
-fn clear_frame(
-    presenter: &mut OffscreenPresenter<impl Fn() + Send>,
-    gpu: &GpuContext,
-    size: [u32; 2],
-    color: wgpu::Color,
-) {
-    let target = presenter.acquire(gpu, size).unwrap();
-    let mut encoder = gpu
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: None,
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: OffscreenPresenter::<fn()>::view(&target),
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(color),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-    });
-    presenter.present(gpu, encoder, target);
-}
-
-#[test]
-fn offscreen_presenter_publishes_the_previous_frame_tightly_packed() {
-    let Some(gpu) = gpu() else {
-        return;
-    };
-    let exchange = FrameExchange::new();
-    let notified = Arc::new(Mutex::new(0_u32));
-    let counter = Arc::clone(&notified);
-    let mut presenter = OffscreenPresenter::new(Arc::clone(&exchange), move || {
-        *counter.lock().unwrap() += 1;
-    });
-    // 65 px rows are padded to 512 bytes in the staging buffer.
-    let size = [65, 3];
-
-    clear_frame(&mut presenter, &gpu, size, wgpu::Color::RED);
-    assert_eq!(
-        exchange.take(),
-        None,
-        "frame N is published when N+1 starts"
-    );
-    // Delivers frame 1, then gives up waiting because the UI has not taken it.
-    assert!(presenter.acquire(&gpu, size).is_none());
-
-    let first = exchange.take().unwrap();
-    assert_eq!((first.width, first.height), (65, 3));
-    assert_eq!(first.pixels.len(), 65 * 3 * 4);
-    assert!(
-        first.pixels.chunks(4).all(|px| px == [255, 0, 0, 255]),
-        "first pixels = {:?}",
-        &first.pixels[..8]
-    );
-    assert_eq!(*notified.lock().unwrap(), 1);
-}
-
-#[test]
-fn offscreen_presenter_skips_a_frame_while_the_ui_holds_the_last_one() {
-    let Some(gpu) = gpu() else {
-        return;
-    };
-    let exchange = FrameExchange::new();
-    let mut presenter = OffscreenPresenter::new(Arc::clone(&exchange), || {});
-    clear_frame(&mut presenter, &gpu, [4, 4], wgpu::Color::RED);
-
-    // Frame 1 delivered and never taken: acquiring keeps timing out.
-    assert!(presenter.acquire(&gpu, [4, 4]).is_none());
-    assert!(presenter.acquire(&gpu, [4, 4]).is_none());
-
-    let frame = exchange.take().unwrap();
-    exchange.recycle(frame);
-    assert!(presenter.acquire(&gpu, [4, 4]).is_some());
-}
-
-/// Records events from the render thread.
-#[derive(Clone, Default)]
-struct RecordingSink(Arc<Mutex<Vec<StageEvent>>>);
-
-impl EventSink for RecordingSink {
-    fn emit(&self, event: &StageEvent) {
-        self.0.lock().unwrap().push(event.clone());
-    }
-}
-
-impl RecordingSink {
-    fn wait_for(&self, pred: impl Fn(&[StageEvent]) -> bool) -> Vec<StageEvent> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let events = self.0.lock().unwrap().clone();
-            if pred(&events) || Instant::now() > deadline {
-                return events;
-            }
-            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -793,54 +604,167 @@ impl RigSource for NoRigs {
     }
 }
 
-#[test]
-fn render_thread_reports_ready_renders_frames_and_rejects_bad_commands() {
-    if gpu().is_none() {
-        return;
-    }
-    let sink = RecordingSink::default();
-    let exchange = FrameExchange::new();
-    let presenter_exchange = Arc::clone(&exchange);
-    let (frame_tx, frame_rx) = mpsc::channel();
-    let handle = StageHandle::spawn(
-        crate::renderer::shared_instance(),
-        move || {
-            let presenter = OffscreenPresenter::new(presenter_exchange, move || {
-                let _ = frame_tx.send(());
-            });
-            (presenter, NoRigs)
+fn render_once(
+    renderer: &mut AvatarGpuRenderer,
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+) -> (Vec<u8>, Vec<GpuEvent>) {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test-gpu-view-target"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
         },
-        sink.clone(),
-    )
-    .unwrap();
-
-    handle.send(StageMsg::Prop("maxFps".into(), Some(json!("native"))));
-    handle.send(StageMsg::Resize(StageSize {
-        width: 32.0,
-        height: 48.0,
-        scale: 1.0,
-    }));
-    handle.send(StageMsg::Command("dance".into(), json!(null)));
-    let events = sink.wait_for(|e| e.len() >= 2);
-    // Each publish notifies; a frame is published when the next one starts.
-    let frame = (0..40).find_map(|_| {
-        frame_rx.recv_timeout(Duration::from_millis(500)).ok();
-        exchange.take()
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
     });
-    drop(handle);
-    let frame = frame.unwrap();
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut events = Vec::new();
+    {
+        let mut frame = GpuFrame::new(GpuFrameParts::new(
+            &gpu.device,
+            &gpu.queue,
+            &view,
+            format,
+            size,
+            1.0,
+            Duration::ZERO,
+            &mut encoder,
+            &mut events,
+        ));
+        renderer.render(&mut frame);
+    }
 
-    assert!(events.contains(&StageEvent::Ready), "events = {events:?}");
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, StageEvent::Error { message } if message.contains("dance"))),
-        "events = {events:?}"
+    let bytes_per_row = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test-gpu-view-readback"),
+        size: u64::from(bytes_per_row * size.1),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(size.1),
+            },
+        },
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
     );
-    assert_eq!((frame.width, frame.height), (32, 48));
+    gpu.queue.submit([encoder.finish()]);
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        tx.send(res).unwrap();
+    });
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    rx.recv().unwrap().unwrap();
+    let pixels = slice.get_mapped_range().unwrap().to_vec();
+    staging.unmap();
+    (pixels, events)
+}
+
+#[test]
+fn gpu_renderer_reports_ready_handles_registry_commands_and_rebuilds_for_bgra() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let wake_count = Arc::new(AtomicUsize::new(0));
+    let wake_count_cb = Arc::clone(&wake_count);
+    let waker = GpuWaker::new(move || {
+        wake_count_cb.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let mut renderer = AvatarGpuRenderer::with_source(|| NoRigs);
+    assert!(!renderer.animating());
+
+    let stage_id = 42_424;
+    renderer.set_prop("stageId", Some(&json!(stage_id)));
+    renderer.set_prop("maxFps", Some(&json!("native")));
+    let cx = NshGpuContext::new(&gpu.device, &gpu.queue).with_waker(waker);
+    renderer.prepare(&cx);
+
+    assert!(send_to_stage(
+        stage_id,
+        StageMsg::Command("dance".into(), json!(null)),
+    ));
+
+    // First render sends Resize and clears to background; engine thread wakes us with Ready + snapshot.
+    let mut all_events = Vec::new();
+    let (pixels, events) = render_once(
+        &mut renderer,
+        &gpu,
+        wgpu::TextureFormat::Rgba8Unorm,
+        (64, 32),
+    );
+    all_events.extend(events);
+    assert_eq!(&pixels[..4], &[0x29, 0x1c, 0x12, 0xff], "initial clear");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if wake_count.load(Ordering::SeqCst) > 0 && all_events.len() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        let (_, events) = render_once(
+            &mut renderer,
+            &gpu,
+            wgpu::TextureFormat::Rgba8Unorm,
+            (64, 32),
+        );
+        all_events.extend(events);
+    }
+
+    // Switching format to BGRA rebuilds pipelines cleanly and swaps R/B in the output target.
+    let (bgra_pixels, events) = render_once(
+        &mut renderer,
+        &gpu,
+        wgpu::TextureFormat::Bgra8Unorm,
+        (64, 32),
+    );
+    all_events.extend(events);
+
+    drop(renderer);
+    // Dropping unregisters stage_id from the registry.
+    assert!(!send_to_stage(
+        stage_id,
+        StageMsg::Command("zoomReset".into(), json!(null)),
+    ));
+
+    assert!(
+        all_events.iter().any(|e| &*e.name == "ready"),
+        "events = {all_events:?}"
+    );
+    assert!(
+        all_events.iter().any(|e| &*e.name == "error"
+            && e.data
+                .get("message")
+                .and_then(|m| m.as_str())
+                .is_some_and(|m| m.contains("dance"))),
+        "events = {all_events:?}"
+    );
+    // BGRA8Unorm stores [B, G, R, A] for SCENE_CLEAR_COLOR (0x29, 0x1c, 0x12, 0xff).
     assert_eq!(
-        &frame.pixels[..4],
-        &[0x29, 0x1c, 0x12, 0xff],
-        "scene background"
+        &bgra_pixels[..4],
+        &[0x12, 0x1c, 0x29, 0xff],
+        "BGRA scene background"
     );
 }

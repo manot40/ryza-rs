@@ -1,43 +1,20 @@
-//! Cross-platform plumbing for the `"ryza.avatarStage"` native component.
+//! Cross-platform plumbing for the `"ryza.avatarStage"` GPU view (`nsh-gpu`).
 //!
-//! Every OS registers the same component name. The OS glue in this module's children only
-//! makes a view, forwards props, commands, and input to a dedicated render thread as
-//! [`StageMsg`]s, and presents finished frames; everything else (the [`AvatarEngine`], Spine,
-//! `wgpu`) is shared:
-//!
-//! | OS | View | [`FramePresenter`] |
-//! |---|---|---|
-//! | Windows | `NativeComponent::draw` into NSH's Direct2D context (never a child `HWND`, which would sit above NSH UI) | [`offscreen::OffscreenPresenter`] → `ID2D1Bitmap` |
-//! | Linux | `gtk4::Picture` | [`offscreen::OffscreenPresenter`] → `GdkMemoryTexture` |
-//! | macOS | `NSView` + `CAMetalLayer` | [`surface::SurfacePresenter`] |
-//! | Android | `SurfaceView` (`setZOrderOnTop(false)`) | [`surface::SurfacePresenter`] |
-//!
-//! Frames are always `VSync`-paced (`PresentMode::Fifo`, or the compositor frame clock for
-//! offscreen readback) and additionally capped by [`FramePacer`] (`maxFps`); the stage never
-//! renders uncapped.
+//! NSH's `nsh-gpu` hosts the stage on every platform (D3D12→D3D11 shared textures on Windows,
+//! `IOSurface` on macOS, `TextureView` on Android, `GdkMemoryTexture` on Linux). This module
+//! holds the shared prop/command/event schemas, [`FramePacer`], [`PointerTracker`], and the
+//! [`gpu::AvatarGpuRenderer`] + engine-thread bridge.
 
-pub mod offscreen;
-pub mod surface;
+pub mod gpu;
 
-#[cfg(target_os = "android")]
-pub mod android;
-#[cfg(target_os = "linux")]
-pub mod linux;
-#[cfg(target_os = "macos")]
-pub mod macos;
-#[cfg(target_os = "windows")]
-pub mod windows;
-
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use shared::{AtlasVariant, Attitude, Emotion, TimeOfDay};
 use thiserror::Error;
 
-use crate::engine::{AvatarEngine, RigSource};
-use crate::renderer::{GpuContext, RendererConfig};
+pub use gpu::{AvatarGpuRenderer, FrameMailbox, StageMsg, send_to_stage};
+
 use crate::types::{HitZone, MaxFps};
 
 /// The `"ryza.avatarStage"` props, as TSX last set them.
@@ -353,12 +330,6 @@ impl StageEvent {
     }
 }
 
-/// Delivers stage events to TSX (an OS `ComponentContext`). Called from the render thread.
-pub trait EventSink: Send + 'static {
-    /// Emits `event`.
-    fn emit(&self, event: &StageEvent);
-}
-
 /// Caps the frame rate at `maxFps` on top of `VSync`.
 ///
 /// `native` never waits (`VSync` alone paces); `60`/`120` wait until the minimum interval
@@ -424,49 +395,6 @@ impl FramePacer {
     pub fn reset(&mut self) {
         self.last = None;
     }
-}
-
-/// Presents rendered frames for one OS view.
-///
-/// The render thread acquires a frame target, records the stage into it, and hands the
-/// encoder back. Offscreen presenters read back into CPU memory; surface presenters
-/// present a swapchain image with `PresentMode::Fifo`.
-pub trait FramePresenter {
-    /// What [`FramePresenter::acquire`] hands out.
-    type Frame;
-    /// OS-specific messages from the UI thread (surface lifecycle on Android).
-    type Platform: Send + 'static;
-
-    /// Format the renderer must target; asked once, when the device exists.
-    fn target_format(&mut self, gpu: &GpuContext) -> wgpu::TextureFormat;
-
-    /// A surface the GPU device must be compatible with, once one exists. Until the
-    /// presenter is [`FramePresenter::ready`], no device is created.
-    fn compatible_surface(&self) -> Option<&wgpu::Surface<'static>> {
-        None
-    }
-
-    /// Whether frames can be produced now (a surface exists).
-    fn ready(&self) -> bool {
-        true
-    }
-
-    /// Handles a platform message (on the render thread, in order with props).
-    fn on_platform(
-        &mut self,
-        gpu: Option<&GpuContext>,
-        instance: &wgpu::Instance,
-        msg: Self::Platform,
-    );
-
-    /// A target for a frame of `size` physical pixels; `None` skips this frame.
-    fn acquire(&mut self, gpu: &GpuContext, size: [u32; 2]) -> Option<Self::Frame>;
-
-    /// The color view of `frame`.
-    fn view(frame: &Self::Frame) -> &wgpu::TextureView;
-
-    /// Submits `encoder` and presents `frame`.
-    fn present(&mut self, gpu: &GpuContext, encoder: wgpu::CommandEncoder, frame: Self::Frame);
 }
 
 /// One pointer event in the stage's CSS (point/dp) coordinates.
@@ -583,302 +511,6 @@ impl StageSize {
     pub fn physical(&self) -> [u32; 2] {
         let px = |v: f32| (v * self.scale.max(0.0)).round().clamp(0.0, 16_384.0) as u32;
         [px(self.width), px(self.height)]
-    }
-}
-
-/// A message from the UI thread to the stage's render thread.
-#[derive(Debug)]
-pub enum StageMsg<X> {
-    /// Prop `name` changed (`None`: removed).
-    Prop(String, Option<Value>),
-    /// `ref.command(name, args)`.
-    Command(String, Value),
-    /// The view was laid out at a new size.
-    Resize(StageSize),
-    /// Pointer input over the stage.
-    Pointer(PointerInput),
-    /// Wheel notches (positive toward the user / down, as scroll views move content).
-    Wheel(f32),
-    /// An OS-specific presenter message.
-    Platform(X),
-    /// The view is gone; release everything.
-    Shutdown,
-}
-
-/// UI-side handle to a running stage render thread. Dropping it stops the thread.
-#[derive(Debug)]
-pub struct StageHandle<X> {
-    tx: Sender<StageMsg<X>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl<X: Send + 'static> StageHandle<X> {
-    /// Starts a render thread. `make` builds the presenter and rig source on that thread
-    /// (Spine state is not `Send`, so the engine never crosses threads). `instance` is the
-    /// one any presenter surface was (or will be) created from.
-    ///
-    /// # Errors
-    ///
-    /// The OS error when the thread cannot be spawned.
-    pub fn spawn<P, S, Mk, E>(instance: wgpu::Instance, make: Mk, sink: E) -> std::io::Result<Self>
-    where
-        P: FramePresenter<Platform = X>,
-        S: RigSource,
-        Mk: FnOnce() -> (P, S) + Send + 'static,
-        E: EventSink,
-    {
-        let (tx, rx) = mpsc::channel();
-        let thread = thread::Builder::new()
-            .name("ryza-avatar-stage".to_owned())
-            .spawn(move || {
-                let (presenter, source) = make();
-                StageLoop::new(instance, presenter, source, sink).run(&rx);
-            })?;
-        Ok(Self {
-            tx,
-            thread: Some(thread),
-        })
-    }
-
-    /// A sender for input sources that outlive a borrow of the handle (OS views).
-    #[must_use]
-    pub fn sender(&self) -> Sender<StageMsg<X>> {
-        self.tx.clone()
-    }
-
-    /// Sends `msg` (ignored once the thread has stopped).
-    pub fn send(&self, msg: StageMsg<X>) {
-        // A stopped thread drops its receiver; there is nothing left to tell it.
-        let _ = self.tx.send(msg);
-    }
-}
-
-impl<X> Drop for StageHandle<X> {
-    fn drop(&mut self) {
-        let _ = self.tx.send(StageMsg::Shutdown);
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("avatar stage render thread panicked");
-        }
-    }
-}
-
-/// How long an idle render thread sleeps between checks while nothing is drawn.
-const IDLE_WAIT: Duration = Duration::from_millis(250);
-
-struct StageLoop<P: FramePresenter, S: RigSource, E: EventSink> {
-    presenter: P,
-    source: Option<S>,
-    sink: E,
-    instance: wgpu::Instance,
-    gpu: Option<GpuContext>,
-    engine: Option<AvatarEngine<S>>,
-    props: StageProps,
-    props_dirty: bool,
-    size: Option<StageSize>,
-    pacer: FramePacer,
-    pointer: PointerTracker,
-    actions: Vec<PointerAction>,
-    gpu_failed: bool,
-}
-
-impl<P: FramePresenter, S: RigSource, E: EventSink> StageLoop<P, S, E> {
-    fn new(instance: wgpu::Instance, presenter: P, source: S, sink: E) -> Self {
-        let props = StageProps::default();
-        Self {
-            presenter,
-            source: Some(source),
-            sink,
-            instance,
-            gpu: None,
-            engine: None,
-            pacer: FramePacer::new(props.max_fps),
-            props,
-            props_dirty: true,
-            size: None,
-            pointer: PointerTracker::default(),
-            actions: Vec::with_capacity(4),
-            gpu_failed: false,
-        }
-    }
-
-    fn run(mut self, rx: &Receiver<StageMsg<P::Platform>>) {
-        loop {
-            let drawing = self.can_draw();
-            // Block while nothing is drawn; otherwise only drain what already arrived.
-            let first = if drawing {
-                match rx.try_recv() {
-                    Ok(msg) => Some(msg),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(mpsc::TryRecvError::Disconnected) => return,
-                }
-            } else {
-                match rx.recv_timeout(IDLE_WAIT) {
-                    Ok(msg) => Some(msg),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            };
-            let mut next = first;
-            while let Some(msg) = next {
-                if !self.handle(msg) {
-                    return;
-                }
-                next = rx.try_recv().ok();
-            }
-            self.ensure_engine();
-            self.sync_props();
-            self.flush_events();
-            if !self.can_draw() {
-                self.pacer.reset();
-                continue;
-            }
-            let wait = self.pacer.wait_time(Instant::now());
-            if !wait.is_zero() {
-                thread::sleep(wait);
-            }
-            self.frame();
-            self.flush_events();
-        }
-    }
-
-    fn can_draw(&self) -> bool {
-        self.engine.is_some()
-            && self.presenter.ready()
-            && self
-                .size
-                .is_some_and(|s| s.physical().iter().all(|&px| px > 0))
-    }
-
-    /// Returns `false` on shutdown.
-    fn handle(&mut self, msg: StageMsg<P::Platform>) -> bool {
-        match msg {
-            StageMsg::Shutdown => return false,
-            StageMsg::Prop(name, value) => {
-                self.props_dirty |= self.props.set(&name, value.as_ref());
-            }
-            StageMsg::Command(name, args) => match StageCommand::parse(&name, &args) {
-                Ok(command) => {
-                    if let Some(engine) = self.engine.as_mut() {
-                        engine.command(&command);
-                    } else {
-                        tracing::debug!(?command, "avatar stage command before GPU init");
-                    }
-                }
-                Err(err) => self.sink.emit(&StageEvent::Error {
-                    message: err.to_string(),
-                }),
-            },
-            StageMsg::Resize(size) => {
-                self.size = Some(size);
-                if let Some(engine) = self.engine.as_mut() {
-                    engine.resize(size.width, size.height);
-                }
-            }
-            StageMsg::Pointer(input) => {
-                if !self.props.takes_pointer() {
-                    return true;
-                }
-                self.actions.clear();
-                self.pointer.feed(input, &mut self.actions);
-                if let Some(engine) = self.engine.as_mut() {
-                    for action in &self.actions {
-                        engine.pointer(*action);
-                    }
-                }
-            }
-            StageMsg::Wheel(notches) => {
-                if self.props.takes_pointer()
-                    && let Some(engine) = self.engine.as_mut()
-                {
-                    engine.wheel(notches);
-                }
-            }
-            StageMsg::Platform(msg) => {
-                self.presenter
-                    .on_platform(self.gpu.as_ref(), &self.instance, msg);
-            }
-        }
-        true
-    }
-
-    fn ensure_engine(&mut self) {
-        if self.engine.is_some() || self.gpu_failed || !self.presenter.ready() {
-            return;
-        }
-        let Some(source) = self.source.take() else {
-            return;
-        };
-        let gpu = match GpuContext::new_blocking(
-            self.instance.clone(),
-            self.presenter.compatible_surface(),
-        ) {
-            Ok(gpu) => gpu,
-            Err(err) => {
-                self.gpu_failed = true;
-                self.sink.emit(&StageEvent::Error {
-                    message: err.to_string(),
-                });
-                return;
-            }
-        };
-        let config = RendererConfig {
-            target_format: self.presenter.target_format(&gpu),
-            ..RendererConfig::default()
-        };
-        let config = RendererConfig {
-            sample_count: gpu.resolve_sample_count(config.target_format, config.sample_count),
-            ..config
-        };
-        let mut engine = AvatarEngine::new(source, &gpu, config);
-        if let Some(size) = self.size {
-            engine.resize(size.width, size.height);
-        }
-        self.engine = Some(engine);
-        self.gpu = Some(gpu);
-        self.props_dirty = true;
-    }
-
-    fn sync_props(&mut self) {
-        if !self.props_dirty {
-            return;
-        }
-        let Some(engine) = self.engine.as_mut() else {
-            return;
-        };
-        self.props_dirty = false;
-        self.pacer.set_max_fps(self.props.max_fps);
-        engine.apply_props(&self.props);
-    }
-
-    fn frame(&mut self) {
-        let (Some(engine), Some(gpu), Some(size)) =
-            (self.engine.as_mut(), self.gpu.as_ref(), self.size)
-        else {
-            return;
-        };
-        let physical = size.physical();
-        let Some(frame) = self.presenter.acquire(gpu, physical) else {
-            return;
-        };
-        let raw_dt = self.pacer.begin_frame(Instant::now());
-        engine.step(raw_dt);
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ryza-avatar-stage-frame"),
-            });
-        engine.render(gpu, &mut encoder, P::view(&frame), physical);
-        self.presenter.present(gpu, encoder, frame);
-    }
-
-    fn flush_events(&mut self) {
-        if let Some(engine) = self.engine.as_mut() {
-            for event in engine.drain_events() {
-                self.sink.emit(&event);
-            }
-        }
     }
 }
 

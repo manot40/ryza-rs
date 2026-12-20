@@ -1,8 +1,7 @@
 // The adaptive app shell. `<AvatarStage/>` is mounted ONCE here, as an unclipped
-// full-screen background, so switching routes never reloads Spine skeletons (and
-// Android's `SurfaceView` stays layered behind all UI). Everything over it uses
-// `pointerEvents: "box-none"`: children take presses, empty space passes taps and
-// drags through to the stage's own hit-testing.
+// full-screen `nsh-gpu` background, so switching routes never reloads Spine
+// skeletons. Everything over it uses `pointerEvents: "box-none"`: children take
+// presses, empty space passes taps and drags through to the stage's own hit-testing.
 import { effect, platform, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { RyzaAudio, RyzaRpg } from "core";

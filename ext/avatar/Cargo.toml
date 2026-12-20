@@ -8,10 +8,12 @@ description = "Dual Spine 4.2 + wgpu avatar"
 [dependencies]
 shared = { path = "../shared" }
 nsh-core.workspace = true
+# Exact: must equal `nsh --version` (`cargo xtask check-nsh`).
+nsh-gpu = "=0.10.1"
 # 0.8.0 has a heap-buffer-overflow in weighted mesh parsing (_readVertices);
 # pin the upstream fix-heap-buffer-overflow commit (jabuwu/rusty_spine#44).
 rusty_spine = { git = "https://github.com/jabuwu/rusty_spine", rev = "1705542a1ebfb9eecb02c816a7b38ceb390d01cc", features = ["draw_functions"] }
-wgpu = "24.0"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 png = "0.17"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 bytemuck = { version = "1.19", features = ["derive"] }
@@ -21,30 +23,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# `#[native_components(<os>)]` registries for `"ryza.avatarStage"`. Same `nsh-*` version
-# as `nsh-core` (NSH requires one version across its crates); no default features so the
-# app host decides the engine feature set.
-[target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.10.1", default-features = false }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.10.1", default-features = false }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.10.1", default-features = false }
-
-[target.'cfg(target_os = "android")'.dependencies]
-# Library name is `nsh` (`nsh::Components`, `nsh::proxy`, `nsh::jni`).
-nsh-platform-android = { version = "=0.10.1", default-features = false }
-# `NativeWindow` (acquire/release) only; `ANativeWindow_setFrameRate` (API 30) is looked up
-# at run time with `dlsym` so older devices still load the library.
-ndk = { version = "0.9", default-features = false, features = ["nativewindow"] }
-libc = "0.2"
-
 [dev-dependencies]
 tempfile = "3"
 # Already in the graph via wgpu-core; validates WGSL without a GPU adapter.
-naga = { version = "24", features = ["wgsl-in"] }
+naga = { version = "30", features = ["wgsl-in"] }
 
 [lints]
 workspace = true

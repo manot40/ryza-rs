@@ -299,13 +299,13 @@ pub fn atlas_sampler(device: &wgpu::Device) -> wgpu::Sampler {
         address_mode_w: wgpu::AddressMode::ClampToEdge,
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Nearest,
+        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
         ..Default::default()
     })
 }
 
 /// Clonable `wgpu` handle bundle plus the shared atlas bind group layout and sampler.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct AtlasTextureUploader {
     device: wgpu::Device,
     queue: wgpu::Queue,

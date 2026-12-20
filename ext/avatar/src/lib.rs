@@ -1,13 +1,8 @@
 //! Avatar stage crate: dual Spine 4.2 rigs, premultiplied texture upload, `.crf` store,
 //! procedural controllers, bounding-box hit-testing, the multi-pass Spine + rim renderer,
-//! the platform-independent [`AvatarEngine`], and the `"ryza.avatarStage"` native component
-//! with its per-OS [`platform::FramePresenter`]s.
+//! the platform-independent [`AvatarEngine`], and the `"ryza.avatarStage"` `nsh-gpu` view.
 
-// Proving `wgpu::Surface: Send` (Android/Vulkan `SurfaceMsg`) walks deeper than the default
-// 128 levels through `wgpu-core` hub types; newer compilers turn that overflow into an error.
-#![recursion_limit = "256"]
-
-/// Registered component name ("ryza.avatarStage").
+/// Registered GPU view name ("ryza.avatarStage").
 pub const AVATAR_STAGE_NAME: &str = "ryza.avatarStage";
 
 /// Home stage id, re-exported for the stage loader.
@@ -29,8 +24,8 @@ pub use crfstore::{
 pub use engine::{AssetRigSource, AvatarEngine, EngineError, LoadedScene, RigSource};
 pub use hit_test::{HitGeometry, HitTester};
 pub use platform::{
-    EventSink, FramePacer, FramePresenter, PointerTracker, StageCommand, StageEvent, StageHandle,
-    StageMsg, StageProps,
+    AvatarGpuRenderer, FrameMailbox, FramePacer, PointerInput, PointerTracker, StageCommand,
+    StageEvent, StageMsg, StageProps, StageSize, send_to_stage,
 };
 pub use renderer::rim::{RIM_TEXTURE_FORMAT, RimPass, RimUniforms, rim_color_rgb, rim_target_size};
 pub use renderer::spine_pass::{
@@ -44,8 +39,8 @@ pub use renderer::texture::{
     premultiply_rgba_in_place,
 };
 pub use renderer::{
-    AvatarRenderer, FrameParams, FrameReport, GpuContext, RendererConfig, RendererError,
-    SCENE_BACKGROUND_RGB, SCENE_CLEAR_COLOR,
+    AvatarRenderer, FrameParams, FrameReport, FrameSnapshot, GpuContext, RendererConfig,
+    RendererError, SCENE_BACKGROUND_RGB, SCENE_CLEAR_COLOR,
 };
 pub use spine_rig::{
     DualRigStage, RigTexturePage, SCENE_CHARA_ROOT_BONE, SCENE_MID_BONE, SpineRig, SpineRigError,
@@ -56,7 +51,9 @@ pub use types::{GestureData, HitZone, MaxFps};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use nsh_core::JsonValue;
 use nsh_core::prelude::*;
+use nsh_gpu::GpuRegistry;
 
 /// `data_dir()` as seen on the engine thread. Stage render threads cannot call
 /// `nsh_core::data_dir()` (it is engine-thread only), so registration and module calls
@@ -105,10 +102,28 @@ pub(crate) fn rig_source_at(assets: Option<&Path>, max_dim: Option<u32>) -> Asse
     )
 }
 
-/// [`rig_source_at`] with the discovered asset root and no texture cap (Desktop).
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+/// [`rig_source_at`] with the discovered asset root and optional low-RAM Android cap.
 pub(crate) fn default_rig_source() -> AssetRigSource {
-    rig_source_at(None, None)
+    #[cfg(target_os = "android")]
+    let max_dim = low_ram_android().then_some(2048);
+    #[cfg(not(target_os = "android"))]
+    let max_dim = None;
+    rig_source_at(None, max_dim)
+}
+
+/// Android devices with less than 6 GiB total RAM cap atlases to 2048 px.
+#[cfg(target_os = "android")]
+fn low_ram_android() -> bool {
+    const LOW_RAM_KIB: u64 = 6 * 1024 * 1024;
+    let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+        return false;
+    };
+    meminfo
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .is_some_and(|kb| kb < LOW_RAM_KIB)
 }
 
 /// A user-imported `.crf` outfit.
@@ -183,16 +198,57 @@ async fn run_blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
-/// The `RyzaAvatar` NSH module: user-imported `.crf` outfits for the avatar stage.
+/// The `RyzaAvatar` NSH module: stage commands/input and user-imported `.crf` outfits.
 #[module]
 pub struct RyzaAvatar;
 
 #[module]
 impl RyzaAvatar {
-    /// The native component name to pass to `nativeComponent` (`"ryza.avatarStage"`).
+    /// The GPU view name to pass to `gpuView` (`"ryza.avatarStage"`).
     #[must_use]
     pub fn stage_component_name() -> String {
         AVATAR_STAGE_NAME.to_owned()
+    }
+
+    /// Sends an imperative command (`triggerMotion`, `zoomBy`, `zoomReset`, `panBy`,
+    /// `setGazeTarget`, `tapAt`) to the mounted avatar stage identified by `stage_id`.
+    pub fn send_command(stage_id: u32, name: String, args: Option<JsonValue>) {
+        let _ = send_to_stage(
+            stage_id,
+            StageMsg::Command(name, args.unwrap_or(JsonValue::Null)),
+        );
+    }
+
+    /// Forwards a pointer event (`"down"`, `"move"`, `"up"`, or `"leave"`) in CSS pixels to
+    /// the mounted avatar stage identified by `stage_id`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "CSS pixel coordinates fit comfortably in f32"
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "nsh #[module] functions take owned String arguments from JS"
+    )]
+    pub fn send_pointer(stage_id: u32, kind: String, x: f64, y: f64) {
+        let input = match kind.as_str() {
+            "down" => PointerInput::Down(x as f32, y as f32),
+            "move" => PointerInput::Move(x as f32, y as f32),
+            "up" => PointerInput::Up(x as f32, y as f32),
+            _ => PointerInput::Leave,
+        };
+        let _ = send_to_stage(stage_id, StageMsg::Pointer(input));
+    }
+
+    /// Forwards a vertical wheel scroll delta (positive downward / zoom out) to the mounted
+    /// avatar stage identified by `stage_id`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "wheel notch deltas fit comfortably in f32"
+    )]
+    pub fn send_wheel(stage_id: u32, notches_y: f64) {
+        if notches_y != 0.0 && notches_y.is_finite() {
+            let _ = send_to_stage(stage_id, StageMsg::Wheel(notches_y as f32));
+        }
     }
 
     /// Validates and stores a `.crf` outfit archive (≤ 64 MB); resolves with the outfit.
@@ -230,31 +286,9 @@ fn native(registry: &mut Registry) {
     if let Some(dir) = nsh_core::data_dir() {
         let _ = DATA_DIR.set(dir);
     }
-    registry.module::<RyzaAvatar>();
-}
-
-/// `"ryza.avatarStage"` on Windows: Direct2D `draw` of offscreen frames.
-#[native_components(windows)]
-fn components(components: &nsh_platform_windows::Components) {
-    platform::windows::register(components);
-}
-
-/// `"ryza.avatarStage"` on macOS: an `NSView` backed by a `CAMetalLayer` surface.
-#[native_components(macos)]
-fn components(components: &nsh_platform_macos::Components) {
-    platform::macos::register(components);
-}
-
-/// `"ryza.avatarStage"` on Linux: a `gtk4::Picture` showing offscreen frames.
-#[native_components(linux)]
-fn components(components: &nsh_platform_linux::Components) {
-    platform::linux::register(components);
-}
-
-/// `"ryza.avatarStage"` on Android: a `SurfaceView` behind NSH's views.
-#[native_components(android)]
-fn components(components: &nsh::Components) {
-    platform::android::register(components);
+    registry
+        .module::<RyzaAvatar>()
+        .gpu_renderer(AVATAR_STAGE_NAME, AvatarGpuRenderer::new);
 }
 
 #[cfg(test)]

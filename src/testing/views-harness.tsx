@@ -164,6 +164,7 @@ host.on("probe-go", (data) => {
   if (VIEWS.includes(view)) setView(view);
 });
 host.on("probe-open-npc", () => openNpcSheet(shell().stage));
+host.on("probe-variant-miss", () => announceVariantMiss());
 host.on("probe-reset-ui", () => {
   closeSheet();
   closeOverlay();

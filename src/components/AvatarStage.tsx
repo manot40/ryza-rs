@@ -1,16 +1,19 @@
-// `"ryza.avatarStage"` (ext/avatar): the dual-Spine avatar stage. Mount it ONCE
-// (see `AppShell`); every prop below is diffed natively, so changing one never
-// reloads rigs it does not touch. Props mirror `ext/avatar/src/platform/mod.rs`
-// (`StageProps::NAMES`, `StageEvent::NAMES`).
-import { nativeComponent, split, type NativeComponentRef, type NativeComponentProps } from "nsh";
+// `"ryza.avatarStage"` (ext/avatar): the dual-Spine avatar stage, hosted via
+// `nsh-gpu` (`gpuView`). Mount it ONCE (see `AppShell`); every prop below is
+// diffed natively, so changing one never reloads rigs it does not touch. Props
+// mirror `ext/avatar/src/platform/mod.rs` (`StageProps::NAMES`, `StageEvent::NAMES`).
+import { gpuView, split, type GpuViewProps } from "nsh";
+import { RyzaAvatar } from "avatar";
 import { stageMounts } from "../state/stage-handle";
 
 export type AtlasVariant = "default" | "nsfw";
 export type StageTimeOfDay = "mor" | "aft" | "eve" | "ngt";
 export type MaxFps = "60" | "120" | "native";
 
-/** Props the native stage reads. Omitted props fall back to the engine's defaults. */
+/** Props the GPU stage reads. Omitted props fall back to the engine's defaults. */
 export interface AvatarStageNativeProps {
+  /** Internal instance identifier linking `RyzaAvatar` commands/input to this stage. */
+  stageId?: number;
   /** Skin id (`crf_skn_...` or an imported `.crf` outfit id). */
   skinId?: string;
   /** Stage id (`stage_01_001_04`), mapped natively to its background scene. */
@@ -44,7 +47,7 @@ export interface TapZoneEvent {
   overlay: string | null;
 }
 
-/** Events the native stage emits. */
+/** Events the GPU stage emits (`GpuFrame::emit` → `on<Name>`). */
 export interface AvatarStageEvents {
   /** The requested scene and skin finished loading and are drawn. */
   ready: Record<string, never>;
@@ -56,8 +59,9 @@ export interface AvatarStageEvents {
   error: { message: string };
 }
 
-const NativeStage = nativeComponent<AvatarStageNativeProps, AvatarStageEvents>("ryza.avatarStage", {
+const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>("ryza.avatarStage", {
   props: [
+    "stageId",
     "skinId",
     "sceneKey",
     "atlasVariant",
@@ -73,7 +77,7 @@ const NativeStage = nativeComponent<AvatarStageNativeProps, AvatarStageEvents>("
   events: ["ready", "tapZone", "variantMiss", "error"],
 });
 
-/** Imperative stage commands (`ref.command(name, args)` natively). Safe before the stage mounts. */
+/** Imperative stage commands (forwarded via `RyzaAvatar.sendCommand`). Safe before mount. */
 export interface AvatarStageHandle {
   /** Plays a one-shot animation now. */
   triggerMotion(name: string): void;
@@ -89,18 +93,23 @@ export interface AvatarStageHandle {
   tapAt(x: number, y: number): void;
 }
 
-function makeHandle(node: () => NativeComponentRef | undefined): AvatarStageHandle {
+let nextStageId = 1;
+
+function makeHandle(stageId: number): AvatarStageHandle {
   return {
-    triggerMotion: (name) => node()?.command("triggerMotion", name),
-    zoomBy: (delta) => node()?.command("zoomBy", delta),
-    zoomReset: () => node()?.command("zoomReset"),
-    panBy: (dx, dy) => node()?.command("panBy", { dx, dy }),
-    setGazeTarget: (point) => node()?.command("setGazeTarget", point),
-    tapAt: (x, y) => node()?.command("tapAt", { x, y }),
+    triggerMotion: (name) => RyzaAvatar.sendCommand(stageId, "triggerMotion", name),
+    zoomBy: (delta) => RyzaAvatar.sendCommand(stageId, "zoomBy", delta),
+    zoomReset: () => RyzaAvatar.sendCommand(stageId, "zoomReset", null),
+    panBy: (dx, dy) => RyzaAvatar.sendCommand(stageId, "panBy", { dx, dy }),
+    setGazeTarget: (point) => RyzaAvatar.sendCommand(stageId, "setGazeTarget", point),
+    tapAt: (x, y) => RyzaAvatar.sendCommand(stageId, "tapAt", { x, y }),
   };
 }
 
-export type AvatarStageProps = Omit<NativeComponentProps<AvatarStageNativeProps, AvatarStageEvents>, "ref"> & {
+export type AvatarStageProps = Omit<
+  GpuViewProps<AvatarStageNativeProps, AvatarStageEvents>,
+  "ref" | "stageId"
+> & {
   /** Receives the command handle once, when the stage is created. */
   ref?: (handle: AvatarStageHandle) => void;
 };
@@ -108,14 +117,28 @@ export type AvatarStageProps = Omit<NativeComponentProps<AvatarStageNativeProps,
 /** The avatar stage. Components run once: this body executes on mount only. */
 export function AvatarStage(props: AvatarStageProps) {
   const [own, rest] = split(props, ["ref"]);
-  let node: NativeComponentRef | undefined;
+  const stageId = nextStageId++;
   stageMounts.update((count) => count + 1);
-  own.ref?.(makeHandle(() => node));
+  own.ref?.(makeHandle(stageId));
   return (
-    <NativeStage
+    <GpuStage
       {...rest}
-      ref={(next) => {
-        node = next;
+      stageId={stageId}
+      onTouchStart={(e) => RyzaAvatar.sendPointer(stageId, "down", e.locationX, e.locationY)}
+      onTouchMove={(e) => RyzaAvatar.sendPointer(stageId, "move", e.locationX, e.locationY)}
+      onTouchEnd={(e) => RyzaAvatar.sendPointer(stageId, "up", e.locationX, e.locationY)}
+      onTouchCancel={() => RyzaAvatar.sendPointer(stageId, "leave", 0, 0)}
+      onMouseMove={(e) => {
+        // Active drags already stream through `onTouchMove`; only forward hover gaze here.
+        if (e.pressedButton === null) {
+          RyzaAvatar.sendPointer(stageId, "move", e.position.x, e.position.y);
+        }
+      }}
+      onMouseLeave={() => RyzaAvatar.sendPointer(stageId, "leave", 0, 0)}
+      onWheel={(e) => {
+        if (e.delta.y !== 0) {
+          RyzaAvatar.sendWheel(stageId, e.delta.y);
+        }
       }}
     />
   );

@@ -458,7 +458,7 @@ impl SpinePipelines {
                     module: shader,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[SpineVertex::layout()],
+                    buffers: &[Some(SpineVertex::layout())],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
@@ -482,7 +482,7 @@ impl SpinePipelines {
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
-                multiview: None,
+                multiview_mask: None,
                 cache: None,
             })
         });
@@ -559,8 +559,8 @@ impl SpinePass {
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ryza-spine-pipeline-layout"),
-            bind_group_layouts: &[&uniform_layout, atlas_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&uniform_layout), Some(atlas_layout)],
+            immediate_size: 0,
         });
         let main = SpinePipelines::new(
             device,

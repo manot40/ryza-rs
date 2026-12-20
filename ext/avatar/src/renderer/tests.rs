@@ -735,9 +735,11 @@ fn read_back(gpu: &GpuContext, texture: &wgpu::Texture) -> Pixels {
     slice.map_async(wgpu::MapMode::Read, move |result| {
         tx.send(result).unwrap();
     });
-    gpu.device.poll(wgpu::Maintain::Wait);
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
     rx.recv().unwrap().unwrap();
-    let data = slice.get_mapped_range().to_vec();
+    let data = slice.get_mapped_range().unwrap().to_vec();
     buffer.unmap();
     Pixels(data)
 }
@@ -765,7 +767,7 @@ impl Scene {
 
 fn render(gpu: &GpuContext, scene: &Scene) -> (Pixels, FrameReport) {
     let (uploader, slot) = solid_texture(gpu, scene.texel);
-    gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let config = RendererConfig {
         target_format: DEFAULT_TARGET_FORMAT,
         sample_count: gpu.resolve_sample_count(DEFAULT_TARGET_FORMAT, scene.sample_count),
@@ -803,7 +805,7 @@ fn render(gpu: &GpuContext, scene: &Scene) -> (Pixels, FrameReport) {
     );
     gpu.queue.submit([encoder.finish()]);
     let pixels = read_back(gpu, &output);
-    if let Some(err) = block_on(gpu.device.pop_error_scope()) {
+    if let Some(err) = block_on(scope.pop()) {
         panic!("wgpu validation error: {err}");
     }
     (pixels, report)
@@ -830,14 +832,14 @@ fn pipelines_build_without_validation_errors_for_rgba_and_bgra_targets() {
         (wgpu::TextureFormat::Rgba8Unorm, ANDROID_SAMPLE_COUNT),
         (wgpu::TextureFormat::Bgra8Unorm, 1),
     ] {
-        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let config = RendererConfig {
             target_format: format,
             sample_count: gpu.resolve_sample_count(format, requested),
         };
         let renderer = AvatarRenderer::new(&gpu.device, uploader.layout(), config);
         assert_eq!(renderer.config(), config);
-        if let Some(err) = block_on(gpu.device.pop_error_scope()) {
+        if let Some(err) = block_on(scope.pop()) {
             panic!("pipeline creation for {format:?} x{requested} failed: {err}");
         }
     }
@@ -1102,14 +1104,14 @@ fn renders_real_character_rig_with_rim_from_assets() {
         light: Some(&light),
         rim_enabled: true,
     };
-    gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let report = renderer.encode_stage(&gpu, &mut encoder, &view, [SIZE, SIZE], &frame, &mut stage);
     gpu.queue.submit([encoder.finish()]);
     let pixels = read_back(&gpu, &output);
-    if let Some(err) = block_on(gpu.device.pop_error_scope()) {
+    if let Some(err) = block_on(scope.pop()) {
         panic!("wgpu validation error: {err}");
     }
     assert!(report.main_batches > 0 && report.rim_drawn, "{report:?}");
