@@ -645,12 +645,18 @@ pub(crate) enum ReplayPlan {
 }
 
 /// Chooses exact cached-clip replay when every recorded digest is present,
-/// else falls back to re-speaking the entry's sentences.
+/// else falls back to re-speaking the entry as one whole-reply clip.
 pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool) -> ReplayPlan {
     if !entry.voice_clips.is_empty() && entry.voice_clips.iter().all(|d| has_clip(d)) {
         ReplayPlan::Clips(entry.voice_clips.clone())
     } else {
-        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&entry.text))
+        let text = entry.text.trim();
+        let lines = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![text.to_owned()]
+        };
+        ReplayPlan::Speak(lines)
     }
 }
 

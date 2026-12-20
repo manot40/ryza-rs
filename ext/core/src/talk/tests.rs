@@ -849,7 +849,7 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
     };
     assert_eq!(
         replay_plan(&entry, |d| d == "a"),
-        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&entry.text))
+        ReplayPlan::Speak(vec!["Hi! How are you?".to_owned()])
     );
 
     let no_clips = HistoryEntry {
@@ -858,7 +858,7 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
     };
     assert_eq!(
         replay_plan(&no_clips, |_| true),
-        ReplayPlan::Speak(crate::ai::parsers::split_sentences(&no_clips.text))
+        ReplayPlan::Speak(vec!["Hi! How are you?".to_owned()])
     );
 }
 

@@ -143,12 +143,14 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'thinking', turnId: 'turn-a', text: 'hmm' });
   loop.handle({ kind: 'tags', turnId: 'turn-a', emotion: 'happy', attitude: 'agree' });
   loop.handle({ kind: 'text', turnId: 'turn-x', text: 'ignored: another turn' });
-  loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Hi!' });
+  loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Hi! ' });
   loop.handle({ kind: 'sentence', turnId: 'turn-a', text: 'Hi!', sentenceIndex: 0, emotion: 'happy' });
+  loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Ready?' });
+  loop.handle({ kind: 'sentence', turnId: 'turn-a', text: 'Ready?', sentenceIndex: 1, emotion: 'happy' });
   loop.handle({ kind: 'state', turnId: 'turn-a', stateJson: '{"quest":{"step_add":1}}' });
   await settle();
   expect(stagePatches).toEqual(['happy/agree']);
-  expect(fake.calls).toContain('speak:0:Hi!');
+  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual([]);
   expect(loop.live()?.thinking).toBe('hmm');
 
   clock.tick(1);
@@ -156,11 +158,12 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'done', turnId: 'turn-a' });
   await settle();
   await settle();
+  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual(['speak:0:Hi! Ready?']);
   expect(fake.records).toEqual([
     {
       turnId: 'turn-a',
       userText: 'hello',
-      replyText: 'Hi!',
+      replyText: 'Hi! Ready?',
       emotion: 'happy',
       attitude: 'agree',
       completed: true,
@@ -170,7 +173,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   expect(loop.busy()).toBe(false);
   expect(loop.live()?.status).toBe('done');
   // The live bubble hands over to history once the reveal catches up.
-  clock.tick(2);
+  clock.tick(9);
   expect(loop.live()).toBe(null);
   expect(loop.thinkingFor('r1')).toBe('hmm');
   expect(loop.rewardsFor('r1')).toEqual(['exp+1', 'quest']);

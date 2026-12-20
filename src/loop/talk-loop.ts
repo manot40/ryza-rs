@@ -313,14 +313,8 @@ export class TalkLoop {
             break;
           }
           case 'sentence':
-            void this.#backend
-              .speakSentence(
-                turn.id,
-                event.sentenceIndex ?? 0,
-                event.text ?? '',
-                event.emotion ?? turn.state().emotion
-              )
-              .catch(() => false);
+            // Spoken once for the whole reply in `#record` on `done`, so the
+            // TTS model controls inter-sentence pauses and prosody in one clip.
             break;
           case 'state': {
             if (!event.stateJson) break;
@@ -347,7 +341,12 @@ export class TalkLoop {
     const failure: TurnFailure | undefined =
       end.kind === 'done' ? undefined : end.kind === 'cancelled' ? 'cancelled' : failureOf(end.error);
     turn.patch({ status: end.kind, failure, error: end.error || undefined });
-    if (end.kind !== 'done') {
+    if (end.kind === 'done') {
+      const spoken = turn.reply.trim();
+      if (spoken) {
+        await this.#backend.speakSentence(turn.id, 0, spoken, live.emotion).catch(() => false);
+      }
+    } else {
       this.typewriter.flush();
       this.#backend.stopSpeech();
       if (end.kind === 'error') this.#onFailure?.(failure ?? 'network', end.error);
