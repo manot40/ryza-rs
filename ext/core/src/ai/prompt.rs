@@ -312,6 +312,10 @@ pub fn mode_block(mode: &str, style: &str) -> String {
     } else {
         lines.push("音声で読み上げる。短く、話し言葉だけで書く。".to_owned());
     }
+    lines.push(
+        "ダッシュ（—・——・―）は使わず、自然な句読点（、。やカンマ・ピリオド、…）で区切る。"
+            .to_owned(),
+    );
     if mode == "asmr" {
         lines.push("一文は短く。息づかいを意識して、ゆっくり。".to_owned());
     }

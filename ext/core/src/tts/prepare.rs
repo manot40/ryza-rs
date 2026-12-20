@@ -137,7 +137,7 @@ pub fn build_instructions(task: LineTask, input: &LineInput<'_>, hint: Option<&C
         out.push('"');
         let directive = emotion_prompt(norm, input.speech_lang);
         if !directive.is_empty() {
-            out.push_str(" — deliver the line ");
+            out.push_str(": deliver the line ");
             out.push_str(directive);
         }
         out.push_str(". Keep this feeling.");
@@ -152,7 +152,7 @@ pub fn build_instructions(task: LineTask, input: &LineInput<'_>, hint: Option<&C
             );
         }
     }
-    out.push_str(" Lines may contain stage directions wrapped in *asterisks*; they are actions, not speech — never include them. Output ONLY the line — no quotes, notes, or linebreaks.");
+    out.push_str(" Lines may contain stage directions wrapped in *asterisks*; they are actions, not speech; never include them. Do not use em-dashes; use natural commas, periods, or ellipses instead. Output ONLY the line: no quotes, notes, or linebreaks.");
     if let Some(hint) = hint {
         out.push_str("\n\n");
         out.push_str(&hint.prompt_section);
@@ -167,6 +167,65 @@ fn words(s: &str) -> String {
         .collect()
 }
 
+/// Replaces em-dashes and horizontal bars (`—`, `——`, `―`, spaced `–`) with
+/// natural spoken punctuation (Japanese `、` between CJK text, `, ` otherwise)
+/// so TTS models do not stumble or insert awkward pauses on dashes.
+#[must_use]
+pub fn sanitize_dashes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let is_dash = matches!(chars[i], '—' | '―')
+            || (chars[i] == '–'
+                && i > 0
+                && chars[i - 1].is_whitespace()
+                && i + 1 < chars.len()
+                && chars[i + 1].is_whitespace());
+        if !is_dash {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        while i < chars.len() && matches!(chars[i], '—' | '―' | '–') {
+            i += 1;
+        }
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+        let prev = out.chars().next_back();
+        let next = chars.get(i).copied();
+        let (Some(p), Some(n)) = (prev, next) else {
+            continue;
+        };
+        let already_punct = matches!(
+            p,
+            ',' | '.' | '!' | '?' | ';' | ':' | '、' | '。' | '！' | '？' | '…'
+        );
+        let cjk = is_cjk(p) || is_cjk(n);
+        if already_punct {
+            if !cjk {
+                out.push(' ');
+            }
+        } else if cjk {
+            out.push('、');
+        } else {
+            out.push_str(", ");
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3000..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF
+    )
+}
+
 /// Validates and finalizes model output, returning `None` when the caller
 /// should speak `original` instead.
 #[must_use]
@@ -176,7 +235,7 @@ pub fn finish_line(
     output: &str,
     hint: Option<&CueHint>,
 ) -> Option<String> {
-    let collapsed = strip_actions(output).replace('\n', " ");
+    let collapsed = sanitize_dashes(&strip_actions(output).replace('\n', " "));
     let out = collapsed.trim();
     if out.is_empty() {
         return None;
@@ -275,7 +334,7 @@ impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
         previous: Option<&'a str>,
         emotion: &'a str,
     ) -> BoxFuture<'a, String> {
-        let spoken = strip_actions(text);
+        let spoken = sanitize_dashes(&strip_actions(text));
         let prev_owned = previous.map(str::to_owned);
         let emotion_owned = emotion.to_owned();
         Box::pin(async move {
@@ -385,6 +444,23 @@ mod tests {
     fn strip_actions_drops_starred_stage_directions() {
         assert_eq!(strip_actions("*waves* Hi *smiles* there"), "Hi there");
         assert_eq!(strip_actions("5 * 3"), "5 * 3");
+    }
+
+    #[test]
+    fn sanitize_dashes_replaces_em_dashes_for_latin_and_japanese() {
+        assert_eq!(
+            sanitize_dashes("Good timing — I was just sitting here!"),
+            "Good timing, I was just sitting here!"
+        );
+        assert_eq!(
+            sanitize_dashes("とにかく、やるしかないね——今夜はここでお笑い対決だよ！"),
+            "とにかく、やるしかないね、今夜はここでお笑い対決だよ！"
+        );
+        assert_eq!(sanitize_dashes("Wait! — Really?"), "Wait! Really?");
+        assert_eq!(
+            sanitize_dashes("multi-word stays intact"),
+            "multi-word stays intact"
+        );
     }
 
     #[test]
