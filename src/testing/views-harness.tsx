@@ -112,7 +112,7 @@ function seeded(baseline: string): string {
       },
       {
         id: "hv-3",
-        role: "user",
+        role: "assistant",
         content: "Remember the lighthouse",
         at: 1_700_000_002_000,
         favorite: true,
