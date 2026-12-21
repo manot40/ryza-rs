@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use glam::Vec2;
+use rusty_spine::draw::CombinedDrawBuffer;
 use rusty_spine::{Physics, Skeleton};
 use serde::Deserialize;
 use shared::{AssetError, AssetStore, AtlasVariant, LipSyncBus, LipSyncLevel, TimeOfDay};
@@ -346,13 +347,14 @@ impl TalkDetector {
 /// The shared `"ryza.avatarStage"` engine (see the module docs).
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent legacy engine flags (talking, poke mouth hold, load bookkeeping)"
+    reason = "independent legacy engine flags (talking, poke mouth hold, parked avatar, load bookkeeping)"
 )]
 pub struct AvatarEngine<S: RigSource> {
     source: S,
     uploader: Option<AtlasTextureUploader>,
     renderer: Option<AvatarRenderer>,
     stage: DualRigStage,
+    draw_buffer: CombinedDrawBuffer,
     applied: Option<StageProps>,
     awaiting_ready: bool,
     events: Vec<StageEvent>,
@@ -387,6 +389,8 @@ pub struct AvatarEngine<S: RigSource> {
     eye_closed: Option<String>,
     mouth_idle: Option<String>,
     poke_mouth_hold: bool,
+    /// The avatar skipped posing/physics while hidden; the next visible step resets physics.
+    avatar_parked: bool,
 }
 
 impl<S: RigSource> std::fmt::Debug for AvatarEngine<S> {
@@ -427,6 +431,7 @@ impl<S: RigSource> AvatarEngine<S> {
             uploader: None,
             renderer: None,
             stage: DualRigStage::new(),
+            draw_buffer: CombinedDrawBuffer::new(),
             applied: None,
             awaiting_ready: false,
             events: Vec::new(),
@@ -458,6 +463,7 @@ impl<S: RigSource> AvatarEngine<S> {
             eye_closed: None,
             mouth_idle: None,
             poke_mouth_hold: false,
+            avatar_parked: false,
         }
     }
 
@@ -1267,8 +1273,27 @@ impl<S: RigSource> AvatarEngine<S> {
         }
 
         if self.stage.avatar.is_some() {
+            // Placement keeps tracking the animated scene anchor, camera, and viewport even
+            // while hidden, so revealing never teleports the skeleton.
             self.place_avatar();
-            self.step_avatar(dt, talking.then_some(level));
+            if self.applied.as_ref().is_some_and(|p| p.hidden) {
+                // Hidden (character toggle): the avatar is not batched, so skip gaze, pose,
+                // and physics. The animation state still advances so motions, mixes, and
+                // blinks stay in time; lip-sync resumes from the live bus level on reveal.
+                if let Some(avatar) = self.stage.avatar.as_mut() {
+                    avatar.advance_animation(dt);
+                }
+                self.avatar_parked = true;
+            } else {
+                // First visible step after parking: physics restarts from the current pose
+                // instead of reacting to the whole hidden interval (hair/cloth whip).
+                let physics = if std::mem::take(&mut self.avatar_parked) {
+                    Physics::Reset
+                } else {
+                    Physics::Update
+                };
+                self.step_avatar(dt, talking.then_some(level), physics);
+            }
         }
 
         // Tension decay (legacy: toward 1 while talking, 0 otherwise).
@@ -1289,7 +1314,7 @@ impl<S: RigSource> AvatarEngine<S> {
         self.blink(dt, band);
     }
 
-    fn step_avatar(&mut self, dt: f32, level: Option<LipSyncLevel>) {
+    fn step_avatar(&mut self, dt: f32, level: Option<LipSyncLevel>, physics: Physics) {
         let view = self.view;
         let Self {
             stage,
@@ -1319,7 +1344,7 @@ impl<S: RigSource> AvatarEngine<S> {
         );
         let closure = pc.and_then(|c| c.lip_sync_closure.as_ref());
         lipsync.step(dt, Some(avatar.animation_state_mut()), level, closure);
-        avatar.update_with(dt, Physics::Update, |skeleton: &mut Skeleton| {
+        avatar.update_with(dt, physics, |skeleton: &mut Skeleton| {
             gaze.apply(skeleton, pc, dt, one_shot_busy);
         });
     }
@@ -1395,16 +1420,20 @@ impl<S: RigSource> AvatarEngine<S> {
         out.avatar_pages.clear();
 
         if let Some(scene) = self.stage.scene.as_mut() {
-            let renderables = scene.controller_mut().combined_renderables();
+            let renderables = scene
+                .controller_mut()
+                .combined_renderables_into(&mut self.draw_buffer);
             out.batcher
-                .push_combined(RigLayer::Scene, &renderables, |_| 0);
+                .push_combined(RigLayer::Scene, renderables, |_| 0);
             out.scene_pages
                 .extend(scene.pages().iter().map(|p| p.bind_group().cloned()));
         }
         if !hidden && let Some(avatar) = self.stage.avatar.as_mut() {
-            let renderables = avatar.controller_mut().combined_renderables();
+            let renderables = avatar
+                .controller_mut()
+                .combined_renderables_into(&mut self.draw_buffer);
             out.batcher
-                .push_combined(RigLayer::Avatar, &renderables, |_| 0);
+                .push_combined(RigLayer::Avatar, renderables, |_| 0);
             out.avatar_pages
                 .extend(avatar.pages().iter().map(|p| p.bind_group().cloned()));
         }
@@ -1442,7 +1471,15 @@ impl<S: RigSource> AvatarEngine<S> {
         } else {
             None
         };
-        renderer.encode_stage(gpu, encoder, output, output_size, &frame, &mut self.stage);
+        renderer.encode_stage(
+            gpu,
+            encoder,
+            output,
+            output_size,
+            &frame,
+            &mut self.stage,
+            &mut self.draw_buffer,
+        );
         if parked.is_some() {
             self.stage.avatar = parked;
         }

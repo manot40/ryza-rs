@@ -456,6 +456,75 @@ fn leaving_releases_the_gaze_and_cancels_the_press() {
     );
 }
 
+fn pointer_loop() -> gpu::EngineLoop<NoRigs> {
+    gpu::EngineLoop::new(NoRigs, FrameMailbox::new())
+}
+
+fn send(stage: &mut gpu::EngineLoop<NoRigs>, msg: StageMsg) {
+    assert!(stage.handle(msg), "message must not shut the loop down");
+}
+
+#[test]
+fn disabling_pointer_input_releases_the_gaze_and_cancels_a_held_press() {
+    let mut stage = pointer_loop();
+    send(
+        &mut stage,
+        StageMsg::Pointer(PointerInput::Down(10.0, 10.0)),
+    );
+
+    send(
+        &mut stage,
+        StageMsg::Prop("interactive".to_owned(), Some(json!(false))),
+    );
+
+    assert_eq!(
+        stage.last_pointer_actions(),
+        [PointerAction::Gaze {
+            x: 0.0,
+            y: 0.0,
+            on: false
+        }]
+    );
+}
+
+#[test]
+fn a_press_held_across_hide_and_show_does_not_pan_on_the_next_move() {
+    let mut stage = pointer_loop();
+    send(
+        &mut stage,
+        StageMsg::Pointer(PointerInput::Down(10.0, 10.0)),
+    );
+    send(
+        &mut stage,
+        StageMsg::Prop("hidden".to_owned(), Some(json!(true))),
+    );
+    send(&mut stage, StageMsg::Pointer(PointerInput::Up(10.0, 10.0)));
+    send(
+        &mut stage,
+        StageMsg::Prop("hidden".to_owned(), Some(json!(false))),
+    );
+
+    send(
+        &mut stage,
+        StageMsg::Pointer(PointerInput::Move(80.0, 80.0)),
+    );
+
+    assert_eq!(stage.last_pointer_actions(), [gaze(80.0, 80.0)]);
+}
+
+#[test]
+fn prop_changes_that_keep_pointer_input_do_not_release_the_gaze() {
+    let mut stage = pointer_loop();
+    send(&mut stage, StageMsg::Pointer(PointerInput::Move(5.0, 5.0)));
+
+    send(
+        &mut stage,
+        StageMsg::Prop("emotion".to_owned(), Some(json!("joy"))),
+    );
+
+    assert_eq!(stage.last_pointer_actions(), [gaze(5.0, 5.0)]);
+}
+
 #[test]
 fn a_new_press_after_a_drag_can_tap_again() {
     let mut tracker = PointerTracker::default();

@@ -274,10 +274,11 @@ impl SpineRig {
                 .with_settings(SkeletonControllerSettings::new().with_premultiplied_alpha(true));
 
         let id = base_name.clone();
+        let decode_cap = upload_cap(options.uploader.as_ref(), options.max_dim);
         let mut pages = Vec::with_capacity(page_names.len());
         for page_name in page_names {
             let png_bytes = source.read_required(&page_name)?;
-            let image = decode_png_premultiplied(&png_bytes, options.max_dim)?;
+            let image = decode_png_premultiplied(&png_bytes, decode_cap)?;
             let dimensions = [image.width, image.height];
             let mut slot = AtlasTextureSlot::new();
             if let Some(uploader) = &options.uploader {
@@ -419,6 +420,12 @@ impl SpineRig {
         self.controller.update(delta_seconds, physics);
     }
 
+    /// Advances only the animation state (track times, mixes, queued entries) without
+    /// posing the skeleton or running physics: the cheap "parked" step for a hidden rig.
+    pub fn advance_animation(&mut self, delta_seconds: f32) {
+        self.controller.animation_state.update(delta_seconds);
+    }
+
     /// [`SpineRig::update`] with `before_world` run after the animation is applied and
     /// before world transforms (legacy `beforeUpdateWorldTransforms`, used for gaze aim).
     pub fn update_with(
@@ -532,9 +539,10 @@ impl SpineRig {
             target_bytes.push(bytes);
         }
 
+        let decode_cap = upload_cap(self.uploader.as_ref(), self.max_dim);
         let mut images = Vec::with_capacity(target_bytes.len());
         for bytes in &target_bytes {
-            images.push(decode_png_premultiplied(bytes, self.max_dim)?);
+            images.push(decode_png_premultiplied(bytes, decode_cap)?);
         }
 
         // Evict every outgoing texture/bind group before allocating incoming ones.
@@ -750,6 +758,11 @@ fn variant_page_candidates(default_page: &str, variant: AtlasVariant) -> Vec<Str
         format!("{stem}{suffix}{ext}"),
         format!("{stem}_{suffix}{ext}"),
     ]
+}
+
+/// The decode cap for a rig: `max_dim` limited to the uploading device's texture size.
+fn upload_cap(uploader: Option<&AtlasTextureUploader>, max_dim: Option<u32>) -> Option<u32> {
+    uploader.map_or(max_dim, |uploader| uploader.clamp_max_dim(max_dim))
 }
 
 #[cfg(test)]

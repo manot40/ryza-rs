@@ -1236,14 +1236,18 @@ fn provider_error_message(value: &Value) -> Option<String> {
 fn http_error(status: u16, body: &str) -> LlmError {
     let message = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|value| provider_error_message(&value)).map_or_else(|| {
-            let snippet = crate::diag::lean_http_message(body);
-            if snippet.is_empty() {
-                format!("HTTP {status}")
-            } else {
-                format!("HTTP {status}: {snippet}")
-            }
-        }, |msg| crate::diag::summarize_message(&msg));
+        .and_then(|value| provider_error_message(&value))
+        .map_or_else(
+            || {
+                let snippet = crate::diag::lean_http_message(body);
+                if snippet.is_empty() {
+                    format!("HTTP {status}")
+                } else {
+                    format!("HTTP {status}: {snippet}")
+                }
+            },
+            |msg| crate::diag::summarize_message(&msg),
+        );
     LlmError::Http { status, message }
 }
 

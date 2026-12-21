@@ -5,6 +5,7 @@ use std::mem::offset_of;
 
 use glam::Vec4;
 use rusty_spine::BlendMode;
+use rusty_spine::draw::CombinedDrawBuffer;
 
 use super::rim::{
     DEFAULT_RIM_DIRECTION_DEG, DEFAULT_RIM_GLOW_POWER, DEFAULT_RIM_GLOW_WIDTH, DEFAULT_RIM_OPACITY,
@@ -824,12 +825,28 @@ fn assert_rgb_near(actual: [u8; 4], expected: [u8; 3], tolerance: u8, what: &str
 }
 
 #[test]
+fn upload_cap_never_exceeds_the_device_texture_limit() {
+    let Some(gpu) = gpu() else { return };
+    let uploader = AtlasTextureUploader::new(gpu.device.clone(), gpu.queue.clone());
+    let device_max = gpu.device.limits().max_texture_dimension_2d;
+
+    assert_eq!(uploader.clamp_max_dim(None), Some(device_max));
+    assert_eq!(
+        uploader.clamp_max_dim(Some(2048)),
+        Some(2048.min(device_max))
+    );
+    assert_eq!(uploader.clamp_max_dim(Some(u32::MAX)), Some(device_max));
+}
+
+#[test]
 fn pipelines_build_without_validation_errors_for_rgba_and_bgra_targets() {
     let Some(gpu) = gpu() else { return };
     let uploader = AtlasTextureUploader::new(gpu.device.clone(), gpu.queue.clone());
     for (format, requested) in [
         (wgpu::TextureFormat::Rgba8Unorm, DESKTOP_SAMPLE_COUNT),
         (wgpu::TextureFormat::Rgba8Unorm, ANDROID_SAMPLE_COUNT),
+        // Adapter-specific count: exercises the `pick_sample_count` fallback path.
+        (wgpu::TextureFormat::Rgba8Unorm, 2),
         (wgpu::TextureFormat::Bgra8Unorm, 1),
     ] {
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -1108,7 +1125,16 @@ fn renders_real_character_rig_with_rim_from_assets() {
     let mut encoder = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    let report = renderer.encode_stage(&gpu, &mut encoder, &view, [SIZE, SIZE], &frame, &mut stage);
+    let mut combined = CombinedDrawBuffer::new();
+    let report = renderer.encode_stage(
+        &gpu,
+        &mut encoder,
+        &view,
+        [SIZE, SIZE],
+        &frame,
+        &mut stage,
+        &mut combined,
+    );
     gpu.queue.submit([encoder.finish()]);
     let pixels = read_back(&gpu, &output);
     if let Some(err) = block_on(scope.pop()) {

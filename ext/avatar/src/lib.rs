@@ -33,10 +33,10 @@ pub use renderer::spine_pass::{
     SpineVertex, view_projection, view_projection_for,
 };
 pub use renderer::texture::{
-    ATLAS_TEXTURE_FORMAT, AtlasTextureSlot, AtlasTextureUploader, CpuTexture, TextureError,
-    apply_max_dim, atlas_bind_group_layout, atlas_sampler, decode_png_premultiplied,
-    decode_png_straight_rgba8, downsample_2x2_premultiplied, png_dimensions,
-    premultiply_rgba_in_place,
+    ATLAS_TEXTURE_FORMAT, AtlasTextureSlot, AtlasTextureUploader, CpuTexture, MAX_ATLAS_DIM,
+    TextureError, apply_max_dim, atlas_bind_group_layout, atlas_sampler, check_atlas_dims,
+    decode_png_premultiplied, decode_png_straight_rgba8, downsample_2x2_premultiplied,
+    png_dimensions, premultiply_rgba_in_place,
 };
 pub use renderer::{
     AvatarRenderer, FrameParams, FrameReport, FrameSnapshot, GpuContext, RendererConfig,

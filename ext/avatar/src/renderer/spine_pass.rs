@@ -15,7 +15,7 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use rusty_spine::BlendMode;
-use rusty_spine::controller::SkeletonCombinedRenderable;
+use rusty_spine::draw::CombinedRenderable;
 use thiserror::Error;
 
 use crate::types::CamParams;
@@ -392,10 +392,10 @@ impl SpineBatcher {
     pub fn push_combined<F>(
         &mut self,
         layer: RigLayer,
-        renderables: &[SkeletonCombinedRenderable],
+        renderables: &[CombinedRenderable],
         mut page_of: F,
     ) where
-        F: FnMut(&SkeletonCombinedRenderable) -> u32,
+        F: FnMut(&CombinedRenderable) -> u32,
     {
         for renderable in renderables {
             let mesh = MeshInput {

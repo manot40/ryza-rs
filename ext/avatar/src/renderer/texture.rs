@@ -17,6 +17,14 @@ use thiserror::Error;
 /// fringes.
 pub const ATLAS_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Largest accepted PNG edge in pixels (bundled atlases are `4096 x 2648..3148`).
+///
+/// Checked against the IHDR before any pixel allocation: a tiny deflated PNG can declare
+/// e.g. `30000 x 30000` and request a multi-GB RGBA buffer. `png::Limits` does not help
+/// here because it only budgets the decoder's own metadata/line buffers, not the caller's
+/// output buffer. `8192^2 * 4` = 256 MiB is the worst case per page.
+pub const MAX_ATLAS_DIM: u32 = 8192;
+
 /// Errors from decoding, premultiplying, downsampling, or uploading PNG textures.
 #[derive(Debug, Error)]
 pub enum TextureError {
@@ -30,6 +38,16 @@ pub enum TextureError {
         width: u32,
         /// Image height in pixels.
         height: u32,
+    },
+    /// PNG dimensions exceed [`MAX_ATLAS_DIM`] on either edge.
+    #[error("PNG dimensions {width}x{height} exceed the {max}px atlas limit")]
+    TooLarge {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Maximum accepted edge length.
+        max: u32,
     },
     /// Unsupported PNG color type or bit depth remained after normalization.
     #[error("unsupported PNG color format: {color_type:?} {bit_depth:?}")]
@@ -119,13 +137,15 @@ pub fn premultiply_rgba_in_place(rgba: &mut [u8]) {
 /// # Errors
 ///
 /// Returns [`TextureError::Decode`] for malformed PNG data,
-/// [`TextureError::UnsupportedFormat`] if normalization leaves a non-8-bit format, and
-/// allocation/dimension errors for extreme sizes.
+/// [`TextureError::UnsupportedFormat`] if normalization leaves a non-8-bit format,
+/// [`TextureError::TooLarge`] when an edge exceeds [`MAX_ATLAS_DIM`] (checked before any
+/// pixel allocation), and allocation/dimension errors for extreme sizes.
 pub fn decode_png_straight_rgba8(png_bytes: &[u8]) -> Result<CpuTexture, TextureError> {
     let mut decoder = png::Decoder::new(Cursor::new(png_bytes));
     decoder.set_transformations(Transformations::normalize_to_color8());
     let mut reader = decoder.read_info()?;
     let (info_width, info_height) = reader.info().size();
+    check_atlas_dims(info_width, info_height)?;
     let expected = expected_rgba_len(info_width, info_height)?;
     let output_size = reader.output_buffer_size();
     let mut raw = Vec::new();
@@ -339,9 +359,20 @@ impl AtlasTextureUploader {
         &self.sampler
     }
 
+    /// Combines the caller's optional edge cap with the device's
+    /// `max_texture_dimension_2d`, so an atlas larger than the GPU supports is box-downsampled
+    /// on the CPU instead of failing `create_texture` validation (NSH requests the adapter's
+    /// own limits, which are `4096` on some mobile GPUs).
+    #[must_use]
+    pub fn clamp_max_dim(&self, max_dim: Option<u32>) -> Option<u32> {
+        let device_max = self.device.limits().max_texture_dimension_2d;
+        Some(max_dim.map_or(device_max, |cap| cap.min(device_max)))
+    }
+
     /// Decodes, premultiplies, optionally caps, and uploads a PNG into `slot`.
     ///
-    /// Returns the decoded dimensions now resident in the slot.
+    /// `max_dim` is further limited by [`Self::clamp_max_dim`]. Returns the decoded
+    /// dimensions now resident in the slot.
     ///
     /// # Errors
     ///
@@ -353,7 +384,7 @@ impl AtlasTextureUploader {
         png_bytes: &[u8],
         max_dim: Option<u32>,
     ) -> Result<[u32; 2], TextureError> {
-        let image = decode_png_premultiplied(png_bytes, max_dim)?;
+        let image = decode_png_premultiplied(png_bytes, self.clamp_max_dim(max_dim))?;
         slot.upload(self, label, &image);
         Ok([image.width, image.height])
     }
@@ -469,6 +500,22 @@ impl AtlasTextureSlot {
         self.bind_group = Some(bind_group);
         self.size = Some([image.width, image.height]);
     }
+}
+
+/// Rejects PNG/atlas dimensions with an edge above [`MAX_ATLAS_DIM`].
+///
+/// # Errors
+///
+/// Returns [`TextureError::TooLarge`] for oversized edges.
+pub fn check_atlas_dims(width: u32, height: u32) -> Result<(), TextureError> {
+    if width > MAX_ATLAS_DIM || height > MAX_ATLAS_DIM {
+        return Err(TextureError::TooLarge {
+            width,
+            height,
+            max: MAX_ATLAS_DIM,
+        });
+    }
+    Ok(())
 }
 
 fn expected_rgba_len(width: u32, height: u32) -> Result<usize, TextureError> {
@@ -636,6 +683,76 @@ mod tests {
         let png = encode_png(ColorType::Rgb, 2, 1, &[1, 2, 3, 200, 150, 100]);
         let image = decode_png_premultiplied(&png, None).expect("decode");
         assert_eq!(image.rgba, vec![1, 2, 3, 255, 200, 150, 100, 255]);
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0_u32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 0 {
+                    crc >> 1
+                } else {
+                    0xEDB8_8320 ^ (crc >> 1)
+                };
+            }
+        }
+        !crc
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+        out.extend_from_slice(&u32::try_from(data.len()).expect("chunk len").to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(&kind);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    /// A well-formed PNG prefix (signature, IHDR, start of IDAT) declaring any size, with
+    /// no pixel data: a few dozen bytes that would decode to `width * height * 4`.
+    fn png_bomb(width: u32, height: u32) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        push_chunk(&mut out, *b"IHDR", &ihdr);
+        push_chunk(&mut out, *b"IDAT", &[0x78, 0x9c]);
+        out
+    }
+
+    #[test]
+    fn decode_rejects_an_oversized_ihdr_before_allocating_pixels() {
+        let png = png_bomb(30_000, 30_000);
+
+        let err = decode_png_straight_rgba8(&png).expect_err("oversized png");
+
+        assert!(
+            matches!(
+                err,
+                TextureError::TooLarge {
+                    width: 30_000,
+                    height: 30_000,
+                    max: MAX_ATLAS_DIM
+                }
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn atlas_dimension_check_accepts_the_limit_and_rejects_one_past_it() {
+        assert!(check_atlas_dims(MAX_ATLAS_DIM, MAX_ATLAS_DIM).is_ok());
+        assert!(check_atlas_dims(4096, 3148).is_ok());
+        assert!(matches!(
+            check_atlas_dims(MAX_ATLAS_DIM + 1, 1),
+            Err(TextureError::TooLarge { .. })
+        ));
+        assert!(matches!(
+            check_atlas_dims(1, MAX_ATLAS_DIM + 1),
+            Err(TextureError::TooLarge { .. })
+        ));
     }
 
     #[test]

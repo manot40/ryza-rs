@@ -630,3 +630,59 @@ fn set_max_dim_toggles_runtime_cap_and_preserves_platform_low_ram_cap() {
     assert_eq!(low_ram.max_dim(), Some(crate::LOW_RAM_TEXTURE_CAP_DIM));
     assert!(!low_ram.set_max_dim(Some(crate::LOW_RAM_TEXTURE_CAP_DIM)));
 }
+
+// ---------------------------------------------------------------------------
+// Hidden avatar parking (real rig)
+// ---------------------------------------------------------------------------
+
+fn head_world(engine: &AvatarEngine<AssetRigSource>) -> (f32, f32) {
+    let avatar = engine.stage().avatar.as_ref().expect("avatar loaded");
+    let head = avatar.skeleton().find_bone("head").expect("head bone");
+    (head.world_x(), head.world_y())
+}
+
+fn track_time(engine: &AvatarEngine<AssetRigSource>) -> f32 {
+    let avatar = engine.stage().avatar.as_ref().expect("avatar loaded");
+    avatar
+        .animation_state()
+        .tracks()
+        .flatten()
+        .map(|entry| entry.track_time())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine character rig)"]
+fn hidden_avatar_parks_its_pose_but_keeps_animation_time_then_resets_physics_on_reveal() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    let mut props = stage_props(None, Some("crf_skn_002_0001_99"));
+    engine.apply_props(&props);
+    engine.resize(800.0, 600.0);
+    for _ in 0..10 {
+        engine.step(1.0 / 60.0);
+    }
+
+    props.hidden = true;
+    engine.apply_props(&props);
+    engine.step(1.0 / 60.0);
+    let (parked_head, parked_time) = (head_world(&engine), track_time(&engine));
+    for _ in 0..60 {
+        engine.step(1.0 / 60.0);
+    }
+
+    assert_eq!(head_world(&engine), parked_head, "pose must stay parked");
+    let advanced = track_time(&engine) - parked_time;
+    assert!(advanced > 0.9, "animation time advanced only {advanced}s");
+    assert!(engine.avatar_parked);
+
+    props.hidden = false;
+    engine.apply_props(&props);
+    engine.step(1.0 / 60.0);
+
+    assert!(
+        !engine.avatar_parked,
+        "reveal step must consume the physics reset"
+    );
+}

@@ -1157,7 +1157,9 @@ fn load_snapshot(store: &JsonStore) -> SaveSnapshot {
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        })
 }
 
 /// Per-runtime "stores are loaded" marker. `global::<T>()` signals live in the

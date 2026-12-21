@@ -10,9 +10,8 @@ shared = { path = "../shared" }
 nsh-core.workspace = true
 # Exact: must equal `nsh --version` (`cargo xtask check-nsh`).
 nsh-gpu = "=0.10.1"
-# 0.8.0 has a heap-buffer-overflow in weighted mesh parsing (_readVertices);
-# pin the upstream fix-heap-buffer-overflow commit (jabuwu/rusty_spine#44).
-rusty_spine = { git = "https://github.com/jabuwu/rusty_spine", rev = "1705542a1ebfb9eecb02c816a7b38ceb390d01cc", features = ["draw_functions"] }
+# Forked rusty_spine heap-buffer-overflow fix plus the allocation-free combined draw buffer.
+rusty_spine = { git = "https://github.com/manot40/rusty_spine", branch = "main", features = ["draw_functions"] }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 png = "0.17"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }

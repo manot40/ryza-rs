@@ -88,6 +88,16 @@ pub enum CrfError {
     /// PNG header/IHDR is missing or malformed.
     #[error("texture is not a valid PNG")]
     InvalidPng,
+    /// PNG dimensions exceed the atlas edge limit.
+    #[error("PNG size {width}x{height} exceeds the {max}px atlas limit")]
+    TextureTooLarge {
+        /// PNG IHDR width.
+        width: u32,
+        /// PNG IHDR height.
+        height: u32,
+        /// Maximum accepted edge length.
+        max: u32,
+    },
     /// PNG dimensions disagree with the atlas size declaration.
     #[error(
         "PNG size {png_width}x{png_height} does not match atlas declaration {atlas_width}x{atlas_height}"
@@ -282,6 +292,15 @@ pub fn validate_crf(files: BTreeMap<String, Vec<u8>>) -> Result<CrfValidation, C
         .map(Vec::as_slice)
         .ok_or_else(|| CrfError::MissingFile(png_name.clone()))?;
     let (png_width, png_height) = png_size(png_bytes).ok_or(CrfError::InvalidPng)?;
+    // Reject decompression bombs at import: the archive cap bounds compressed bytes, not
+    // the decoded `w * h * 4` buffer the first skin load would allocate.
+    if crate::renderer::texture::check_atlas_dims(png_width, png_height).is_err() {
+        return Err(CrfError::TextureTooLarge {
+            width: png_width,
+            height: png_height,
+            max: crate::renderer::texture::MAX_ATLAS_DIM,
+        });
+    }
     if png_width != atlas_width || png_height != atlas_height {
         return Err(CrfError::SizeMismatch {
             png_width,
@@ -1018,6 +1037,21 @@ pub(crate) mod tests {
         assert!(matches!(
             validate_crf(size_mismatch),
             Err(CrfError::SizeMismatch { .. })
+        ));
+
+        let mut oversized = valid_crf_files(base);
+        oversized.insert(
+            format!("{base}.atlas"),
+            format!("{base}.png\nsize: 30000, 30000\n").into_bytes(),
+        );
+        oversized.insert(format!("{base}.png"), png_header(30_000, 30_000));
+        assert!(matches!(
+            validate_crf(oversized),
+            Err(CrfError::TextureTooLarge {
+                width: 30_000,
+                height: 30_000,
+                ..
+            })
         ));
 
         let mut old_skel = valid_crf_files(base);

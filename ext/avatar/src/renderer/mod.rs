@@ -26,6 +26,7 @@ use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, Wake, Waker};
 
 use glam::Mat4;
+use rusty_spine::draw::CombinedDrawBuffer;
 use thiserror::Error;
 
 use crate::spine_rig::DualRigStage;
@@ -52,7 +53,11 @@ pub const DEFAULT_TARGET_FORMAT: wgpu::TextureFormat = ATLAS_TEXTURE_FORMAT;
 /// Desktop Pass 1 MSAA sample count.
 pub const DESKTOP_SAMPLE_COUNT: u32 = 4;
 /// Android Pass 1 MSAA sample count.
-pub const ANDROID_SAMPLE_COUNT: u32 = 2;
+///
+/// `1`: high-DPI (~3x DPR) mobile screens hide edge aliasing, and skipping MSAA avoids the
+/// tile-based (TBDR) resolve and bandwidth cost. The production `AvatarGpuRenderer` and
+/// [`RendererConfig::default`] both read this constant.
+pub const ANDROID_SAMPLE_COUNT: u32 = 1;
 
 /// Native backends the stage renders with (no GL, no WebGPU).
 pub const RENDER_BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN
@@ -118,7 +123,7 @@ pub fn shared_instance() -> wgpu::Instance {
 
 /// Chooses the Pass 1 sample count for a format.
 ///
-/// `1` and `4` follow WebGPU guarantees; other counts (Android's `2`) need the
+/// `1` and `4` follow WebGPU guarantees; other counts (e.g. `2`) need the
 /// adapter-specific format feature. Unsupported requests fall back to `4`, then `1`.
 #[must_use]
 pub fn pick_sample_count(
@@ -612,6 +617,10 @@ impl AvatarRenderer {
     ///
     /// Atlas page 0 is used for every renderable: rigs leave the atlas renderer object
     /// unset and every bundled `.atlas` and `.crf` costume is single-page.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GPU handles, stage rigs, frame inputs, and reusable draw buffer are all distinct"
+    )]
     pub fn encode_stage(
         &mut self,
         gpu: &GpuContext,
@@ -620,18 +629,16 @@ impl AvatarRenderer {
         output_size: [u32; 2],
         frame: &FrameParams<'_>,
         stage: &mut DualRigStage,
+        combined: &mut CombinedDrawBuffer,
     ) -> FrameReport {
-        let batcher = self.begin_frame();
+        self.batcher.begin();
         for (layer, rig) in [
             (RigLayer::Scene, stage.scene.as_mut()),
             (RigLayer::Avatar, stage.avatar.as_mut()),
         ] {
             if let Some(rig) = rig {
-                // TODO(phase-3 follow-up): `combined_renderables` allocates its own Vecs per
-                // frame; a non-allocating drawer writing straight into `SpineBatcher` would
-                // remove the last steady-state allocations.
-                let renderables = rig.controller_mut().combined_renderables();
-                batcher.push_combined(layer, &renderables, |_| 0);
+                let renderables = rig.controller_mut().combined_renderables_into(combined);
+                self.batcher.push_combined(layer, renderables, |_| 0);
             }
         }
         let stage = &*stage;

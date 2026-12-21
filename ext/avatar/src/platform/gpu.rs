@@ -195,7 +195,7 @@ pub fn send_to_stage(stage_id: u32, msg: StageMsg) -> bool {
 // Spine engine thread
 // ---------------------------------------------------------------------------
 
-struct EngineLoop<S: RigSource> {
+pub(super) struct EngineLoop<S: RigSource> {
     source: Option<S>,
     engine: Option<AvatarEngine<S>>,
     mailbox: Arc<FrameMailbox>,
@@ -212,7 +212,7 @@ struct EngineLoop<S: RigSource> {
 }
 
 impl<S: RigSource> EngineLoop<S> {
-    fn new(source: S, mailbox: Arc<FrameMailbox>) -> Self {
+    pub(super) fn new(source: S, mailbox: Arc<FrameMailbox>) -> Self {
         let props = StageProps::default();
         Self {
             source: Some(source),
@@ -302,7 +302,7 @@ impl<S: RigSource> EngineLoop<S> {
     }
 
     /// Returns `false` on shutdown.
-    fn handle(&mut self, msg: StageMsg) -> bool {
+    pub(super) fn handle(&mut self, msg: StageMsg) -> bool {
         match msg {
             StageMsg::Shutdown => return false,
             StageMsg::AttachGpu { uploader, waker } => {
@@ -319,7 +319,13 @@ impl<S: RigSource> EngineLoop<S> {
                 }
             }
             StageMsg::Prop(name, value) => {
+                let took_pointer = self.props.takes_pointer();
                 self.props_dirty |= self.props.set(&name, value.as_ref());
+                if took_pointer && !self.props.takes_pointer() {
+                    // Input is dropped from here on, so a held press or hover would
+                    // otherwise survive until re-enable (stale gaze; the next Move pans).
+                    self.feed_pointer(PointerInput::Leave);
+                }
             }
             StageMsg::Command(name, args) => match StageCommand::parse(&name, &args) {
                 Ok(command) => {
@@ -346,15 +352,8 @@ impl<S: RigSource> EngineLoop<S> {
                 }
             }
             StageMsg::Pointer(input) => {
-                if !self.props.takes_pointer() {
-                    return true;
-                }
-                self.actions.clear();
-                self.pointer.feed(input, &mut self.actions);
-                if let Some(engine) = self.engine.as_mut() {
-                    for action in &self.actions {
-                        engine.pointer(*action);
-                    }
+                if self.props.takes_pointer() {
+                    self.feed_pointer(input);
                 }
             }
             StageMsg::Wheel(notches) => {
@@ -369,6 +368,22 @@ impl<S: RigSource> EngineLoop<S> {
             }
         }
         true
+    }
+
+    /// Pointer actions produced by the most recent pointer input or release.
+    #[cfg(test)]
+    pub(super) fn last_pointer_actions(&self) -> &[PointerAction] {
+        &self.actions
+    }
+
+    fn feed_pointer(&mut self, input: PointerInput) {
+        self.actions.clear();
+        self.pointer.feed(input, &mut self.actions);
+        if let Some(engine) = self.engine.as_mut() {
+            for action in &self.actions {
+                engine.pointer(*action);
+            }
+        }
     }
 
     fn sync_props(&mut self) -> bool {
@@ -638,10 +653,9 @@ impl GpuRenderer for AvatarGpuRenderer {
         let device = frame.device().clone();
         let queue = frame.queue().clone();
         let format = frame.format();
-        // High-DPI mobile screens (~3× DPR) skip MSAA to avoid mobile TBDR resolve &
-        // bandwidth overhead; desktop keeps 4× MSAA when supported.
+        // Desktop keeps 4× MSAA when supported; see `ANDROID_SAMPLE_COUNT` for mobile.
         #[cfg(target_os = "android")]
-        let sample_count = 1;
+        let sample_count = crate::renderer::ANDROID_SAMPLE_COUNT;
         #[cfg(not(target_os = "android"))]
         let sample_count = if format
             .guaranteed_format_features(device.features())
