@@ -1118,7 +1118,7 @@ pub fn set_style(stores: &mut SaveSnapshot, style: &str) -> Result<(), RpgError>
 /// Modernized from legacy's nine-question flow (`OnboardingOverlay.svelte`):
 /// the name and how Ryza should address the player are required for her
 /// prompts; interests are free text. Everything else stays editable in
-/// Settings and the character view.
+/// Settings.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct OnboardingInput {
     /// Player display name (required).
@@ -1170,6 +1170,9 @@ struct SkinRow {
     has_spine: bool,
     #[serde(default)]
     variants: BTreeMap<String, serde_json::Value>,
+    /// Preview portrait, relative to the asset root's parent (`assets/images/skins/...png`).
+    #[serde(default)]
+    preview: Option<String>,
 }
 
 fn skin_rows() -> &'static [SkinRow] {
@@ -1193,6 +1196,22 @@ pub(crate) fn skin_rig_ids() -> &'static [String] {
             .map(|row| row.id.clone())
             .collect()
     })
+}
+
+/// Asset path (under the asset root) of `outfit`'s preview portrait: the first
+/// rig row of that outfit (`_01` / `_99` suffix stripped) that lists one.
+fn skin_preview_rel(rows: &[SkinRow], outfit: &str) -> Option<String> {
+    rows.iter()
+        .filter(|row| {
+            let base = row
+                .id
+                .strip_suffix("_99")
+                .or_else(|| row.id.strip_suffix("_01"))
+                .unwrap_or(&row.id);
+            base == outfit
+        })
+        .find_map(|row| row.preview.as_deref())
+        .map(|path| path.strip_prefix("assets/").unwrap_or(path).to_owned())
 }
 
 /// Outfits shown without the skin index (legacy `SkinView` fallback list).
@@ -1550,6 +1569,38 @@ impl RyzaRpg {
     #[must_use]
     pub fn skin_catalog() -> Vec<SkinInfo> {
         builtin_skins()
+    }
+
+    /// The preview portrait of built-in outfit `id` as a `data:` URI for `<Image src>`, or `null` when the outfit ships none (or `.assets/` is not installed).
+    ///
+    /// # Errors
+    ///
+    /// Never rejects: an unreadable file is reported as `null` and logged.
+    pub async fn skin_preview(id: String) -> Result<Option<String>, String> {
+        let Some(rel) = skin_preview_rel(skin_rows(), &id) else {
+            return Ok(None);
+        };
+        // A portrait is ~0.5 MB: read and encode it off the UI turn.
+        let read = tokio::task::spawn_blocking(move || {
+            asset_store().read(&rel).map(|bytes| {
+                format!(
+                    "data:image/png;base64,{}",
+                    crate::tts::base64_encode(&bytes)
+                )
+            })
+        })
+        .await;
+        match read {
+            Ok(Ok(uri)) => Ok(Some(uri)),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "outfit preview unreadable");
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "outfit preview task failed");
+                Ok(None)
+            }
+        }
     }
 
     /// Turns the rim-light post-process on or off.

@@ -396,6 +396,36 @@ fn skin_catalog_groups_rigs_by_outfit() {
 }
 
 #[test]
+fn skin_preview_resolves_the_first_listed_portrait_of_an_outfit() {
+    let row = |id: &str, preview: Option<&str>| SkinRow {
+        id: id.to_owned(),
+        preview: preview.map(str::to_owned),
+        ..SkinRow::default()
+    };
+    let rows = vec![
+        row("crf_skn_002_0001_01", None),
+        row(
+            "crf_skn_002_0001_99",
+            Some("assets/images/skins/crf_skn_002_0001_99.png"),
+        ),
+        row(
+            "crf_skn_002_0002_01",
+            Some("assets/images/skins/crf_skn_002_0002_01.png"),
+        ),
+    ];
+    assert_eq!(
+        skin_preview_rel(&rows, "crf_skn_002_0001").as_deref(),
+        Some("images/skins/crf_skn_002_0001_99.png"),
+        "rows of one outfit share a portrait; the asset prefix is stripped"
+    );
+    assert_eq!(
+        skin_preview_rel(&rows, "crf_skn_002_0002").as_deref(),
+        Some("images/skins/crf_skn_002_0002_01.png")
+    );
+    assert_eq!(skin_preview_rel(&rows, "crf_skn_002_0009"), None);
+}
+
+#[test]
 fn stage_skin_follows_the_posture_when_the_rig_exists() {
     use crate::nsh_exports::stage_skin_id;
     let rigs = vec![
