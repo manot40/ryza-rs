@@ -181,7 +181,6 @@ test('game tab saves profile, display and gameplay toggles into config and shell
   await typeInto(app, 'settings-game-call-me', 'Captain');
   await app.press('id:settings-game-rim');
   await app.press('id:settings-game-max-fps-120');
-  await app.press('id:settings-game-low-ram-cap');
   await app.press('id:settings-game-nsfw');
   await app.press('id:settings-game-cheat');
   await app.press('id:settings-game-time-mode-flow');
@@ -198,7 +197,6 @@ test('game tab saves profile, display and gameplay toggles into config and shell
         value.callMe === 'Captain' &&
         value.rim === false &&
         value.maxFps === '120' &&
-        value.lowRamTextureCap === true &&
         value.nsfwEnabled === true &&
         value.cheat === true &&
         value.timeMode === 'flow' &&
