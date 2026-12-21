@@ -5,6 +5,7 @@
 import { cleanup, gpuView, split, type GpuViewProps } from 'nsh';
 import { RyzaAvatar } from 'avatar';
 import { stageMounts } from '../state/stage-handle';
+import { accumulateWheel, heldToHover } from './avatar-input';
 
 export type AtlasVariant = 'default' | 'nsfw';
 export type StageTimeOfDay = 'mor' | 'aft' | 'eve' | 'ngt';
@@ -117,8 +118,6 @@ export type AvatarStageProps = Omit<
   ref?: (handle: AvatarStageHandle) => void;
 };
 
-/** Minimum hold duration (ms) before lifting releases gaze instead of poking. */
-const HOLD_TO_HOVER_MS = 250;
 /** Multiplier converting `ln(newDist / oldDist)` to additive zoom delta (`1.0..=2.5`). */
 const PINCH_ZOOM_SENSITIVITY = 2.0;
 
@@ -143,6 +142,9 @@ export function AvatarStage(props: AvatarStageProps) {
   let pinching = false;
   let lastPinchDist = 0;
   let pressStartedAt: number | null = null;
+  let wheelPending = 0;
+
+  const leave = () => RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
 
   const cancelMove = () => {
     pendingMove = null;
@@ -164,16 +166,7 @@ export function AvatarStage(props: AvatarStageProps) {
   };
   const queueMove = (x: number, y: number) => {
     pendingMove = { x, y };
-    if (moveRaf === undefined) {
-      moveRaf = requestAnimationFrame(() => {
-        moveRaf = undefined;
-        if (pendingMove !== null) {
-          const next = pendingMove;
-          pendingMove = null;
-          RyzaAvatar.sendPointer(stageId, 'move', next.x, next.y);
-        }
-      });
-    }
+    moveRaf ??= requestAnimationFrame(flushMove);
   };
   const cancelZoom = () => {
     pendingZoom = 0;
@@ -195,16 +188,14 @@ export function AvatarStage(props: AvatarStageProps) {
   };
   const queueZoom = (delta: number) => {
     pendingZoom += delta;
-    if (zoomRaf === undefined) {
-      zoomRaf = requestAnimationFrame(() => {
-        zoomRaf = undefined;
-        if (pendingZoom !== 0) {
-          const next = pendingZoom;
-          pendingZoom = 0;
-          RyzaAvatar.sendCommand(stageId, 'zoomBy', next);
-        }
-      });
-    }
+    zoomRaf ??= requestAnimationFrame(flushZoom);
+  };
+  const startPinch = () => {
+    cancelMove();
+    cancelZoom();
+    pinching = true;
+    pressStartedAt = null;
+    leave();
   };
   cleanup(() => {
     cancelMove();
@@ -217,31 +208,22 @@ export function AvatarStage(props: AvatarStageProps) {
       stageId={stageId}
       onTouchStart={(e) => {
         if (e.touches.length >= 2) {
-          cancelMove();
-          cancelZoom();
-          if (!pinching) {
-            pinching = true;
-            pressStartedAt = null;
-            RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
-          }
+          startPinch();
           lastPinchDist = pinchDistance(e.touches);
           return;
         }
         cancelMove();
         pinching = false;
         lastPinchDist = 0;
-        pressStartedAt = Date.now();
+        pressStartedAt = e.timestamp;
         RyzaAvatar.sendPointer(stageId, 'down', e.locationX, e.locationY);
       }}
       onTouchMove={(e) => {
         if (e.touches.length >= 2) {
           const dist = pinchDistance(e.touches);
           if (!pinching) {
-            cancelMove();
-            pinching = true;
-            pressStartedAt = null;
+            startPinch();
             lastPinchDist = dist;
-            RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
             return;
           }
           if (lastPinchDist > 0 && dist > 0) {
@@ -263,11 +245,11 @@ export function AvatarStage(props: AvatarStageProps) {
           return;
         }
         flushMove();
-        const held = pressStartedAt !== null && Date.now() - pressStartedAt >= HOLD_TO_HOVER_MS;
+        const held = heldToHover(pressStartedAt, e.timestamp);
         pressStartedAt = null;
         if (held) {
           // Holding a finger simulates hover/gaze; lifting releases without poking.
-          RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+          leave();
           return;
         }
         RyzaAvatar.sendPointer(stageId, 'up', e.locationX, e.locationY);
@@ -278,22 +260,26 @@ export function AvatarStage(props: AvatarStageProps) {
         pinching = false;
         lastPinchDist = 0;
         pressStartedAt = null;
-        RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+        leave();
       }}
       onMouseMove={(e) => {
         // Active drags already stream through `onTouchMove`; only forward hover gaze here.
-        if (e.pressedButton === null) {
-          queueMove(e.position.x, e.position.y);
-        }
+        if (e.pressedButton === null) queueMove(e.position.x, e.position.y);
       }}
       onMouseLeave={() => {
         cancelMove();
-        RyzaAvatar.sendPointer(stageId, 'leave', 0, 0);
+        leave();
       }}
       onWheel={(e) => {
-        if (e.delta.y !== 0) {
-          RyzaAvatar.sendWheel(stageId, e.delta.y);
-        }
+        const { pending, notches } = accumulateWheel(wheelPending, {
+          y: e.delta.y,
+          deltaMode: e.deltaMode,
+        });
+        wheelPending = pending;
+        if (notches !== 0) RyzaAvatar.sendWheel(stageId, notches);
+      }}
+      onPinch={(e) => {
+        if (e.delta !== 0) queueZoom(e.delta * PINCH_ZOOM_SENSITIVITY);
       }}
     />
   );
