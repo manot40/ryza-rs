@@ -70,7 +70,7 @@ Compare against this list before blaming a change. Update it in place (replace s
 - **Verified baseline (Phases 1–4.4b + B-001/B-002 landed):**
   - `cargo test --workspace --no-fail-fast`: **694 passed** (+4 `#[ignore]` real-`.assets/` tests; 2 `avatar` `.assets/` tests also verified passing).
   - `nsh test`: **754 tests — 750 passed, 0 failed, 4 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
-  - `cargo clippy --workspace --all-targets --all-features --locked`: **1 pre-existing deny error** (`collapsible_if` at `ext/core/src/tts/mod.rs:1344` on newer toolchains; untouched), ~145–190 advisory `pedantic` warnings (`avatar`: 0).
+  - `cargo clippy --workspace --all-targets --all-features --locked`: **0 errors**, ~195 advisory `pedantic` warnings (casts, `missing_errors_doc`, style; `avatar`: 0).
   - `nsh check` / `nsh build`: clean on NSH `0.10.1` (1 pre-existing `core` dead-code warning: `audio::mixer::create_mixer` in tests).
   - **Known noise / flakiness:** `nsh-base 0.10.1` fixed `Tab` (`Segmented`) `roving.rs`; `Toast` (`toast/root.rs::announce_once`) still writes `global::<Moves>()` in its component body when `accessibilityLabel` is set, so `ToastHost` omits `accessibilityLabel` and `toast.show` announces via `RyzaCore.announce` (`announce_for_accessibility`) for zero warnings.
 - **Landed scope:**

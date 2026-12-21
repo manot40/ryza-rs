@@ -36,8 +36,7 @@ fn http_log_enabled() -> bool {
     {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
-            std::env::var("RYZA_HTTP_LOG")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            std::env::var("RYZA_HTTP_LOG").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         })
     }
     #[cfg(not(debug_assertions))]
@@ -451,7 +450,7 @@ pub fn summarize_message(raw: &str) -> String {
         let path = first
             .get("path")
             .and_then(Value::as_array)
-            .map(|parts| {
+            .map_or_default(|parts| {
                 parts
                     .iter()
                     .filter_map(|p| {
@@ -461,8 +460,7 @@ pub fn summarize_message(raw: &str) -> String {
                     })
                     .collect::<Vec<_>>()
                     .join(".")
-            })
-            .unwrap_or_default();
+            });
         let msg = first
             .get("message")
             .and_then(Value::as_str)

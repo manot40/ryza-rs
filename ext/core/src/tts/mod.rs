@@ -398,7 +398,7 @@ pub struct EmotionContext<'a> {
     pub wire_style: TtsWireStyle,
 }
 
-/// VOICEVOX / AivisSpeech acoustic-query adjustment for an emotion.
+/// VOICEVOX / `AivisSpeech` acoustic-query adjustment for an emotion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoicevoxAdjustment {
     /// `intonationScale`.
@@ -442,7 +442,7 @@ pub struct EmotionAdaptation {
     pub text: Option<String>,
     /// Natural-language style instruction to merge into the request.
     pub instruction: Option<String>,
-    /// Extra request payload fields (for example MiniMax `emotion`).
+    /// Extra request payload fields (for example `MiniMax` `emotion`).
     pub payload: BTreeMap<String, String>,
     /// VOICEVOX/Aivis acoustic adjustments.
     pub voicevox: Option<VoicevoxAdjustment>,
@@ -535,7 +535,7 @@ pub fn is_fish_drama3_model(model: &str) -> bool {
     false
 }
 
-/// Whether `model` is a MiniMax engine.
+/// Whether `model` is a `MiniMax` engine.
 #[must_use]
 pub fn is_minimax_model(model: &str) -> bool {
     model.to_ascii_lowercase().contains("minimax")
@@ -602,7 +602,7 @@ pub fn is_irodori_family(model_family: &str, model: &str) -> bool {
     lower.contains("irodori-tts") || lower.contains("irodori_tts")
 }
 
-/// VOICEVOX / AivisSpeech local engines.
+/// VOICEVOX / `AivisSpeech` local engines.
 #[must_use]
 pub fn is_voicevox_family(provider: &str) -> bool {
     let lower = provider.to_ascii_lowercase();
@@ -1276,7 +1276,7 @@ pub fn resolve_tts_config(tts: &TtsConfig) -> ResolvedTts {
 pub enum TtsResponseKind {
     /// Raw audio bytes in the response body.
     Binary,
-    /// OpenAI chat-completions JSON with `choices[0].message.audio.data`.
+    /// `OpenAI` chat-completions JSON with `choices[0].message.audio.data`.
     ChatAudioBase64,
     /// Qwen multimodal JSON with `output.audio.data` or `output.audio.url`.
     QwenAudio,
@@ -1298,7 +1298,7 @@ pub struct TtsHttpRequest {
 /// Provider-agnostic synthesis request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TtsRequest {
-    /// One POST request with a JSON body (OpenAI, Qwen, Fish).
+    /// One POST request with a JSON body (`OpenAI`, Qwen, Fish).
     Http(TtsHttpRequest),
     /// Local VOICEVOX/AivisSpeech two-step `audio_query` + `synthesis`.
     Voicevox {
@@ -1341,13 +1341,13 @@ fn json_auth_headers(api_key: &str) -> Vec<(String, String)> {
 fn normalize_openrouter_base(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("https://openrouter.ai/v1") {
-        if rest.is_empty() || rest.starts_with('/') {
-            return format!(
-                "https://openrouter.ai/api/v1{}",
-                &trimmed["https://openrouter.ai/v1".len()..]
-            );
-        }
+    if let Some(rest) = lower.strip_prefix("https://openrouter.ai/v1")
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        return format!(
+            "https://openrouter.ai/api/v1{}",
+            &trimmed["https://openrouter.ai/v1".len()..]
+        );
     }
     trimmed.to_owned()
 }
@@ -1842,10 +1842,10 @@ fn build_openai_chat_request(
 /// without network access.
 pub trait TtsBackend: Send + Sync {
     /// Synthesizes `request` and returns encoded audio bytes.
-    fn synthesize<'a>(&'a self, request: TtsRequest) -> BoxFuture<'a, Result<Vec<u8>, TtsError>>;
+    fn synthesize(&self, request: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>>;
 }
 
-/// `reqwest`-backed TTS transport implementing OpenAI, Qwen, Fish, and
+/// `reqwest`-backed TTS transport implementing `OpenAI`, Qwen, Fish, and
 /// VOICEVOX/AivisSpeech requests.
 #[derive(Debug, Clone)]
 pub struct HttpTtsBackend {
@@ -2186,7 +2186,7 @@ impl HttpTtsBackend {
 }
 
 impl TtsBackend for HttpTtsBackend {
-    fn synthesize<'a>(&'a self, request: TtsRequest) -> BoxFuture<'a, Result<Vec<u8>, TtsError>> {
+    fn synthesize(&self, request: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>> {
         Box::pin(async move { self.synthesize_inner(request).await })
     }
 }

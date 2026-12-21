@@ -13,7 +13,7 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Wire-protocol family used by a chat provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
-    /// OpenAI Chat Completions-compatible endpoint (`OpenAI`, `OpenRouter`,
+    /// `OpenAI` Chat Completions-compatible endpoint (`OpenAI`, `OpenRouter`,
     /// LM Studio, vLLM, and most cloud gateways).
     #[serde(rename = "openai-compatible")]
     OpenAiCompatible,

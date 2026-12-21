@@ -632,7 +632,7 @@ impl NsfwState {
     /// the variant on, `Some(false)` off, `None` leaves it unchanged.
     pub fn on_turn(&mut self, flag: Option<bool>) {
         if let Some(on) = flag {
-            self.apply(on)
+            self.apply(on);
         }
     }
 

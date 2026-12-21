@@ -428,8 +428,7 @@ impl LlmClient {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+            .map_or_default(ToOwned::to_owned);
         let text = match read_body_text(response, cancel).await {
             Ok(text) => text,
             Err(LlmError::Cancelled) => {
@@ -478,8 +477,7 @@ impl LlmClient {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned)
-            .unwrap_or_default();
+            .map_or_default(ToOwned::to_owned);
         if STREAM_FALLBACK_STATUSES.contains(&status.as_u16()) {
             trace.finish_text(status.as_u16(), &content_type, "<fallback to non-stream>");
             // Streaming rejected: retry as a plain completion (legacy
@@ -556,7 +554,7 @@ impl LlmClient {
         loop {
             let chunk = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(LlmError::Cancelled),
+                () = cancel.cancelled() => return Err(LlmError::Cancelled),
                 next = stream.next() => next,
             };
             let Some(chunk) = chunk else {
@@ -649,7 +647,7 @@ impl LlmClient {
         let pending = builder.json(body).send();
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
+            () = cancel.cancelled() => {
                 trace.finish_cancelled();
                 Err(LlmError::Cancelled)
             }
@@ -1238,16 +1236,14 @@ fn provider_error_message(value: &Value) -> Option<String> {
 fn http_error(status: u16, body: &str) -> LlmError {
     let message = serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|value| provider_error_message(&value))
-        .map(|msg| crate::diag::summarize_message(&msg))
-        .unwrap_or_else(|| {
+        .and_then(|value| provider_error_message(&value)).map_or_else(|| {
             let snippet = crate::diag::lean_http_message(body);
             if snippet.is_empty() {
                 format!("HTTP {status}")
             } else {
                 format!("HTTP {status}: {snippet}")
             }
-        });
+        }, |msg| crate::diag::summarize_message(&msg));
     LlmError::Http { status, message }
 }
 
@@ -1269,7 +1265,7 @@ async fn read_body_text(
     let pending = response.text();
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err(LlmError::Cancelled),
+        () = cancel.cancelled() => Err(LlmError::Cancelled),
         result = pending => result.map_err(|error| transport_error(&error)),
     }
 }

@@ -279,16 +279,19 @@ impl RyzaAudio {
     }
 
     /// Instantaneous normalized microphone input level (`0.0..=1.0`).
+    #[must_use]
     pub fn mic_level() -> f32 {
         shared_mic_meter().rms()
     }
 
     /// Whether the Voice bus is currently playing speech (used by echo gating).
+    #[must_use]
     pub fn is_voice_speaking() -> bool {
         shared_voice_speaking().load(Ordering::Relaxed)
     }
 
     /// Instantaneous Voice-bus lip-sync level (`0.0..=1.0`).
+    #[must_use]
     pub fn lip_sync_level() -> f32 {
         shared_lip_sync_bus().effective_rms()
     }

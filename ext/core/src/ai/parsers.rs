@@ -522,7 +522,7 @@ fn strip_trailing_commas(raw: &str) -> String {
             while look.peek().is_some_and(|next| next.is_whitespace()) {
                 let _ = look.next();
             }
-            if matches!(look.peek().copied(), Some('}') | Some(']')) {
+            if matches!(look.peek().copied(), Some('}' | ']')) {
                 continue;
             }
         }

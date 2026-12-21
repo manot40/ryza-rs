@@ -826,7 +826,7 @@ fn canonical_stage_name(hierarchy: &WorldHierarchy, stage_id: &str) -> Option<St
 /// Recomputes the snapshots derived from several stores (shell, game, config)
 /// and publishes them.
 pub(crate) fn publish_derived() {
-    let settings = global::<Settings>().with(|value| value.clone());
+    let settings = global::<Settings>().with(std::clone::Clone::clone);
     let location = world_hierarchy()
         .and_then(|hierarchy| stage_location(hierarchy, &settings.state.stage))
         .unwrap_or_default();
@@ -862,7 +862,7 @@ pub(crate) fn publish_derived() {
 /// then commits the copy to the live signal and republishes the derived
 /// snapshots, so a failed write leaves memory and disk unchanged.
 fn update_settings(edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
-    let mut next = global::<Settings>().with(|value| value.clone());
+    let mut next = global::<Settings>().with(std::clone::Clone::clone);
     edit(&mut next);
     store()
         .save("config", &next)
@@ -997,16 +997,16 @@ pub(crate) fn publish_snapshot(snapshot: &SaveSnapshot) {
 
 pub(crate) fn snapshot_all() -> SaveSnapshot {
     SaveSnapshot {
-        settings: global::<Settings>().with(|value| value.clone()),
-        game: global::<GameState>().with(|value| value.clone()),
-        quests: global::<QuestState>().with(|value| value.clone()),
-        memory: global::<MemoryState>().with(|value| value.clone()),
-        longmem: global::<LongMemState>().with(|value| value.clone()),
-        session: global::<SessionState>().with(|value| value.clone()),
-        alarms: global::<AlarmState>().with(|value| value.clone()),
-        daily: global::<DailyState>().with(|value| value.clone()),
-        welcome: global::<WelcomeState>().with(|value| value.clone()),
-        onboarding: global::<OnboardingState>().with(|value| value.clone()),
+        settings: global::<Settings>().with(std::clone::Clone::clone),
+        game: global::<GameState>().with(std::clone::Clone::clone),
+        quests: global::<QuestState>().with(std::clone::Clone::clone),
+        memory: global::<MemoryState>().with(std::clone::Clone::clone),
+        longmem: global::<LongMemState>().with(std::clone::Clone::clone),
+        session: global::<SessionState>().with(std::clone::Clone::clone),
+        alarms: global::<AlarmState>().with(std::clone::Clone::clone),
+        daily: global::<DailyState>().with(std::clone::Clone::clone),
+        welcome: global::<WelcomeState>().with(std::clone::Clone::clone),
+        onboarding: global::<OnboardingState>().with(std::clone::Clone::clone),
         nsfw: global::<NsfwState>().with(|value| *value),
     }
 }
@@ -1157,8 +1157,7 @@ fn load_snapshot(store: &JsonStore) -> SaveSnapshot {
 pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// Per-runtime "stores are loaded" marker. `global::<T>()` signals live in the
@@ -1201,6 +1200,7 @@ pub struct RyzaCore;
 #[module]
 impl RyzaCore {
     /// Crate version string.
+    #[must_use]
     pub fn version() -> String {
         env!("CARGO_PKG_VERSION").to_owned()
     }

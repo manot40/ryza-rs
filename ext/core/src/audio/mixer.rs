@@ -1031,19 +1031,6 @@ fn create_mixer_with_shared(
     (control, consumer, core)
 }
 
-#[cfg(test)]
-fn create_mixer(
-    sample_rate: u32,
-    channels: u16,
-) -> (Arc<MixerControl>, HeapCons<MixerCommand>, MixerCore) {
-    create_mixer_with_shared(
-        sample_rate,
-        channels,
-        LipSyncBus::new(),
-        Arc::new(AtomicBool::new(false)),
-    )
-}
-
 fn build_stream<T>(
     device: &cpal::Device,
     config: &StreamConfig,
