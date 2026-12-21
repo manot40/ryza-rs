@@ -7,6 +7,15 @@
   "appearance": "dark",
   "theme": "theme.json",
   "rust": ["ext/core", "ext/avatar"],
+  "icon": {
+    "linux": "icons/standalone.png",
+    "macos": "icons/standalone.png",
+    "windows": "icons/standalone.png",
+    "android": {
+      "foreground": "icons/foreground.png",
+      "background": "icons/background.png"
+    }
+  },
   "resolve": {
     "alias": {
       "cn": "./node_modules/cn/dist/index.js"
@@ -18,7 +27,8 @@
     "minSize": { "width": 390, "height": 704 }
   },
   "android": {
-    "targetSdk": 35,
+    "minSdk": 30,
+    "targetSdk": 36,
     "usesCleartextTraffic": true,
     "allowBackup": false,
     "permissions": ["INTERNET", "RECORD_AUDIO"]
