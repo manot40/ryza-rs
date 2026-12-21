@@ -1,8 +1,7 @@
 //! `cargo xtask migrate-locales --from ./legacy`
 //!
 //! Converts legacy `.po` catalogs into committed `locales/*.yml`
-//! (`rust-i18n` dot keys, `%{pN}` placeholders), plus
-//! `.assets/data/game-content.json` for the RPG strings.
+//! (`rust-i18n` dot keys, `%{pN}` placeholders).
 //!
 //! Keys are derived from the English catalog (`<source-stem>.<slug>`,
 //! collisions suffixed in order) so every locale shares them; plurals
@@ -352,8 +351,6 @@ fn emit_yaml(node: &BTreeMap<String, YamlNode>, indent: usize, out: &mut String)
 struct LocaleCatalog {
     /// flat key -> converted text
     flat: BTreeMap<String, String>,
-    /// msgid -> raw translated text (for game-content extraction)
-    raw_by_msgid: HashMap<String, String>,
 }
 
 fn build_catalog(
@@ -365,7 +362,6 @@ fn build_catalog(
     let by_msgid: HashMap<String, &PoEntry> =
         entries.iter().map(|e| (e.msgid.clone(), e)).collect();
     let mut flat = BTreeMap::new();
-    let mut raw_by_msgid = HashMap::new();
     for en_entry in en_entries {
         let Some(translated) = by_msgid.get(&en_entry.msgid) else {
             bail!("locale {locale}: missing msgid {:?}", en_entry.msgid);
@@ -392,7 +388,6 @@ fn build_catalog(
                 format!("{base_key}_one"),
                 convert_placeholders(forms.first().map_or("", String::as_str)),
             );
-            raw_by_msgid.insert(en_entry.msgid.clone(), translated.msgstr.clone());
         } else {
             // Untranslated: fall back to source text.
             let text = if translated.msgstr.trim().is_empty() {
@@ -401,14 +396,13 @@ fn build_catalog(
                 translated.msgstr.clone()
             };
             flat.insert(base_key.clone(), convert_placeholders(&text));
-            raw_by_msgid.insert(en_entry.msgid.clone(), text);
         }
     }
     let _ = en_entries
         .iter()
         .map(PoEntry::key_forms)
         .collect::<Vec<_>>();
-    Ok(LocaleCatalog { flat, raw_by_msgid })
+    Ok(LocaleCatalog { flat })
 }
 
 fn check_parity(catalogs: &BTreeMap<&str, LocaleCatalog>) -> Result<()> {
@@ -459,7 +453,7 @@ fn check_parity(catalogs: &BTreeMap<&str, LocaleCatalog>) -> Result<()> {
     }
 }
 
-pub fn run(legacy: &Path, out_dir: &Path, game_content_out: &Path) -> Result<()> {
+pub fn run(legacy: &Path, out_dir: &Path) -> Result<()> {
     let locales_dir = legacy.join("src/locales");
     let mut parsed: BTreeMap<&str, Vec<PoEntry>> = BTreeMap::new();
     for locale in LOCALES {
@@ -501,33 +495,6 @@ pub fn run(legacy: &Path, out_dir: &Path, game_content_out: &Path) -> Result<()>
             catalogs[locale].flat.len()
         );
     }
-
-    let mut game_content: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
-    for locale in LOCALES {
-        let mut per_locale: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
-        for entry in &en_entries {
-            let from_game_content = entry
-                .sources
-                .iter()
-                .any(|source| source.ends_with("game-content.svelte.ts"));
-            if from_game_content && let Some(text) = catalogs[locale].raw_by_msgid.get(&entry.msgid)
-            {
-                per_locale.insert(entry.msgid.clone(), serde_json::Value::String(text.clone()));
-            }
-        }
-        game_content.insert(locale.to_owned(), serde_json::Value::Object(per_locale));
-    }
-    if let Some(parent) = game_content_out.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    let json = serde_json::to_string_pretty(&serde_json::Value::Object(game_content))
-        .context("serialize game-content")?;
-    std::fs::write(game_content_out, json)
-        .with_context(|| format!("write {}", game_content_out.display()))?;
-    println!(
-        "migrate-locales: game-content -> {}",
-        game_content_out.display()
-    );
     Ok(())
 }
 

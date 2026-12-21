@@ -23,8 +23,8 @@ export function plural(baseKey: string, count: number, params?: Record<string, s
 
 /**
  * Localized RPG string (item/quest/NPC names) by English source text,
- * backed by `ryzaCore.getGameContent()` over
- * `.assets/data/game-content.json`, falling back to the source text.
+ * backed by `RyzaCore.getGameContent()` over the `gamecontent` section of
+ * `locales/*.yml`, falling back to the source text.
  */
 export async function gameContent(locale: string, msgid: string): Promise<string> {
   try {
