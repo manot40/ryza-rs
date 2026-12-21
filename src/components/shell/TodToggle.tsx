@@ -23,8 +23,8 @@ export function TodToggle(props: { class?: string; style?: StyleProp<ViewStyle>;
   const tod = () => timeOfDayCode(shell().tod);
   return (
     <Button
-      variant="outline"
       size="sm"
+      variant="toggle"
       testID="tod-toggle"
       class={props.class}
       style={props.style}

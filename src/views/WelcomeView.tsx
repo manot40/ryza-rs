@@ -6,6 +6,7 @@ import { Text, View } from 'nsh';
 import { RyzaRpg, type WelcomeBoard } from 'core';
 import { t } from '../i18n';
 import { game, welcome } from '../state/game-loop';
+import { openCostumes } from '../components/shell/hud';
 import { closeView, setView, showOverlay, type AppView } from '../state/views';
 import { triggerConfetti } from '../state/fx';
 import { liveQuery } from '../state/live-query';
@@ -35,11 +36,12 @@ function activityLabel(activity: string): string {
   }
 }
 
-const MILESTONES: Record<string, { label: () => string; view: AppView | null }> = {
+/** Where a milestone's shortcut goes: a view sheet, the studio's costume tab, or just back to the stage. */
+const MILESTONES: Record<string, { label: () => string; view: AppView | null; open?: () => void }> = {
   talk: { label: () => t('welcomeview.first_conversation'), view: null },
   map: { label: () => t('gamecontent.explore_the_island'), view: 'world' },
   alarm: { label: () => t('welcomeview.set_an_alarm'), view: 'alarm' },
-  skin: { label: () => t('welcomeview.wardrobe_costumes'), view: 'skin' },
+  skin: { label: () => t('welcomeview.wardrobe_costumes'), view: null, open: openCostumes },
   quest: { label: () => t('welcomeview.first_quest'), view: 'quest' },
 };
 
@@ -151,8 +153,9 @@ export function WelcomeView() {
                   size="sm"
                   variant="outline"
                   onPress={() => {
-                    const target = MILESTONES[milestone().id]?.view ?? null;
-                    if (target) setView(target);
+                    const target = MILESTONES[milestone().id];
+                    if (target?.open) target.open();
+                    else if (target?.view) setView(target.view);
                     else closeView();
                   }}>
                   <Text class="text-xs">{t('welcomeview.go')}</Text>

@@ -1,9 +1,19 @@
-// Hide-HUD ("photo mode") motion state. One `AnimatedValue` drives every HUD
-// layer's slide/fade on the UI thread (no per-frame JS crossings), and a second
-// value fades the "tap anywhere" pill in after the layers leave. Animations
-// finish and leave the values at rest, so the engine goes quiet while idle.
-import { batch, createAnimatedValue, platform, type AnimatedValue, type Easing, type ViewStyle } from 'nsh';
-import { hudHidden, modePopoverOpen, sidebarOpen } from '../../state/views';
+// HUD choreography: photo mode (hide HUD) and the character studio dock. Each
+// layer slides/fades on its own `AnimatedValue` on the UI thread (no per-frame
+// JS crossings). Photo mode moves the top bar, rail and dialogue box out and
+// the photo controls in; the studio swaps the dialogue box for the dock, in
+// either mode. Animations finish and leave the values at rest, so the engine
+// goes quiet while idle.
+import {
+  batch,
+  createAnimatedValue,
+  platform,
+  untracked,
+  type AnimatedValue,
+  type Easing,
+  type ViewStyle,
+} from 'nsh';
+import { closeView, hudHidden, modePopoverOpen, sidebarOpen, studioOpen, studioTab } from '../../state/views';
 
 /**
  * Frosted glass style for HUD chips (`backdrop-blur-md`). Disabled on Android
@@ -12,6 +22,10 @@ import { hudHidden, modePopoverOpen, sidebarOpen } from '../../state/views';
  */
 export const HUD_GLASS: ViewStyle | undefined =
   platform.os === 'android' ? undefined : { backdropFilter: 'blur(12px)' };
+
+/** Bottom vignette scrim shared by the dialogue box and the studio dock (the mockup's `.vignette-scrim`). */
+export const HUD_VIGNETTE =
+  'linear-gradient(to top, rgba(5, 5, 15, 0.9) 0%, rgba(5, 10, 20, 0.8) 30%, rgba(5, 15, 20, 0.5) 70%, rgba(9, 10, 20, 0) 90%)';
 
 export const SAFE_OFFSET = Object.freeze({
   TOP:
@@ -22,65 +36,129 @@ export const SAFE_OFFSET = Object.freeze({
       : 'pb-[calc(env(safe-area-inset-bottom)+12px)]',
 });
 
-/** 0 = HUD shown, 1 = HUD hidden; every HUD layer's slide/fade reads it (no per-frame JS). */
+/** 0 = top bar and rail shown, 1 = hidden (photo mode). */
 export const hudMotion: AnimatedValue = createAnimatedValue(0);
-/** The "tap anywhere" pill's entrance, 0 → 1, started 150 ms after the HUD leaves. */
-export const pillMotion: AnimatedValue = createAnimatedValue(0);
+/** 0 = dialogue box shown, 1 = moved out (photo mode or the studio dock). */
+export const dialogueMotion: AnimatedValue = createAnimatedValue(0);
+/** 0 = studio dock out, 1 = in. */
+export const studioMotion: AnimatedValue = createAnimatedValue(0);
+/** 0 = photo controls out, 1 = in (they follow the HUD out after a short delay). */
+export const photoMotion: AnimatedValue = createAnimatedValue(0);
 /** The mockup's `cubic-bezier(0.22, 1, 0.36, 1)`. */
 export const HUD_EASING: Easing = [0.22, 1, 0.36, 1];
 export const HUD_DURATION_MS = 350;
 
-/** Hides the HUD: closes the sidebar and mode popover, slides layers out, then shows the pill. */
+/** Moves every layer toward the state the signals describe. */
+function syncHudMotion(): void {
+  const hidden = untracked(hudHidden);
+  const studio = untracked(studioOpen);
+  const timing = { duration: HUD_DURATION_MS, easing: HUD_EASING };
+  void hudMotion.timing(hidden ? 1 : 0, timing);
+  void dialogueMotion.timing(hidden || studio ? 1 : 0, timing);
+  void studioMotion.timing(studio ? 1 : 0, timing);
+  void photoMotion.timing(
+    hidden ? 1 : 0,
+    hidden ? { duration: 300, easing: HUD_EASING, delay: 150 } : { duration: 250 }
+  );
+}
+
+/** Hides the HUD (photo mode): closes the sidebar and mode popover; the studio dock stays as it was. */
 export function hideHud(): void {
   batch(() => {
     hudHidden.set(true);
     sidebarOpen.set(false);
     modePopoverOpen.set(false);
   });
-  void hudMotion.timing(1, { duration: HUD_DURATION_MS, easing: HUD_EASING });
-  pillMotion.set(0);
-  void pillMotion.timing(1, {
-    duration: 300,
-    easing: HUD_EASING,
-    delay: 150,
-  });
+  syncHudMotion();
 }
 
-/** Restores the HUD with the reverse transition. */
+/** Restores the whole HUD, closing the studio dock with it. */
 export function showHud(): void {
-  void pillMotion.timing(0, { duration: 250 });
-  void hudMotion.timing(0, { duration: HUD_DURATION_MS, easing: HUD_EASING });
-  hudHidden.set(false);
+  batch(() => {
+    hudHidden.set(false);
+    studioOpen.set(false);
+  });
+  syncHudMotion();
+}
+
+/** Opens or closes the studio dock, which takes the dialogue box's place. */
+export function setStudioOpen(open: boolean): void {
+  batch(() => {
+    studioOpen.set(open);
+    if (open) modePopoverOpen.set(false);
+  });
+  syncHudMotion();
+}
+
+/** Opens the studio dock on its costume tab, clearing the sidebar and any view sheet out of the way. */
+export function openCostumes(): void {
+  batch(() => {
+    studioTab.set('costume');
+    sidebarOpen.set(false);
+    closeView();
+  });
+  setStudioOpen(true);
+}
+
+/** Flips the studio dock. */
+export function toggleStudio(): void {
+  setStudioOpen(!untracked(studioOpen));
+}
+
+/** Closes the studio dock. */
+export function closeStudio(): void {
+  setStudioOpen(false);
 }
 
 /** A hidden layer takes no taps (they reach the stage); a shown one passes its empty space through. */
-function layerPointerEvents(): ViewStyle['pointerEvents'] {
-  return hudHidden() ? 'none' : 'box-none';
+function pointerEventsWhen(shown: boolean): ViewStyle['pointerEvents'] {
+  return shown ? 'box-none' : 'none';
+}
+
+/** Slides `value` (0 → 1) out by `[dx, dy]` and fades it. */
+function slideOut(value: AnimatedValue, dx: number, dy: number): ViewStyle {
+  return {
+    translate: [
+      dx === 0 ? 0 : value.interpolate({ inputRange: [0, 1], outputRange: [0, dx] }),
+      dy === 0 ? 0 : value.interpolate({ inputRange: [0, 1], outputRange: [0, dy] }),
+    ],
+    opacity: value.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+  };
 }
 
 /** Style for the top bar: slides up 80 pt and fades (reactive: read it in a binding). */
 export function hudTopStyle(): ViewStyle {
-  return {
-    pointerEvents: layerPointerEvents(),
-    translate: [0, hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, -80] })],
-    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
-  };
+  return { pointerEvents: pointerEventsWhen(!hudHidden()), ...slideOut(hudMotion, 0, -80) };
 }
 
 /** Style for the rail: slides right 80 pt and fades (reactive: read it in a binding). */
 export function hudRailStyle(): ViewStyle {
-  return {
-    pointerEvents: layerPointerEvents(),
-    translate: [hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 80] }), 0],
-    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
-  };
+  return { pointerEvents: pointerEventsWhen(!hudHidden()), ...slideOut(hudMotion, 80, 0) };
 }
 
 /** Style for the dialogue box: slides down 320 pt and fades (reactive: read it in a binding). */
 export function hudBottomStyle(): ViewStyle {
   return {
-    pointerEvents: layerPointerEvents(),
-    translate: [0, hudMotion.interpolate({ inputRange: [0, 1], outputRange: [0, 320] })],
-    opacity: hudMotion.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+    pointerEvents: pointerEventsWhen(!hudHidden() && !studioOpen()),
+    ...slideOut(dialogueMotion, 0, 320),
+  };
+}
+
+/** Style for the studio dock: rises 240 pt (its costume tab is the tallest) and fades in (reactive: read it in a binding). */
+export function studioDockStyle(): ViewStyle {
+  return {
+    pointerEvents: pointerEventsWhen(studioOpen()),
+    translate: [0, studioMotion.interpolate({ inputRange: [0, 1], outputRange: [240, 0] })],
+    opacity: studioMotion,
+  };
+}
+
+/** Style for the photo controls: drop 16 pt, grow from 92 % and fade in (reactive: read it in a binding). */
+export function photoControlsStyle(): ViewStyle {
+  return {
+    pointerEvents: pointerEventsWhen(hudHidden()),
+    translate: [0, photoMotion.interpolate({ inputRange: [0, 1], outputRange: [-16, 0] })],
+    scale: photoMotion.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }),
+    opacity: photoMotion,
   };
 }

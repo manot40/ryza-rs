@@ -537,6 +537,10 @@ test('sending a message streams the whole reply with reasoning and rewards', asy
     await waitSettled(app);
     await app.waitFor('id:send-message');
     expect(replyTextHas(app, 'Hello **there**, traveler!')).toBe(true);
+    // The reply area hugs a one-line reply: it is at most three lines tall, not fixed.
+    const area = app.layout('id:reply-scroll');
+    expect(area?.height ?? 0).toBeGreaterThan(0);
+    expect(area?.height ?? 99).toBeLessThan(40);
     await app.press('id:reasoning-toggle');
     await app.waitFor('id:reasoning-text');
     expect(app.texts()).toContain('Considering apples');
@@ -678,7 +682,7 @@ test('a turn keeps streaming after switching away and is in history on return', 
         ?.slice('history='.length) ?? '-1'
     );
     await send(app, `leave mid-turn ${Date.now()}`);
-    await app.press('id:rail-quest');
+    await app.host.send('probe-open-quest');
     await app.waitFor('id:view-quest');
     // The view sheet is modal over the probe column, so the stream arrives as a
     // `host` event while the dialogue box stays mounted underneath.

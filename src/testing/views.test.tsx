@@ -69,7 +69,7 @@ async function closeViewSheet(app: App): Promise<void> {
 test('every ported route renders in the shell over a single avatar stage', async () => {
   await withSeed(async (app) => {
     await app.waitFor('text:stage-mounts:1');
-    for (const view of ['world', 'quest', 'chara', 'skin', 'daily', 'welcome', 'memory', 'alarm']) {
+    for (const view of ['world', 'quest', 'daily', 'welcome', 'memory', 'alarm']) {
       await app.host.send('probe-go', view);
       await app.waitFor(`id:view-${view}`);
     }
@@ -280,20 +280,22 @@ test('an invalid alarm time is refused with a toast', async () => {
   });
 });
 
-test('the chara view drives posture, rim, expression and camera on the shared stage', async () => {
+test('the studio dock drives posture, rim, expression, motion and camera reset on the shared stage', async () => {
   await withSeed(async (app) => {
-    await app.press('id:go-chara');
-    await app.waitFor('id:view-chara');
-    await app.press('id:posture-sitting');
-    await app.waitUntil(() => probe(app).posture === 'posture_sitting');
-    await app.press('id:chara-rim');
-    await app.waitUntil(() => probe(app).rim === 'false');
+    // Wide, so the centered dock clears the probe column on the right.
+    await app.setViewport(1400, 800);
+    await app.host.send('probe-studio');
     await app.press('id:emotion-happy');
     await app.waitUntil(() => probe(app).emotion === 'happy');
-    await app.press('id:chara-zoom-in');
-    await app.press('id:chara-pan-left');
+    await app.press('id:studio-posture');
+    await app.waitUntil(() => probe(app).posture === 'posture_sitting');
+    await app.press('id:studio-tab-display');
+    await app.press('id:studio-rim');
+    await app.waitUntil(() => probe(app).rim === 'false');
+    expect(app.enabled('id:studio-nsfw')).toBe(false);
+    await app.press('id:studio-tab-motion');
     await app.press('id:motion-1');
-    expect(app.enabled('id:chara-nsfw')).toBe(false);
+    await app.press('id:studio-reset');
     // `nsh-testing 0.10.1`'s `app.nativeEvent` only accepts `nativeComponent`, not `gpuView`.
     await app.host.send('probe-variant-miss');
     await app.waitFor('text:This outfit has no alternate texture.');
@@ -301,16 +303,37 @@ test('the chara view drives posture, rim, expression and camera on the shared st
   });
 });
 
-test('the skin view equips a built-in outfit', async () => {
+test('the costume tab equips a built-in outfit', async () => {
   await withSeed(async (app) => {
-    await app.press('id:go-skin');
+    // Wide, so the centered dock clears the probe column on the right.
+    await app.setViewport(1400, 800);
+    await app.host.send('probe-costumes');
+    await app.waitUntil(() => probe(app).studio === 'true' && probe(app).tab === 'costume');
     await app.waitFor('id:outfit-crf_skn_002_0002');
-    await app.press('id:wear-crf_skn_002_0002');
+    expect(app.accessibility('id:outfit-crf_skn_002_0001')?.selected).toBe(true);
+    const worn = app.layout('id:outfit-crf_skn_002_0001');
+    const other = app.layout('id:outfit-crf_skn_002_0002');
+    // The worn card shows a status line but is no taller than the others.
+    expect(worn?.height).toBe(other?.height);
+    await app.press('id:outfit-crf_skn_002_0002');
     await app.waitUntil(() => probe(app).skin === 'crf_skn_002_0002');
-    await closeViewSheet(app);
+    await app.waitFor('id:outfit-crf_skn_002_0002 >> text:Equipped');
+    expect(app.accessibility('id:outfit-crf_skn_002_0002')?.selected).toBe(true);
+    expect(app.accessibility('id:outfit-crf_skn_002_0001')?.selected).toBe(false);
     await app.press('id:go-welcome');
     await app.waitFor('id:milestone-skin');
     expect(app.shows('id:milestone-go-skin')).toBe(false);
+  });
+});
+
+test("the welcome milestone's Go opens the costume tab and leaves the sheet", async () => {
+  await withSeed(async (app) => {
+    await app.setViewport(1400, 800);
+    await app.press('id:go-welcome');
+    await app.waitFor('id:milestone-go-skin');
+    await app.press('id:milestone-go-skin');
+    await app.waitUntil(() => probe(app).studio === 'true' && probe(app).tab === 'costume');
+    await app.waitUntil(() => !app.shows('id:view-sheet'), { timeout: 8000 });
   });
 });
 
@@ -405,22 +428,22 @@ function crfArchive(base: string): Uint8Array {
   ]);
 }
 
-test('the skin view imports, equips and deletes a .crf outfit whose id ends in _01', async () => {
+test('the costume tab imports, equips and deletes a .crf outfit whose id ends in _01', async () => {
   await withSeed(
     async (app) => {
       try {
         app.onPick(() => [
           { name: 'crf_custom_01.crf', type: 'application/zip', data: crfArchive('crf_custom_01') },
         ]);
-        await app.press('id:go-skin');
-        await app.waitFor('id:view-skin');
+        await app.host.send('probe-costumes');
+        await app.waitFor('id:import-crf');
         expect(probe(app).skin).toBe('crf_skn_002_0001');
         await app.press('id:import-crf');
         await app.waitFor('id:outfit-crf_custom_01', { timeout: 8000 });
         // Import equips it: the `_01` suffix stays (it is not a posture rig).
         await app.waitUntil(() => probe(app).skin === 'crf_custom_01');
         await app.waitFor('id:outfit-crf_custom_01 >> text:Equipped');
-        expect(app.enabled('id:wear-crf_custom_01')).toBe(false);
+        expect(app.accessibility('id:outfit-crf_custom_01')?.selected).toBe(true);
 
         await app.press('id:delete-crf-crf_custom_01');
         await app.waitFor('id:confirm-accept');
@@ -430,14 +453,12 @@ test('the skin view imports, equips and deletes a .crf outfit whose id ends in _
         await app.waitUntil(() => probe(app).skin.startsWith('crf_skn_'));
         expect(probe(app).skin).not.toBe('crf_custom_01');
       } finally {
-        await closeViewSheet(app);
         await app.press('id:probe-remove-crf');
         await app.waitFor('text:crf-removed:yes');
       }
-      // Tall enough that the imported section clears the mobile tab bar.
     },
-    600,
-    1400
+    1400,
+    800
   );
 });
 
@@ -465,15 +486,15 @@ test('views open in a bottom sheet on narrow and a right sheet on wide', async (
 
 test('the view sheet switches side across the breakpoint and keeps its view', async () => {
   await withSeed(async (app) => {
-    await app.press('id:go-chara');
-    await app.waitFor('id:view-chara');
-    const narrow = app.layout('id:view-chara');
+    await app.press('id:go-quest');
+    await app.waitFor('id:view-quest');
+    const narrow = app.layout('id:view-quest');
     expect(narrow).not.toBeNull();
     expect(narrow?.x ?? 999).toBeLessThan(50);
 
     await app.setViewport(1400, 800);
-    await app.waitUntil(() => (app.layout('id:view-chara')?.x ?? 0) > 1400 - 480);
-    expect(app.shows('id:view-chara')).toBe(true);
+    await app.waitUntil(() => (app.layout('id:view-quest')?.x ?? 0) > 1400 - 480);
+    expect(app.shows('id:view-quest')).toBe(true);
   });
 });
 

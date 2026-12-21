@@ -5,7 +5,6 @@
 import { effect, platform, View } from 'nsh';
 import { BackHandler } from 'nsh/mobile';
 import { RyzaAudio, RyzaRpg } from 'core';
-import { announceVariantMiss } from '../../views/CharaView';
 import { AvatarStage } from '../AvatarStage';
 import { config, shell, timeOfDayCode } from '../../state/game-loop';
 import {
@@ -19,16 +18,18 @@ import {
   hudHidden,
   modePopoverOpen,
   sidebarOpen,
+  studioOpen,
 } from '../../state/views';
 import { stage } from '../../state/stage-handle';
 import { ChatLog } from '../talk/ChatLog';
 import { DialogueBox } from '../talk/DialogueBox';
 import { ConfirmOverlay } from '../overlays/ConfirmOverlay';
 import { OverlayHost } from '../overlays/OverlayHost';
-import { HUD_GLASS, hudBottomStyle, showHud } from './hud';
-import { PhotoModePill } from './PhotoModePill';
+import { closeStudio, HUD_GLASS, hudBottomStyle, showHud } from './hud';
+import { PhotoControls } from './PhotoControls';
 import { QuickSheetHost } from './QuickSheetHost';
 import { Sidebar } from './Sidebar';
+import { announceVariantMiss, StudioDock } from './StudioDock';
 import { TopLayerFx } from './TopLayer';
 import { TopBar } from './TopBar';
 import { RailMenu } from './RailMenu';
@@ -53,6 +54,7 @@ const BACK_STACK: readonly { open: () => boolean; close: () => void }[] = [
   { open: () => activeSheet() !== null, close: closeSheet },
   { open: () => activeView() !== null, close: closeView },
   { open: sidebarOpen, close: () => sidebarOpen.set(false) },
+  { open: studioOpen, close: closeStudio },
   { open: hudHidden, close: showHud },
 ];
 
@@ -117,13 +119,16 @@ export function AppShell() {
         <RailMenu />
         {/* Empty stage surface above the dialogue box: taps pass through. */}
         <View class="flex-1" style={PASS_THROUGH} />
-        <View style={hudBottomStyle()}>
+        {/* The studio dock takes its place while open; screen readers skip it then. */}
+        <View
+          style={hudBottomStyle()}
+          accessibilityElementsHidden={studioOpen()}
+          importantForAccessibility={studioOpen() ? 'no-hide-descendants' : 'auto'}>
           <DialogueBox />
         </View>
       </View>
-      <If when={hudHidden()}>
-        <PhotoModePill />
-      </If>
+      <StudioDock />
+      <PhotoControls />
       <ViewSheetHost />
       <QuickSheetHost />
       <Sidebar />

@@ -23,47 +23,62 @@ test('choosing a sidebar entry opens its view and closes the sidebar', async () 
   await app.waitUntil(() => !app.shows('id:sidebar'));
 });
 
-test('the sidebar opens inventory and language quick sheets', async () => {
+test('the gold chip opens the inventory sheet and the sidebar no longer lists quick sheets', async () => {
   const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
-  await app.waitFor('id:open-sidebar');
-  await app.press('id:open-sidebar');
-  await app.waitFor('id:sidebar');
-  await app.press('id:sidebar-inv');
+  await app.waitFor('id:gold-chip');
+  await app.press('id:gold-chip');
   await app.waitFor('id:sheet-inventory');
   await app.drag('id:quick-sheet', { y: 500 });
   await app.waitUntil(() => !app.shows('id:sheet-inventory'));
 
   await app.press('id:open-sidebar');
   await app.waitFor('id:sidebar');
-  await app.press('id:sidebar-lang');
-  await app.waitFor('id:sheet-language');
+  expect(app.count('id:sidebar >> id:sidebar-inv')).toBe(0);
+  expect(app.count('id:sidebar >> id:sidebar-lang')).toBe(0);
 });
 
-test('the rail opens missions and character', async () => {
+test('the rail opens missions and toggles the studio dock in place of the dialogue box', async () => {
   const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
   await app.waitFor('id:rail-quest');
   await app.waitFor('id:rail-hide-hud');
-  expect(app.shows('id:rail-settings')).toBe(false);
+  await app.waitFor('id:rail-settings');
   await app.press('id:rail-quest');
   await app.waitFor('id:view-quest');
   await app.back();
   await app.waitUntil(() => !app.shows('id:view-sheet'));
-  await app.press('id:rail-chara');
-  await app.waitFor('id:view-chara');
+
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  expect(app.accessibility('id:rail-studio')?.selected).toBe(true);
+  // Hovering the on toggle keeps it gold: the off state's dark wash must not win.
+  await app.hover('id:rail-studio');
+  expect(app.viewStyle('id:rail-studio')?.backgroundColor?.startsWith('#000000')).toBe(false);
+  // The dock settles: nothing keeps committing while it sits open.
+  await app.wait(500);
+  const before = app.workCounts();
+  await app.wait(500);
+  const after = app.workCounts();
+  expect(after.commits - before.commits).toBe(0);
+  expect(after.ops - before.ops).toBe(0);
+  await app.press('id:emotion-happy');
+  expect(app.accessibility('id:emotion-happy')?.selected).toBe(true);
+
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:false');
 });
 
-test('the gold chip shows only on wide and the mode chip is gone', async () => {
-  const narrow = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
-  await narrow.waitFor('id:top-bar');
-  expect(narrow.shows('id:location-chip')).toBe(true);
-  expect(narrow.shows('id:tod-toggle')).toBe(true);
-  expect(narrow.shows('id:stamina-chip')).toBe(true);
-  expect(narrow.shows('id:gold-chip')).toBe(false);
-  expect(narrow.shows('id:mode-chip')).toBe(false);
-
-  const wide = await open('./harness.tsx', { width: 1280, height: 800, platform: 'windows' });
-  await wide.waitFor('id:gold-chip');
-  expect(wide.shows('id:mode-chip')).toBe(false);
+test('the top bar shows every chip on narrow and wide, with no mode chip', async () => {
+  for (const [width, height] of [
+    [390, 844],
+    [1280, 800],
+  ] as const) {
+    const app = await open('./harness.tsx', { width, height, platform: 'windows' });
+    await app.waitFor('id:top-bar');
+    for (const id of ['location-chip', 'tod-toggle', 'stamina-chip', 'gold-chip', 'rail-hide-hud']) {
+      expect(app.shows(`id:${id}`)).toBe(true);
+    }
+    expect(app.shows('id:mode-chip')).toBe(false);
+  }
 });
 
 test('the top bar shows the Rust-owned state once it binds', async () => {
@@ -91,7 +106,9 @@ test('the avatar stage is created once across route switches and resizes', async
   await app.press('id:open-sidebar');
   await app.waitFor('id:sidebar');
   await app.press('id:sidebar-skin');
-  await app.waitFor('id:view-skin');
+  await app.waitFor('text:studio:true');
+  await app.waitUntil(() => !app.shows('id:sidebar'));
+  expect(app.shows('id:outfit-crf_skn_002_0001')).toBe(true);
   expect(app.texts()).toContain('stage-mounts:1');
 });
 
@@ -140,7 +157,7 @@ test('the persisted UI language is applied when the app starts', async () => {
   await previous.press('id:probe-lang-en');
   await previous.waitFor('text:saved-lang:en');
   await previous.press('id:open-sidebar');
-  await previous.waitFor('text:Character');
+  await previous.waitFor('text:Quests');
   await previous.back();
   await previous.waitUntil(() => !previous.shows('id:sidebar'));
   await previous.press('id:probe-lang-id');
@@ -150,8 +167,8 @@ test('the persisted UI language is applied when the app starts', async () => {
   try {
     await restarted.waitFor('id:open-sidebar');
     await restarted.press('id:open-sidebar');
-    await restarted.waitFor('text:Karakter', { timeout: 8000 });
-    expect(restarted.shows('text:Character')).toBe(false);
+    await restarted.waitFor('text:Misi', { timeout: 8000 });
+    expect(restarted.shows('text:Quests')).toBe(false);
   } finally {
     // Leave the isolated save in English for the next run.
     await restarted.back();
@@ -175,11 +192,11 @@ test('the idle shell does no work while nothing happens', async () => {
   expect(after.ops - before.ops).toBe(0);
 });
 
-test('hiding the HUD keeps the avatar tappable and the pill restores it', async () => {
+test('hiding the HUD keeps the avatar tappable and Show HUD restores it', async () => {
   const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
   await app.waitFor('id:rail-hide-hud');
   await app.press('id:rail-hide-hud');
-  await app.waitFor('id:photo-pill');
+  await app.waitFor('id:photo-show-hud');
   await app.waitFor('text:hud:true');
 
   // The choreography must end: once the hide transition settles nothing keeps
@@ -196,7 +213,7 @@ test('hiding the HUD keeps the avatar tappable and the pill restores it', async 
   expect(app.shows('id:photo-catcher')).toBe(false);
   expect(app.texts()).toContain('hud:true');
 
-  await app.press('id:photo-pill');
+  await app.press('id:photo-show-hud');
   await app.waitFor('text:hud:false');
   // A step waits for the app to go quiet, so the rail has slid back in first.
   await app.press('id:rail-quest');
@@ -207,12 +224,40 @@ test('back restores a hidden HUD before leaving', async () => {
   const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'android' });
   await app.waitFor('id:rail-hide-hud');
   await app.press('id:rail-hide-hud');
-  await app.waitFor('id:photo-pill');
   await app.waitFor('text:hud:true');
   await app.back();
-  await app.waitUntil(() => !app.shows('id:photo-pill'));
   await app.waitFor('text:hud:false');
   expect(app.quit()).toBe(false);
+});
+
+test('photo mode opens the studio dock; back closes it before restoring the HUD', async () => {
+  const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'android' });
+  await app.waitFor('id:rail-hide-hud');
+  await app.press('id:rail-hide-hud');
+  await app.waitFor('text:hud:true');
+  await app.press('id:photo-studio');
+  await app.waitFor('text:studio:true');
+  expect(app.accessibility('id:photo-studio')?.selected).toBe(true);
+  await app.press('id:studio-tab-motion');
+  await app.waitFor('id:motion-1');
+  await app.back();
+  await app.waitFor('text:studio:false');
+  expect(app.texts()).toContain('hud:true');
+  await app.back();
+  await app.waitFor('text:hud:false');
+});
+
+test('Show HUD closes an open studio dock', async () => {
+  const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
+  await app.waitFor('id:rail-studio');
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  await app.press('id:rail-hide-hud');
+  await app.waitFor('text:hud:true');
+  expect(app.texts()).toContain('studio:true');
+  await app.press('id:photo-show-hud');
+  await app.waitFor('text:hud:false');
+  await app.waitFor('text:studio:false');
 });
 
 test('hiding the HUD closes the sidebar and the mode popover', async () => {
@@ -232,9 +277,8 @@ test('hiding the HUD closes the sidebar and the mode popover', async () => {
   await app.waitFor('text:hud:true');
   await app.waitFor('text:mode-popover:false');
   await app.waitUntil(() => !app.shows('id:mode-popover'));
-  await app.press('id:photo-pill');
+  await app.press('id:photo-show-hud');
   await app.waitFor('text:hud:false');
-  await app.waitUntil(() => !app.shows('id:photo-pill'));
   expect(app.shows('id:sidebar')).toBe(false);
   expect(app.shows('id:mode-popover')).toBe(false);
   expect(app.texts()).toContain('mode-popover:false');

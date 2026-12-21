@@ -13,7 +13,7 @@ import { replayCalls } from '../components/talk/replay';
 import { talkLoop, type TalkBackend } from '../loop/talk-loop';
 import { bindCoreState, game, session } from '../state/game-loop';
 import { stage, stageMounts } from '../state/stage-handle';
-import { closeView } from '../state/views';
+import { closeView, setView } from '../state/views';
 import { toast } from '../state/toast';
 import { Button } from '../ui';
 
@@ -98,7 +98,9 @@ function streamDone() {
 }
 
 // The view sheet modal covers the probe column, so the "switch away" test
-// drives the stream and closes the sheet through `host` events.
+// drives the stream and closes the sheet through `host` events. The column
+// also sits over the right rail, so the sheet opens through one as well.
+host.on('probe-open-quest', () => setView('quest'));
 host.on('probe-stream-reply', streamReply);
 host.on('probe-stream-reply-2', streamReply2);
 host.on('probe-close-view', closeView);

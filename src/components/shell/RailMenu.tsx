@@ -1,19 +1,19 @@
-// Right-edge vertical rail: icon-only shortcuts to the most used views and
-// the hide-HUD (photo mode) toggle. Its empty space passes taps to the stage.
+// Right-edge vertical rail: icon-only shortcuts to the most used views, the
+// character studio toggle and the hide-HUD (photo mode) toggle. Its empty space passes taps to the stage.
 import { View } from 'nsh';
 import { t } from '../../i18n';
-import { RAIL_MENUS, setView } from '../../state/views';
+import { setView, studioOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { hideHud, HUD_GLASS, hudRailStyle } from './hud';
+import { HUD_GLASS, hudRailStyle, toggleStudio } from './hud';
 import { NAV } from './nav';
 
-/** Dark translucent round button shared by the rail (36 pt). */
-const RAIL_BUTTON = 'size-10 border border-white/15 bg-black/55 hover:bg-black/70 active:bg-black/70';
+const BTN_SIZE = 18;
+const BTN_CLASS = 'size-10';
 
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
 const GLASS = HUD_GLASS;
 
-/** The right-edge rail: rail views plus the hide-HUD toggle. */
+/** The right-edge rail: rail views, the studio toggle and the hide-HUD toggle. */
 export function RailMenu() {
   return (
     <View
@@ -22,27 +22,36 @@ export function RailMenu() {
       accessibilityLabel={t('shell.main_navigation')}
       class="mr-3 flex-col items-end self-end gap-2.5"
       style={hudRailStyle()}>
-      {RAIL_MENUS.map((view) => (
-        <Button
-          size="icon"
-          variant="ghost"
-          testID={`rail-${view}`}
-          accessibilityLabel={NAV[view].label()}
-          class={RAIL_BUTTON}
-          style={GLASS}
-          onPress={() => setView(view)}>
-          <Icon name={NAV[view].icon} size={18} />
-        </Button>
-      ))}
       <Button
         size="icon"
-        variant="ghost"
-        testID="rail-hide-hud"
-        accessibilityLabel={t('shell.hide_hud')}
-        class={RAIL_BUTTON}
+        variant="toggle"
+        testID="rail-quest"
+        accessibilityLabel={NAV.quest.label()}
+        class={BTN_CLASS}
         style={GLASS}
-        onPress={hideHud}>
-        <Icon name="eye-off" size={18} />
+        onPress={() => setView('quest')}>
+        <Icon name={NAV.quest.icon} size={BTN_SIZE} />
+      </Button>
+      <Button
+        size="icon"
+        variant="toggle"
+        testID="rail-studio"
+        selected={studioOpen()}
+        accessibilityLabel={t('shell.character_adjust')}
+        class={BTN_CLASS}
+        style={GLASS}
+        onPress={toggleStudio}>
+        <Icon name="cat" size={BTN_SIZE} color={studioOpen() ? 'primary-foreground' : 'foreground'} />
+      </Button>
+      <Button
+        size="icon"
+        variant="toggle"
+        testID="rail-settings"
+        accessibilityLabel={NAV.settings.label()}
+        class={BTN_CLASS}
+        style={GLASS}
+        onPress={() => setView('settings')}>
+        <Icon name={NAV.settings.icon} size={BTN_SIZE} />
       </Button>
     </View>
   );

@@ -1,8 +1,10 @@
-// The persistent visual-novel dialogue box over the bottom vignette: the
-// speaker's latest reply (scrollable plain text), Back/Next paging through the
+// The visual-novel dialogue box over the bottom vignette: the speaker's latest
+// reply (plain text up to three lines tall, then it scrolls; the box grows and
+// shrinks smoothly with it), Back/Next paging through the
 // whole session with a sliding window of at most five turn dots,
 // reasoning/reward/failure lines, the mode chip + chat-log button and the slim
-// composer. It stays mounted across route switches; a turn stays in flight
+// composer. It stays mounted across route switches (photo mode and the studio
+// dock slide it away); a turn stays in flight
 // through `TalkLoop` even while a sheet is open over it.
 import { cn } from 'cn';
 import {
@@ -25,19 +27,16 @@ import { t } from '../../i18n';
 import { DEFAULT_TYPE_MS } from '../../loop/typewriter';
 import { talkLoop, type LiveTurn, type TalkLoop, type TurnFailure } from '../../loop/talk-loop';
 import { config, session } from '../../state/game-loop';
-import { chatLogOpen, setView, showOverlay } from '../../state/views';
+import { chatLogOpen, openSheet, setView, showOverlay } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, DURATION, Icon, LINE_REVEAL, TextField, type IconName } from '../../ui';
-import { HUD_GLASS } from '../shell/hud';
+import { HUD_GLASS, HUD_VIGNETTE } from '../shell/hud';
 import { VoiceToggle, type VoiceFailure, type VoiceListener } from '../fx/VoiceToggle';
 import { rewardBadge } from './chat-rows';
 import { dialogueTurns, dotWindowStart, MAX_TURN_DOTS } from './dialogue-turns';
 import { ModePopover } from './ModePopover';
 import { replayReply } from './replay';
 
-/** Bottom vignette scrim mapped from the mockup's `.vignette-scrim`. */
-const VIGNETTE =
-  'linear-gradient(to top, rgba(5, 5, 15, 0.9) 0%, rgba(5, 10, 20, 0.8) 30%, rgba(5, 15, 20, 0.5) 70%, rgba(9, 10, 20, 0) 90%)';
 /** Text shadow mapped from the mockup's `.text-shadow-vn`. */
 const TEXT_SHADOW = [{ x: 0, y: 1, blur: 3, color: '#000000d9' }];
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
@@ -84,7 +83,7 @@ function RevealPanel(props: { children?: JSX.Element }) {
 }
 
 const ThinkingIndicator = () => (
-  <Text testID="thinking-indicator" class="h-16 mb-1 text-sm italic text-slate-300">
+  <Text testID="thinking-indicator" class="mb-1 text-sm italic text-slate-300">
     {t('talkview.ryza_is_thinking')}
   </Text>
 );
@@ -224,6 +223,18 @@ export function DialogueBox(props: DialogueBoxProps) {
     picked.set(null);
     void loop.send(message);
   };
+  // The reply area is up to three lines tall: as the text wraps onto a new line
+  // (or the shown turn changes), the box grows or shrinks smoothly instead of
+  // jumping.
+  effect(() => {
+    replyText();
+    awaitingText();
+    if (!reduceMotion()) {
+      LayoutAnimation.configureNext(
+        LayoutAnimation.create(DURATION.fast, LayoutAnimation.Types.easeInEaseOut)
+      );
+    }
+  });
   // A new reply's first text reveals its line as the thinking indicator leaves.
   let wasAwaiting = false;
   effect(() => {
@@ -247,24 +258,22 @@ export function DialogueBox(props: DialogueBoxProps) {
     <View
       testID="dialogue-box"
       class="px-3 pb-3 pt-16"
-      style={{ pointerEvents: 'box-none', backgroundImage: VIGNETTE }}>
+      style={{ pointerEvents: 'box-none', backgroundImage: HUD_VIGNETTE }}>
       <View class="max-w-2xl w-full mx-auto">
         <View class="mb-2 flex-row items-center justify-between gap-1.5 px-0.5">
           <View class="min-w-0 flex-row items-center gap-1">
-            <View class="items-center px-1">
-              <Text
-                testID="speaker-name"
-                class="text-sm font-bold text-gold"
-                style={{ textShadow: TEXT_SHADOW }}>
-                {t('talk.ryza_name')}
-              </Text>
-            </View>
+            <Text
+              testID="speaker-name"
+              class="text-sm font-bold text-gold px-1"
+              style={{ textShadow: TEXT_SHADOW }}>
+              {t('talk.ryza_name')}
+            </Text>
             <If when={canReplay()}>
               <Button
                 testID="replay-voice"
                 size="icon"
                 variant="ghost"
-                class="size-6 shrink-0"
+                class="size-6 shrink-0 mt-1"
                 accessibilityLabel={t('talkview.replay_voice')}
                 onPress={replay}>
                 <Icon name="volume-2" size={14} color="foreground" />
@@ -276,12 +285,22 @@ export function DialogueBox(props: DialogueBoxProps) {
             <Button
               testID="open-chat-log"
               size="icon"
-              variant="ghost"
-              class="size-7 rounded-full border border-white/15 bg-black/65 hover:bg-black/75 active:bg-black/75"
+              variant="toggle"
+              class="size-8"
               style={GLASS}
               accessibilityLabel={t('talk.chat_log')}
               onPress={() => chatLogOpen.set(true)}>
               <Icon name="history" size={14} />
+            </Button>
+            <Button
+              testID="sidebar-lang"
+              size="icon"
+              variant="toggle"
+              accessibilityLabel={t('drawer.language')}
+              style={GLASS}
+              class="size-8"
+              onPress={() => openSheet('lang')}>
+              <Icon name="languages" size={14} />
             </Button>
           </View>
         </View>
@@ -323,7 +342,7 @@ export function DialogueBox(props: DialogueBoxProps) {
             </Text>
           </If>
           <If when={!awaitingText()} else={ThinkingIndicator}>
-            <Scroll class="h-16" style={line.style}>
+            <Scroll testID="reply-scroll" class="max-h-16" style={line.style}>
               <Text testID="reply-text" class="text-sm text-slate-50" style={{ textShadow: TEXT_SHADOW }}>
                 {replyText()}
               </Text>

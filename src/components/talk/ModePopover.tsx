@@ -65,9 +65,9 @@ export function ModePopover() {
       trigger={
         <Button
           testID="mode-trigger"
-          variant="outline"
+          variant="toggle"
           size="sm"
-          class="h-7 gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 text-slate-200 hover:bg-black/75 active:bg-black/75"
+          class="h-7 gap-1.5"
           style={GLASS}
           accessibilityLabel={t('talk.change_mode')}>
           <Icon name={MODE_ICONS[mode()]} size={14} color={modePopoverOpen() ? 'gold' : 'foreground'} />
@@ -111,34 +111,29 @@ export function ModePopover() {
         </Button>
       ))}
       <View class="my-1 h-px bg-white/10" />
-      <View class="gap-1 px-1 py-0.5">
-        <Text class="text-xs mb-1 font-semibold uppercase tracking-wider text-slate-400">
-          {t('modesheet.output_style')}
-        </Text>
-        <View class="flex-row gap-1">
-          <Button
-            testID="style-option-voice"
-            variant={style() === 'voice' ? 'default' : 'outline'}
-            selected={style() === 'voice'}
-            size="sm"
-            class="flex-1"
-            onPress={() => {
-              void RyzaRpg.setStyle('voice').catch(toastRejection);
-            }}>
-            <Text class="text-xs">{t('modesheet.voice')}</Text>
-          </Button>
-          <Button
-            testID="style-option-text"
-            variant={style() === 'text' ? 'default' : 'outline'}
-            selected={style() === 'text'}
-            size="sm"
-            class="flex-1"
-            onPress={() => {
-              void RyzaRpg.setStyle('text').catch(toastRejection);
-            }}>
-            <Text class="text-xs">{t('modesheet.text_only')}</Text>
-          </Button>
-        </View>
+      <View class="flex-row gap-1 px-1 py-0.5">
+        <Button
+          testID="style-option-voice"
+          variant={style() === 'voice' ? 'default' : 'outline'}
+          selected={style() === 'voice'}
+          size="sm"
+          class="flex-1"
+          onPress={() => {
+            void RyzaRpg.setStyle('voice').catch(toastRejection);
+          }}>
+          <Text class="text-xs">{t('modesheet.voice')}</Text>
+        </Button>
+        <Button
+          testID="style-option-text"
+          variant={style() === 'text' ? 'default' : 'outline'}
+          selected={style() === 'text'}
+          size="sm"
+          class="flex-1"
+          onPress={() => {
+            void RyzaRpg.setStyle('text').catch(toastRejection);
+          }}>
+          <Text class="text-xs">{t('modesheet.text_only')}</Text>
+        </Button>
       </View>
     </Popover>
   );

@@ -16,13 +16,16 @@ import {
   closeView,
   openNpcSheet,
   setView,
+  studioOpen,
+  studioTab,
   VIEWS,
   type AppView,
 } from '../state/views';
 import { alarms, bindCoreState, game, shell } from '../state/game-loop';
 import { stage, stageMounts } from '../state/stage-handle';
 import { toast } from '../state/toast';
-import { announceVariantMiss } from '../views/CharaView';
+import { announceVariantMiss } from '../components/shell/StudioDock';
+import { openCostumes, setStudioOpen } from '../components/shell/hud';
 import { Button } from '../ui';
 
 type Json = Record<string, unknown>;
@@ -163,11 +166,14 @@ host.on('probe-go', (data) => {
 });
 host.on('probe-open-npc', () => openNpcSheet(shell().stage));
 host.on('probe-variant-miss', () => announceVariantMiss());
+host.on('probe-studio', () => setStudioOpen(true));
+host.on('probe-costumes', openCostumes);
 host.on('probe-reset-ui', () => {
   closeSheet();
   closeOverlay();
   closeView();
   chatLogOpen.set(false);
+  setStudioOpen(false);
 });
 
 const TEST_CRF_ID = 'crf_custom_01';
@@ -211,7 +217,7 @@ function Harness() {
             testID="probe-restored"
             class="text-xs text-foreground">{`restored:${restored() ? 'yes' : 'no'}`}</Text>
           <Text testID="probe-state" class="text-xs text-foreground">
-            {`stage=${shell().stage}|day=${shell().day}|stamina=${game().stamina}|money=${game().money}|posture=${shell().posture}|rim=${shell().rim}|skin=${shell().skin}|emotion=${stage.state().emotion}`}
+            {`stage=${shell().stage}|day=${shell().day}|stamina=${game().stamina}|money=${game().money}|posture=${shell().posture}|rim=${shell().rim}|skin=${shell().skin}|emotion=${stage.state().emotion}|studio=${studioOpen()}|tab=${studioTab()}`}
           </Text>
           <Text testID="probe-alarms" class="text-xs text-foreground">
             {`alarm-ids:${alarms()
@@ -269,12 +275,6 @@ function Harness() {
             </Button>
             <Button variant="outline" size="sm" testID="go-quest" onPress={() => go('quest')}>
               <Text class="text-xs">quest</Text>
-            </Button>
-            <Button variant="outline" size="sm" testID="go-chara" onPress={() => go('chara')}>
-              <Text class="text-xs">chara</Text>
-            </Button>
-            <Button variant="outline" size="sm" testID="go-skin" onPress={() => go('skin')}>
-              <Text class="text-xs">skin</Text>
             </Button>
             <Button variant="outline" size="sm" testID="go-daily" onPress={() => go('daily')}>
               <Text class="text-xs">daily</Text>

@@ -8,21 +8,17 @@ import { NAV } from '../components/shell/nav';
 import type { AppView } from '../state/views';
 import { Icon } from '../ui';
 import { AlarmView } from './AlarmView';
-import { CharaView } from './CharaView';
 import { DailyView } from './DailyView';
 import { MemoryView } from './MemoryView';
 import { QuestView } from './QuestView';
 import { SettingsView } from './SettingsView';
-import { SkinView } from './SkinView';
 import { WelcomeView } from './WelcomeView';
 import { WorldMapView } from './WorldMapView';
 
 const registered: Partial<Record<AppView, () => JSX.Element>> = {
   world: () => <WorldMapView />,
   quest: () => <QuestView />,
-  chara: () => <CharaView />,
   settings: () => <SettingsView />,
-  skin: () => <SkinView />,
   daily: () => <DailyView />,
   welcome: () => <WelcomeView />,
   memory: () => <MemoryView />,

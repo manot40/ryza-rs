@@ -7,7 +7,7 @@ import { AppShell } from '../components/shell/AppShell';
 import { hideHud } from '../components/shell/hud';
 import { bindCoreState } from '../state/game-loop';
 import { confirmDialog } from '../state/confirm';
-import { hudHidden, modePopoverOpen, sidebarOpen } from '../state/views';
+import { hudHidden, modePopoverOpen, sidebarOpen, studioOpen } from '../state/views';
 import { stageMounts } from '../state/stage-handle';
 import { toast } from '../state/toast';
 import { Button } from '../ui';
@@ -62,6 +62,9 @@ function Harness() {
         </Text>
         <Text testID="probe-hud" class="text-xs text-foreground">
           {`hud:${hudHidden() ? 'true' : 'false'}`}
+        </Text>
+        <Text testID="probe-studio" class="text-xs text-foreground">
+          {`studio:${studioOpen() ? 'true' : 'false'}`}
         </Text>
         <Text testID="probe-mode-popover" class="text-xs text-foreground">
           {`mode-popover:${modePopoverOpen() ? 'true' : 'false'}`}

@@ -13,6 +13,7 @@ import {
   sidebarOpen,
   chatLogOpen,
   hudHidden,
+  studioOpen,
   modePopoverOpen,
 } from '../state/views';
 
@@ -22,6 +23,7 @@ function resetViewsState(): void {
   sidebarOpen.set(false);
   chatLogOpen.set(false);
   hudHidden.set(false);
+  studioOpen.set(false);
   modePopoverOpen.set(false);
 }
 

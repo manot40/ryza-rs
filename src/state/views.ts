@@ -33,25 +33,20 @@ export function createPresented<K>(): Presented<K> {
   };
 }
 
-export const VIEWS = [
-  'world',
-  'quest',
-  'chara',
-  'skin',
-  'daily',
-  'welcome',
-  'memory',
-  'alarm',
-  'settings',
-] as const;
+export const VIEWS = ['world', 'quest', 'daily', 'welcome', 'memory', 'alarm', 'settings'] as const;
 
 export type AppView = (typeof VIEWS)[number];
-export const RAIL_MENUS = ['quest', 'chara'] as const;
 
 /** Whether the slide-over navigation sidebar is open. */
 export const sidebarOpen = signal(false);
 /** Whether the HUD chrome is hidden for unobstructed stage viewing. */
 export const hudHidden = signal(false);
+/** Whether the character studio dock (expression, motion, display, posture) replaces the dialogue box. */
+export const studioOpen = signal(false);
+/** The studio dock's tabs. */
+export type StudioTab = 'expression' | 'motion' | 'costume' | 'display';
+/** The studio dock's active tab. */
+export const studioTab = signal<StudioTab>('expression');
 /** Whether the expandable VN chat log overlay is open. */
 export const chatLogOpen = signal(false);
 /** Whether the dialogue box's conversation-mode popover is open. */

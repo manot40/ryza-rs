@@ -1,82 +1,93 @@
 // Top-left HUD row: hamburger, location, time of day, stamina and (on wide)
 // gold. Its empty space passes taps straight through to the avatar stage.
 import { cn } from 'cn';
-import { Text, View, windowSize } from 'nsh';
+import { Text, View } from 'nsh';
 import { t } from '../../i18n';
 import { shell } from '../../state/game-loop';
 import { openSheet, setView, sidebarOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { HUD_GLASS, hudTopStyle, SAFE_OFFSET } from './hud';
-import { WIDE_BREAKPOINT } from './layout';
+import { hideHud, HUD_GLASS, hudTopStyle, SAFE_OFFSET } from './hud';
 import { TodToggle } from './TodToggle';
 
 const ICON_SIZE = 12;
 
 /** Dark translucent pill shared by the top-bar chips. */
-const CHIP =
-  'h-7 gap-1 rounded-full border border-white/15 bg-black/60 px-2.5 text-[11px] font-medium text-foreground hover:bg-black/70 active:bg-black/70';
+const CHIP = 'h-7 gap-1.5 px-2.5 text-xs font-medium';
 
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
 const GLASS = HUD_GLASS;
 
 /** The HUD status strip: hamburger, location, time of day, stamina and (wide) gold. */
 export function TopBar() {
-  const wide = () => windowSize().width >= WIDE_BREAKPOINT;
   return (
     <View
       testID="top-bar"
-      class={cn('flex-row max-w-2xl mx-auto w-full items-center gap-1.5 px-3 pb-1', SAFE_OFFSET.TOP)}
+      class={cn('flex flex-col max-w-2xl mx-auto w-full gap-2.5 px-3 pb-1', SAFE_OFFSET.TOP)}
       style={hudTopStyle()}>
-      <Button
-        variant="ghost"
-        size="icon"
-        testID="open-sidebar"
-        accessibilityLabel={t('topbar.open_navigation')}
-        class="size-10 border border-white/15 bg-black/60 hover:bg-black/70 active:bg-black/70"
-        style={GLASS}
-        onPress={() => sidebarOpen.set(true)}>
-        <Icon name="menu" size={18} />
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        testID="location-chip"
-        accessibilityLabel={t('shell.location')}
-        class={cn(CHIP, 'max-w-28')}
-        style={GLASS}
-        onPress={() => setView('world')}>
-        <Icon name="map-pin" size={ICON_SIZE} color="gold" />
-        <Text class="line-clamp-1 text-[11px] font-medium text-foreground">
-          {shell().stageName || t('topbar.hideout')}
-        </Text>
-      </Button>
-      <TodToggle class={CHIP} style={GLASS} iconSize={ICON_SIZE} />
-      <Button
-        variant="outline"
-        size="sm"
-        testID="stamina-chip"
-        accessibilityLabel={t('shell.stamina')}
-        class={CHIP}
-        style={GLASS}
-        onPress={() => openSheet('status')}>
-        <Icon name="zap" size={ICON_SIZE} color="leaf" />
-        <Text class="text-[11px] font-medium text-foreground">
-          {shell().stamina}/{shell().maxStamina}
-        </Text>
-      </Button>
-      <If when={wide()}>
+      <View class="flex items-center gap-2.5">
         <Button
-          variant="outline"
+          size="icon"
+          variant="toggle"
+          testID="open-sidebar"
+          accessibilityLabel={t('topbar.open_navigation')}
+          class="size-10"
+          style={GLASS}
+          onPress={() => sidebarOpen.set(true)}>
+          <Icon name="menu" size={18} />
+        </Button>
+        <View class="flex flex-1 gap-1.5 items-center">
+          <Button
+            size="sm"
+            variant="toggle"
+            testID="location-chip"
+            accessibilityLabel={t('shell.location')}
+            class={cn(CHIP, 'max-w-28')}
+            style={GLASS}
+            onPress={() => setView('world')}>
+            <Icon name="map-pin" size={ICON_SIZE} color="gold" />
+            <Text class="line-clamp-1 text-xs font-medium text-foreground">
+              {shell().stageName || t('topbar.hideout')}
+            </Text>
+          </Button>
+          <TodToggle class={CHIP} style={GLASS} iconSize={ICON_SIZE} />
+          <Button
+            size="sm"
+            variant="toggle"
+            testID="stamina-chip"
+            accessibilityLabel={t('shell.stamina')}
+            class={CHIP}
+            style={GLASS}
+            onPress={() => openSheet('status')}>
+            <Icon name="zap" size={ICON_SIZE} color="leaf" />
+            <Text class="text-xs font-medium text-foreground">
+              {shell().stamina}/{shell().maxStamina}
+            </Text>
+          </Button>
+        </View>
+        <Button
+          size="icon"
+          variant="toggle"
+          testID="rail-hide-hud"
+          accessibilityLabel={t('shell.hide_hud')}
+          class="size-10 self-end"
+          style={GLASS}
+          onPress={hideHud}>
+          <Icon name="eye-off" size={18} />
+        </Button>
+      </View>
+      <View class="self-start">
+        <Button
           size="sm"
+          variant="toggle"
           testID="gold-chip"
           accessibilityLabel={t('shell.gold')}
           class={CHIP}
           style={GLASS}
           onPress={() => openSheet('inv')}>
           <Icon name="coins" size={ICON_SIZE} color="gold" />
-          <Text class="text-[11px] font-medium text-foreground">{shell().money}</Text>
+          <Text class="text-xs font-medium text-foreground">{shell().money}</Text>
         </Button>
-      </If>
+      </View>
     </View>
   );
 }
