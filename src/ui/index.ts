@@ -12,4 +12,4 @@ export { Select, type SelectItem, type SelectProps } from './Select';
 export { Slider, type SliderProps } from './Slider';
 export { Switch, type SwitchProps } from './Switch';
 export { Progress } from './Progress';
-export { DURATION, EASE_REVEAL, EASE_SETTLE, LINE_REVEAL, PANEL_RISE } from './motion';
+export { CARD_PICK, DURATION, EASE_REVEAL, EASE_SETTLE, LINE_LEAVE, LINE_REVEAL, PANEL_RISE } from './motion';

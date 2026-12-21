@@ -16,6 +16,14 @@ const buttonVariants = cva(
         outline: 'border border-border bg-card text-card-foreground hover:bg-muted active:bg-muted',
         ghost: 'text-foreground hover:bg-muted active:bg-muted selected:bg-sidebar-accent',
         destructive: 'bg-destructive text-destructive-foreground active:opacity-90',
+        // A HUD on/off trigger over the stage: dark glass when off, solid gold when
+        // on. Its hover/press washes come from `selected` below, so a hovered
+        // toggle never loses its on state to the off state's wash.
+        toggle: 'border',
+      },
+      selected: {
+        true: '',
+        false: '',
       },
       size: {
         sm: ['h-7 gap-1.5 px-2.5', PRESS],
@@ -23,9 +31,22 @@ const buttonVariants = cva(
         icon: ['size-10 shrink-0', PRESS_ICON],
       },
     },
+    compoundVariants: [
+      {
+        variant: 'toggle',
+        selected: false,
+        class: 'border-white/15 bg-black/55 text-foreground hover:bg-black/70 active:bg-black/70',
+      },
+      {
+        variant: 'toggle',
+        selected: true,
+        class: 'border-primary bg-primary text-primary-foreground hover:opacity-90 active:opacity-90',
+      },
+    ],
     defaultVariants: {
       variant: 'ghost',
       size: 'md',
+      selected: false,
     },
   }
 );
@@ -36,7 +57,7 @@ export type ButtonSize = NonNullable<VariantProps<typeof buttonVariants>['size']
 export interface ButtonProps {
   variant?: ButtonVariant;
   size?: ButtonSize;
-  /** The current route or a toggled-on trigger. */
+  /** The current route or a toggled-on trigger (`toggle` turns gold). */
   selected?: boolean;
   disabled?: boolean;
   /** Required for icon-only buttons: what screen readers say. */
@@ -60,7 +81,12 @@ export function Button(props: ButtonProps) {
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel}
       onPress={() => props.onPress?.()}
-      class={buttonVariants({ variant: props.variant, size: props.size, class: props.class })}>
+      class={buttonVariants({
+        variant: props.variant,
+        size: props.size,
+        selected: props.selected === true,
+        class: props.class,
+      })}>
       {props.children}
     </BaseButton>
   );

@@ -29,7 +29,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
       orientation="horizontal"
       accessibilityLabel={props.accessibilityLabel}
       indicatorClass="inset-y-0.5 rounded-(--radius) bg-primary transition-all"
-      class="flex-row rounded-(--radius) border border-border bg-card p-0.5">
+      class="flex-row rounded-(--radius) border border-border bg-card p-0.5 min-w-full">
       <Each of={[...props.options]}>
         {(option) => (
           <Tab
@@ -37,7 +37,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
             selected={option().value === props.value}
             onPress={() => props.onChange(option().value)}
             class={cn(
-              'h-8 items-center justify-center rounded-(--radius) focus-visible:border-ring',
+              'h-8 items-center justify-center flex-1',
               props.scrollable ? 'shrink-0 px-3' : 'flex-1 px-2'
             )}>
             <Text

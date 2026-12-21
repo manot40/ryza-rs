@@ -27,6 +27,20 @@ export const LINE_REVEAL: MotionSpec = {
   easing: EASE_REVEAL,
 };
 
+/** A line leaving, before its replacement arrives: sinks 4 pt and fades (the counterpart of `LINE_REVEAL`). */
+export const LINE_LEAVE: MotionSpec = {
+  keyframes: { opacity: [1, 0], translateY: [0, -4] },
+  duration: 120,
+  easing: 'easeIn',
+};
+
+/** A card settling when it becomes the chosen one: a small dip back up to full size. */
+export const CARD_PICK: MotionSpec = {
+  keyframes: { scale: [0.94, 1] },
+  duration: 320,
+  easing: EASE_SETTLE,
+};
+
 /** A panel rising into place: 24 pt and a fade (the mockup's `slideInUp`). */
 export const PANEL_RISE: MotionSpec = {
   keyframes: { opacity: [0, 1], translateY: [24, 0] },
