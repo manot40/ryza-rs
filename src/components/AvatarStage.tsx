@@ -85,12 +85,8 @@ const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatar
 export interface AvatarStageHandle {
   /** Plays a one-shot animation now. */
   triggerMotion(name: string): void;
-  /** Adds to the player zoom (`1.0..=2.5` natively). */
-  zoomBy(delta: number): void;
   /** Zoom 1, pan 0. */
   zoomReset(): void;
-  /** Drags the camera by CSS pixels. */
-  panBy(dx: number, dy: number): void;
   /** Looks at a CSS point; `null` releases. */
   setGazeTarget(point: { x: number; y: number } | null): void;
   /** Hit-tests a CSS point as a tap (for hosts without native input). */
@@ -102,9 +98,7 @@ let nextStageId = 1;
 function makeHandle(stageId: number): AvatarStageHandle {
   return {
     triggerMotion: (name) => RyzaAvatar.sendCommand(stageId, 'triggerMotion', name),
-    zoomBy: (delta) => RyzaAvatar.sendCommand(stageId, 'zoomBy', delta),
     zoomReset: () => RyzaAvatar.sendCommand(stageId, 'zoomReset', null),
-    panBy: (dx, dy) => RyzaAvatar.sendCommand(stageId, 'panBy', { dx, dy }),
     setGazeTarget: (point) => RyzaAvatar.sendCommand(stageId, 'setGazeTarget', point),
     tapAt: (x, y) => RyzaAvatar.sendCommand(stageId, 'tapAt', { x, y }),
   };
