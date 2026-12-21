@@ -28,7 +28,7 @@ export function Header(props: HeaderProps) {
             <Icon name="x" size={18} />
           </Button>
         </If>
-        <Text role="header" class="line-clamp-1 flex-1 text-sm font-bold text-gold">
+        <Text role="header" class="line-clamp-1 flex-1 text-lg font-bold text-gold">
           {props.title}
         </Text>
       </View>

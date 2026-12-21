@@ -14,15 +14,17 @@ export interface ViewPanelProps {
   /** Header actions on the right. */
   actions?: JSX.Element;
   children?: JSX.Element;
+  beforeContent?: JSX.Element;
 }
 
 /** A view's header and body inside the view sheet. */
 export function ViewPanel(props: ViewPanelProps) {
   return (
-    <View testID={props.testID} class="min-h-0 flex-1 gap-1">
+    <View testID={props.testID} class="min-h-0 flex-1 gap-2.5">
       <Header title={props.title}>{props.actions}</Header>
+      <If when={props.beforeContent}>{props.beforeContent}</If>
       <If when={props.scroll !== false} else={<View class="min-h-0 flex-1 px-2 pb-1">{props.children}</View>}>
-        <Scroll class="min-h-0 flex-1" contentClass="gap-3 px-3 pb-3">
+        <Scroll class="min-h-0 flex-1" contentClass="gap-3 pb-3">
           {props.children}
         </Scroll>
       </If>

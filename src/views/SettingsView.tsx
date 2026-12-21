@@ -4,7 +4,7 @@ import { cleanup, signal, Text, View } from 'nsh';
 import { RyzaSettings, type SettingsFormSnapshot } from 'core';
 import { t } from '../i18n';
 import { toast } from '../state/toast';
-import { Segmented } from '../ui';
+import { Segmented, type SegmentedOption } from '../ui/Segmented';
 import { ViewPanel } from './ViewPanel';
 import { AudioTab } from './settings/AudioTab';
 import { DataTab } from './settings/DataTab';
@@ -15,6 +15,44 @@ import { SttTab } from './settings/SttTab';
 import { TtsTab } from './settings/TtsTab';
 
 type SettingsTab = 'llm' | 'tts' | 'stt' | 'audio' | 'game' | 'lang' | 'data';
+
+const SETTINGS: SegmentedOption<SettingsTab>[] = [
+  {
+    value: 'llm',
+    label: t('settings.tab_llm'),
+    testID: 'settings-tab-llm',
+  },
+  {
+    value: 'tts',
+    label: t('settings.tab_tts'),
+    testID: 'settings-tab-tts',
+  },
+  {
+    value: 'stt',
+    label: t('settings.tab_stt'),
+    testID: 'settings-tab-stt',
+  },
+  {
+    value: 'audio',
+    label: t('settings.tab_audio'),
+    testID: 'settings-tab-audio',
+  },
+  {
+    value: 'game',
+    label: t('settings.tab_game'),
+    testID: 'settings-tab-game',
+  },
+  {
+    value: 'lang',
+    label: t('settings.tab_lang'),
+    testID: 'settings-tab-lang',
+  },
+  {
+    value: 'data',
+    label: t('settings.tab_data'),
+    testID: 'settings-tab-data',
+  },
+];
 
 export function SettingsView() {
   const tab = signal<SettingsTab>('llm');
@@ -34,52 +72,20 @@ export function SettingsView() {
   });
 
   return (
-    <ViewPanel testID="view-settings" title={t('settings.title')}>
-      <View testID="settings-tab-strip" class="gap-2">
+    <ViewPanel
+      testID="view-settings"
+      title={t('settings.title')}
+      beforeContent={
         <Segmented<SettingsTab>
           testID="settings-tabs"
           scrollable
           accessibilityLabel={t('settings.tabs_label')}
           value={tab()}
           onChange={(value) => tab.set(value)}
-          options={[
-            {
-              value: 'llm',
-              label: t('settings.tab_llm'),
-              testID: 'settings-tab-llm',
-            },
-            {
-              value: 'tts',
-              label: t('settings.tab_tts'),
-              testID: 'settings-tab-tts',
-            },
-            {
-              value: 'stt',
-              label: t('settings.tab_stt'),
-              testID: 'settings-tab-stt',
-            },
-            {
-              value: 'audio',
-              label: t('settings.tab_audio'),
-              testID: 'settings-tab-audio',
-            },
-            {
-              value: 'game',
-              label: t('settings.tab_game'),
-              testID: 'settings-tab-game',
-            },
-            {
-              value: 'lang',
-              label: t('settings.tab_lang'),
-              testID: 'settings-tab-lang',
-            },
-            {
-              value: 'data',
-              label: t('settings.tab_data'),
-              testID: 'settings-tab-data',
-            },
-          ]}
+          options={SETTINGS}
         />
+      }>
+      <View testID="settings-tab-strip" class="gap-2">
         <If when={form() === null}>
           <Text testID="settings-loading" class="p-4 text-center text-sm text-muted-foreground">
             {t('settings.loading')}
