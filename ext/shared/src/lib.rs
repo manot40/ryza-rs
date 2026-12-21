@@ -4,6 +4,7 @@
 //! are exported to TSX — this one must not be.
 
 pub mod asset_store;
+pub mod diag;
 pub mod lipsync_bus;
 pub mod types;
 

@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::state::longmem::LongMemState;
-use crate::state::memory::MemoryState;
+use crate::longmem::LongMemState;
+use crate::memory::MemoryState;
 
 /// Re-exported home stage.
 pub use shared::HOME_STAGE;

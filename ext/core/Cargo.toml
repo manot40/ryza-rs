@@ -11,6 +11,7 @@ name = "ryza_core"
 
 [dependencies]
 shared = { path = "../shared" }
+state = { path = "../state" }
 # Unconditional (like avatar): NSH describe/host builds depend on this
 # crate with default features only, so a feature-gated registration
 # would compile out of `nsh check`.

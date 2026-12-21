@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "xtask",
     "ext/shared",
+    "ext/state",
     "ext/core",
     "ext/avatar",
 ]

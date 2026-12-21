@@ -37,7 +37,7 @@ fn http_log_enabled() -> bool {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         *ENABLED.get_or_init(|| {
             std::env::var("RYZA_HTTP_LOG")
-                .map_or(false, |v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         })
     }
     #[cfg(not(debug_assertions))]

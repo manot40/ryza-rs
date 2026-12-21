@@ -1,5 +1,6 @@
-//! Domain state stores: pure logic (no NSH, globals, or clock reads),
-//! so `cargo test` exercises the rules exactly as the app runs them.
+//! Domain state stores and their atomic JSON persistence ([`storage`]):
+//! pure logic (no NSH, globals, or clock reads), so `cargo test` exercises
+//! the rules exactly as the app runs them.
 
 pub mod alarm;
 pub mod config;
@@ -10,6 +11,7 @@ pub mod misc;
 pub mod quests;
 pub mod session;
 pub mod stage_nav;
+pub mod storage;
 pub mod world;
 
 pub use alarm::{AlarmItem, AlarmState, AlarmTod};

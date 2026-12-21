@@ -1,4 +1,4 @@
-//! Domain state, atomic JSON persistence, and save bundles.
+//! Game loop, AI/TTS/audio, and the NSH exports over the `state` crate.
 //!
 //! The NSH export layer ([`nsh_exports`]) is compiled unconditionally:
 //! NSH describe/host builds use default features only, so a gated
@@ -8,15 +8,17 @@
 pub mod ai;
 pub mod audio;
 pub mod dev_config;
-pub mod diag;
 pub mod journal;
 pub mod nsh_exports;
 pub mod rpg;
 pub mod settings;
-pub mod state;
-pub mod storage;
 pub mod talk;
 pub mod tts;
+
+// Split into their own crates; re-exported so `crate::{diag, state, storage}`
+// paths keep resolving.
+pub use ryza_state::{self as state, storage};
+pub use shared::diag;
 
 use nsh_core::prelude::*;
 

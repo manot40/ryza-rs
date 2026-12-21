@@ -378,6 +378,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "shared",
+ "state",
  "symphonia",
  "tempfile",
  "thiserror 2.0.21",
@@ -2454,8 +2455,10 @@ dependencies = [
 name = "shared"
 version = "0.1.0"
 dependencies = [
+ "log",
  "ndk-context",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "zip",
@@ -2549,6 +2552,17 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "state"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shared",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "static_assertions"

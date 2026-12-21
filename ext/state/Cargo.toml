@@ -1,0 +1,22 @@
+[package]
+name = "state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Package is `state`; the lib is `ryza_state` to mirror `ryza_core` and keep
+# it distinct from the many local `state` modules/bindings.
+[lib]
+name = "ryza_state"
+
+[dependencies]
+shared = { path = "../shared" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
