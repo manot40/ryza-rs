@@ -15,7 +15,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-use crate::ai::llm::{ChatRequest, shared_client};
+use crate::ai::llm::{ChatRequest, Reasoning, shared_client};
 use crate::ai::providers::ProviderKind;
 use crate::state::config::Settings;
 
@@ -25,6 +25,10 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 pub const CACHE_CAPACITY: usize = 128;
 /// Translation requests always reserve at least this many output tokens.
 pub const MIN_TOKEN_QUOTA: u32 = 400;
+/// Fewest extra output tokens for thinking, which providers count against the
+/// same limit: without them a reasoning model runs out before it writes the
+/// line. Kept even when reasoning is off, as some servers think anyway.
+const MIN_REASONING_ROOM: u32 = 2048;
 /// Sampling temperature used for speech-line preparation calls.
 const TRANSLATOR_TEMPERATURE: f64 = 0.3;
 
@@ -39,8 +43,8 @@ pub enum TranslationError {
     Backend(String),
 }
 
-/// Which speech-line preparation task produced a cached entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// What to do with a speech line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineTask {
     /// Translate the line into the target speech language.
     Translate,
@@ -48,30 +52,13 @@ pub enum LineTask {
     Enrich,
 }
 
-/// Cache key scoping a prepared speech line by task, language, emotion, and engine.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TranslationCacheKey {
-    /// Preparation task (`Translate` or `Enrich`).
-    pub task: LineTask,
-    /// Source line text.
-    pub text: String,
-    /// Target speech language code.
-    pub target_lang: String,
-    /// Line emotion tag.
-    pub emotion: String,
-    /// Synthesis engine identifier (e.g. `fish:<model>`).
-    pub engine: String,
-}
-
 /// One speech-line translation or enrichment request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TranslationRequest<'a> {
     /// System instructions sent to the backend.
     pub instructions: &'a str,
-    /// Source line text sent as the user message.
+    /// User message: the line with the turn it belongs to.
     pub text: &'a str,
-    /// Normalized cache key for this request.
-    pub key: TranslationCacheKey,
 }
 
 /// Async translation call abstraction.
@@ -88,11 +75,14 @@ pub trait TranslationBackend: Send + Sync {
     ) -> TranslationFuture<'a, Result<String, TranslationError>>;
 }
 
+/// A request's `(instructions, text)`: everything its answer depends on.
+type CacheKey = (String, String);
+
 /// Least-recently-used cache with a fixed capacity.
 #[derive(Debug)]
 struct LruCache {
     capacity: usize,
-    entries: VecDeque<(TranslationCacheKey, String)>,
+    entries: VecDeque<(CacheKey, String)>,
 }
 
 impl LruCache {
@@ -107,14 +97,14 @@ impl LruCache {
         self.entries.len()
     }
 
-    fn get(&mut self, key: &TranslationCacheKey) -> Option<&str> {
+    fn get(&mut self, key: &CacheKey) -> Option<&str> {
         let position = self.entries.iter().position(|(cached, _)| cached == key)?;
         let entry = self.entries.remove(position)?;
         self.entries.push_back(entry);
         self.entries.back().map(|(_, value)| value.as_str())
     }
 
-    fn insert(&mut self, key: TranslationCacheKey, value: String) {
+    fn insert(&mut self, key: CacheKey, value: String) {
         if let Some(position) = self.entries.iter().position(|(cached, _)| *cached == key) {
             self.entries.remove(position);
             self.entries.push_back((key, value));
@@ -170,7 +160,8 @@ impl Translator {
         backend: &B,
         llm_max_tokens: u32,
     ) -> Option<String> {
-        if let Some(cached) = self.lock_cache().get(&request.key).map(str::to_owned) {
+        let key = (request.instructions.to_owned(), request.text.to_owned());
+        if let Some(cached) = self.lock_cache().get(&key).map(str::to_owned) {
             return Some(cached);
         }
 
@@ -184,11 +175,17 @@ impl Translator {
                     }
                     trimmed.replace('\n', " ")
                 }
-                Ok(Err(_)) | Err(_) => return None,
+                Ok(Err(error)) => {
+                    crate::diag::log_error("tts", "line preparation failed", &error.to_string());
+                    return None;
+                }
+                Err(_) => {
+                    crate::diag::log_error("tts", "line preparation timed out", "");
+                    return None;
+                }
             };
 
-        self.lock_cache()
-            .insert(request.key.clone(), prepared.clone());
+        self.lock_cache().insert(key, prepared.clone());
         Some(prepared)
     }
 
@@ -211,7 +208,7 @@ pub fn shared_translator() -> &'static Translator {
     &TRANSLATOR
 }
 
-/// Dynamic output-token quota: `max(400, llm_max_tokens / 2)`.
+/// Output-token quota for the line itself: `max(400, llm_max_tokens / 2)`.
 #[must_use]
 pub fn token_quota(llm_max_tokens: u32) -> u32 {
     (llm_max_tokens / 2).max(MIN_TOKEN_QUOTA)
@@ -223,6 +220,7 @@ pub struct LlmTranslationBackend {
     base_url: String,
     api_key: String,
     model: String,
+    reasoning: Reasoning,
 }
 
 impl fmt::Debug for LlmTranslationBackend {
@@ -239,6 +237,7 @@ impl fmt::Debug for LlmTranslationBackend {
                 },
             )
             .field("model", &self.model)
+            .field("reasoning", &self.reasoning)
             .finish()
     }
 }
@@ -269,6 +268,7 @@ impl LlmTranslationBackend {
             base_url,
             api_key,
             model,
+            reasoning: Reasoning::parse(&settings.translator_llm.reasoning),
         })
     }
 
@@ -288,6 +288,9 @@ impl TranslationBackend for LlmTranslationBackend {
         let base_url = self.base_url.clone();
         let api_key = self.api_key.clone();
         let model = self.model.clone();
+        let reasoning = self.reasoning;
+        let thinking = reasoning.effort().map_or(0, |(_, tokens)| tokens + 1024);
+        let max_tokens = max_tokens + thinking.max(MIN_REASONING_ROOM);
         let system_prompt = request.instructions.to_owned();
         let user_text = request.text.to_owned();
         Box::pin(async move {
@@ -306,14 +309,27 @@ impl TranslationBackend for LlmTranslationBackend {
                         user_text,
                         temperature: TRANSLATOR_TEMPERATURE,
                         max_tokens,
-                        disable_reasoning: true,
+                        reasoning,
                     },
                     &CancellationToken::new(),
                 )
                 .await
                 .map_err(|e| TranslationError::Backend(e.to_string()))
+                .and_then(|text| without_thoughts(&text).map(str::to_owned))
         })
     }
+}
+
+/// Drops inline `<think>` text that some local servers leave in the reply, so
+/// it is never spoken; fails when the thought was cut off.
+fn without_thoughts(text: &str) -> Result<&str, TranslationError> {
+    let answer = text.rsplit_once("</think>").map_or(text, |(_, rest)| rest);
+    if answer.contains("<think>") {
+        return Err(TranslationError::Backend(
+            "output ended while still thinking".to_owned(),
+        ));
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -360,21 +376,10 @@ mod tests {
         }
     }
 
-    fn key(text: &str, engine: &str) -> TranslationCacheKey {
-        TranslationCacheKey {
-            task: LineTask::Translate,
-            text: text.to_owned(),
-            target_lang: "ja".to_owned(),
-            emotion: "happy".to_owned(),
-            engine: engine.to_owned(),
-        }
-    }
-
-    fn request(text: &str, key: TranslationCacheKey) -> TranslationRequest<'_> {
+    fn request(text: &str) -> TranslationRequest<'_> {
         TranslationRequest {
             instructions: "translate",
             text,
-            key,
         }
     }
 
@@ -382,7 +387,7 @@ mod tests {
     async fn a_cache_hit_skips_the_backend() {
         let backend = CountingBackend::new("こんにちは");
         let translator = Translator::new();
-        let req = request("hello", key("hello", "fish:a"));
+        let req = request("hello");
 
         assert_eq!(
             translator.translate(&req, &backend, 600).await.as_deref(),
@@ -397,14 +402,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_engine_is_part_of_the_cache_key() {
+    async fn the_instructions_are_part_of_the_cache_key() {
         let backend = CountingBackend::new("こんにちは");
         let translator = Translator::new();
-        let req_a = request("hello", key("hello", "fish:a"));
-        let req_b = request("hello", key("hello", "fish:b"));
+        let other = TranslationRequest {
+            instructions: "enrich",
+            ..request("hello")
+        };
 
-        let _ = translator.translate(&req_a, &backend, 600).await;
-        let _ = translator.translate(&req_b, &backend, 600).await;
+        let _ = translator.translate(&request("hello"), &backend, 600).await;
+        let _ = translator.translate(&other, &backend, 600).await;
         assert_eq!(backend.calls.load(Ordering::SeqCst), 2);
         assert_eq!(translator.cache_size(), 2);
     }
@@ -418,7 +425,7 @@ mod tests {
         };
         let empty_backend = CountingBackend::new("   ");
         let translator = Translator::new();
-        let req = request("hello", key("hello", "fish:a"));
+        let req = request("hello");
 
         assert_eq!(translator.translate(&req, &err_backend, 600).await, None);
         assert_eq!(translator.translate(&req, &empty_backend, 600).await, None);
@@ -433,7 +440,7 @@ mod tests {
             result: Ok("late"),
         };
         let translator = Translator::new().with_timeout(Duration::from_millis(20));
-        let req = request("hello", key("hello", "fish:a"));
+        let req = request("hello");
 
         assert_eq!(translator.translate(&req, &backend, 600).await, None);
         assert_eq!(translator.cache_size(), 0);
@@ -443,7 +450,7 @@ mod tests {
     async fn newlines_are_collapsed_to_spaces() {
         let backend = CountingBackend::new("a\nb\n");
         let translator = Translator::new();
-        let req = request("hello", key("hello", "fish:a"));
+        let req = request("hello");
 
         assert_eq!(
             translator.translate(&req, &backend, 600).await.as_deref(),
@@ -458,12 +465,12 @@ mod tests {
 
         for i in 0..=CACHE_CAPACITY {
             let text = format!("line-{i}");
-            let req = request(&text, key(&text, "fish:a"));
+            let req = request(&text);
             let _ = translator.translate(&req, &backend, 600).await;
         }
         assert_eq!(translator.cache_size(), CACHE_CAPACITY);
 
-        let req_zero = request("line-0", key("line-0", "fish:a"));
+        let req_zero = request("line-0");
         let _ = translator.translate(&req_zero, &backend, 600).await;
         assert_eq!(backend.calls.load(Ordering::SeqCst), CACHE_CAPACITY + 2);
     }
@@ -472,6 +479,13 @@ mod tests {
     fn token_quota_is_half_the_main_budget_with_a_400_floor() {
         assert_eq!(token_quota(100), 400);
         assert_eq!(token_quota(2000), 1000);
+    }
+
+    #[test]
+    fn inline_thoughts_are_never_spoken() {
+        assert_eq!(without_thoughts("<think>hm</think>sad|Hi"), Ok("sad|Hi"));
+        assert_eq!(without_thoughts("sad|Hi"), Ok("sad|Hi"));
+        assert!(without_thoughts("<think>hm").is_err());
     }
 
     #[test]

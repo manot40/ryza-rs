@@ -15,10 +15,13 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
-use shared::{Attitude, Emotion, HOME_STAGE, TimeOfDay};
+use shared::{HOME_STAGE, TimeOfDay};
 
 use crate::state::game::item_def;
 use crate::state::world::WorldData;
+use crate::tts::emotion::known_emotion;
+
+use super::prompt::ATTITUDES;
 
 const OPEN_THINK: &str = "<think>";
 const CLOSE_THINK: &str = "</think>";
@@ -65,10 +68,10 @@ pub enum StreamEvent {
     ThinkingDelta(String),
     /// Line-1 screen tags, emitted as soon as the first newline arrives.
     FirstLineTags {
-        /// Current emotion.
-        emotion: Emotion,
-        /// Current attitude.
-        attitude: Attitude,
+        /// New emotion; `None` keeps the current one.
+        emotion: Option<&'static str>,
+        /// New attitude; `None` keeps the current one.
+        attitude: Option<&'static str>,
     },
     /// Visible dialogue chunk for the typewriter UI.
     TextDelta(String),
@@ -534,8 +537,8 @@ fn strip_trailing_commas(raw: &str) -> String {
 /// Parsed Line-1 screen tag.
 #[derive(Debug, Clone, PartialEq)]
 struct TagLine {
-    emotion: Option<Emotion>,
-    attitude: Option<Attitude>,
+    emotion: Option<&'static str>,
+    attitude: Option<&'static str>,
     stage: Option<String>,
     tod: Option<TimeOfDay>,
     time_advance: Option<f64>,
@@ -570,8 +573,10 @@ impl TagLine {
             let value = value.trim().trim_end_matches(['。', '．', '.']);
             let lower = value.to_ascii_lowercase();
             match key.trim().to_ascii_lowercase().as_str() {
-                "emotion" => parsed.emotion = Some(Emotion::parse(value)),
-                "attitude" => parsed.attitude = Some(Attitude::parse(value)),
+                "emotion" => parsed.emotion = known_emotion(&lower),
+                "attitude" => {
+                    parsed.attitude = ATTITUDES.into_iter().find(|name| *name == lower);
+                }
                 "stage" | "place" => match lower.as_str() {
                     "" | "keep" | "same" | "omit" | "here" => {}
                     "sleep" => parsed.sleep = true,
@@ -659,8 +664,6 @@ pub struct StreamParser {
     in_state: bool,
     thinking: String,
     dialogue: String,
-    emotion: Emotion,
-    attitude: Attitude,
 }
 
 impl Default for StreamParser {
@@ -680,8 +683,6 @@ impl StreamParser {
             in_state: false,
             thinking: String::new(),
             dialogue: String::new(),
-            emotion: Emotion::default(),
-            attitude: Attitude::default(),
         }
     }
 
@@ -772,18 +773,6 @@ impl StreamParser {
     #[must_use]
     pub fn dialogue(&self) -> &str {
         &self.dialogue
-    }
-
-    /// Current Line-1 emotion (defaults to neutral).
-    #[must_use]
-    pub fn emotion(&self) -> &Emotion {
-        &self.emotion
-    }
-
-    /// Current Line-1 attitude (defaults to agree).
-    #[must_use]
-    pub fn attitude(&self) -> &Attitude {
-        &self.attitude
     }
 
     fn pump(&mut self, world: Option<&WorldData>, sailed: bool) -> Vec<StreamEvent> {
@@ -906,17 +895,10 @@ impl StreamParser {
         sailed: bool,
         events: &mut Vec<StreamEvent>,
     ) {
-        let present = tags.emotion.is_some() || tags.attitude.is_some();
-        if let Some(emotion) = tags.emotion {
-            self.emotion = emotion;
-        }
-        if let Some(attitude) = tags.attitude {
-            self.attitude = attitude;
-        }
-        if present {
+        if tags.emotion.is_some() || tags.attitude.is_some() {
             events.push(StreamEvent::FirstLineTags {
-                emotion: self.emotion.clone(),
-                attitude: self.attitude.clone(),
+                emotion: tags.emotion,
+                attitude: tags.attitude,
             });
         }
         // The prompt's screen-tag line also carries scene state; surface
@@ -1013,9 +995,10 @@ mod tests {
 
     fn first_tags(events: &[StreamEvent]) -> Option<(String, String)> {
         events.iter().find_map(|event| match event {
-            StreamEvent::FirstLineTags { emotion, attitude } => {
-                Some((emotion.to_string(), attitude.to_string()))
-            }
+            StreamEvent::FirstLineTags { emotion, attitude } => Some((
+                emotion.unwrap_or_default().to_owned(),
+                attitude.unwrap_or_default().to_owned(),
+            )),
             _ => None,
         })
     }
@@ -1056,7 +1039,19 @@ mod tests {
         );
         assert_eq!(text_of(&events), "Hi");
         assert!(!text_of(&events).contains("emotion"));
-        assert_eq!(parser.emotion().as_str(), "happy");
+    }
+
+    #[test]
+    fn omitted_or_unknown_tags_are_left_unset_and_near_misses_are_mapped() {
+        let tags = |line: &str| {
+            let mut parser = StreamParser::new();
+            first_tags(&parser.push(&format!("[{line}]\nHi")))
+        };
+        let pair = |emotion: &str, attitude: &str| Some((emotion.to_owned(), attitude.to_owned()));
+        assert_eq!(tags("attitude:deny|undress:off"), pair("", "deny"));
+        assert_eq!(tags("emotion:Smile|attitude:agree"), pair("happy", "agree"));
+        assert_eq!(tags("emotion:zesty|attitude:Agree"), pair("", "agree"));
+        assert_eq!(tags("emotion:zesty|undress:off"), None);
     }
 
     #[test]

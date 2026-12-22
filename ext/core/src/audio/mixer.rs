@@ -1,41 +1,43 @@
 //! Custom 4-bus `cpal` audio mixer (`BGM`, `Ambient`, `SFX`, `Voice`).
 //!
-//! The mixing math lives in [`MixerCore::render`], a pure, allocation-free
-//! kernel that can be driven headlessly in unit tests. [`AudioMixer`] opens
-//! one output stream and moves commands and decoded clips across a
-//! lock-free `ringbuf` command channel; the `cpal` callback never
-//! allocates, locks a contended mutex, or touches disk.
+//! The mixing math lives in [`MixerCore::render`], an allocation-free kernel
+//! that unit tests drive headlessly. [`mixer_control`] opens one output stream
+//! on first use and hands out its [`MixerControl`], which moves commands and
+//! decoded clips across a lock-free `ringbuf` channel; the `cpal` callback
+//! never allocates, frees a clip, locks, or touches disk.
 //!
 //! Only the **Voice** bus publishes loudness to [`shared::LipSyncBus`]:
 //! BGM, ambient, and SFX samples never contribute to the lip-sync RMS.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use nsh_core::prelude::*;
 use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
-use shared::{AssetStore, LipSyncBus};
+use shared::{AssetStore, Envelope, LipSyncBus};
 use thiserror::Error;
 
 use super::decoder::{AudioDecodeError, DecodedAudio, decode_asset, decode_bytes};
-use super::voice_player::{VoicePlayerError, VoiceSink};
+use crate::state::config::Settings;
 
 /// Default crossfade duration for BGM/Ambient switches, in milliseconds.
-pub const DEFAULT_CROSSFADE_MS: u32 = 300;
+const DEFAULT_CROSSFADE_MS: u32 = 300;
 
 /// Capacity of the lock-free command ring buffer (commands, not frames).
-pub const COMMAND_CAPACITY: usize = 64;
+const COMMAND_CAPACITY: usize = 64;
 
 /// Maximum number of simultaneous polyphonic SFX voices.
-pub const MAX_SFX_VOICES: usize = 8;
+const MAX_SFX_VOICES: usize = 8;
 
 /// Number of output frames rendered per scratch buffer pass in the callback.
 const SCRATCH_FRAMES: usize = 512;
 
-/// Per-callback exponential smoothing factor for Voice-bus RMS.
-const VOICE_RMS_SMOOTHING: f32 = 0.35;
+/// Time constant of the Voice-bus RMS smoothing, in seconds. Applied per
+/// rendered frame count, so the mouth moves alike on every device buffer size.
+const VOICE_RMS_TAU: f32 = 0.025;
 
 /// Mixer failures (device setup, command queue, or decoding).
 #[derive(Debug, Error)]
@@ -76,70 +78,74 @@ pub enum Bus {
 /// Per-bus and master gains shared between the controller and the audio
 /// callback through lock-free atomics.
 #[derive(Debug)]
-pub struct BusVolumes {
-    bgm: AtomicU32,
-    ambient: AtomicU32,
-    sfx: AtomicU32,
-    voice: AtomicU32,
+struct BusVolumes {
+    buses: [AtomicU32; 4],
     master: AtomicU32,
 }
 
-impl Default for BusVolumes {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl BusVolumes {
-    /// Creates a mixer volume set with every bus and master at `1.0`.
-    #[must_use]
-    pub fn new() -> Self {
+    /// Every bus and the master at `1.0`.
+    fn new() -> Self {
+        let unity = || AtomicU32::new(1.0_f32.to_bits());
         Self {
-            bgm: AtomicU32::new(1.0_f32.to_bits()),
-            ambient: AtomicU32::new(1.0_f32.to_bits()),
-            sfx: AtomicU32::new(1.0_f32.to_bits()),
-            voice: AtomicU32::new(1.0_f32.to_bits()),
-            master: AtomicU32::new(1.0_f32.to_bits()),
-        }
-    }
-
-    fn cell(&self, bus: Bus) -> &AtomicU32 {
-        match bus {
-            Bus::Bgm => &self.bgm,
-            Bus::Ambient => &self.ambient,
-            Bus::Sfx => &self.sfx,
-            Bus::Voice => &self.voice,
+            buses: std::array::from_fn(|_| unity()),
+            master: unity(),
         }
     }
 
     /// Sets one bus gain (`0.0..=1.0`; non-finite values become `0.0`).
-    pub fn set_volume(&self, bus: Bus, volume: f32) {
-        self.cell(bus)
-            .store(sanitize_gain(volume).to_bits(), Ordering::Relaxed);
+    fn set_volume(&self, bus: Bus, volume: f32) {
+        self.buses[bus as usize].store(sanitize_gain(volume).to_bits(), Ordering::Relaxed);
     }
 
-    /// Reads one bus gain.
-    #[must_use]
-    pub fn volume(&self, bus: Bus) -> f32 {
-        f32::from_bits(self.cell(bus).load(Ordering::Relaxed))
-    }
-
-    /// Sets the master gain (`0.0..=1.0`).
-    pub fn set_master(&self, volume: f32) {
+    /// Sets the master gain (`0.0..=1.0`; non-finite values become `0.0`).
+    fn set_master(&self, volume: f32) {
         self.master
             .store(sanitize_gain(volume).to_bits(), Ordering::Relaxed);
     }
 
-    /// Reads the master gain.
-    #[must_use]
-    pub fn master(&self) -> f32 {
-        f32::from_bits(self.master.load(Ordering::Relaxed))
+    /// Effective gain applied to `bus` (`master * bus`).
+    fn gain(&self, bus: Bus) -> f32 {
+        let load = |cell: &AtomicU32| f32::from_bits(cell.load(Ordering::Relaxed));
+        load(&self.master) * load(&self.buses[bus as usize])
     }
+}
 
-    /// Effective gain applied to `bus` (`master * bus`, clamped to unit).
+/// Playback-rate / gain modifiers ported from legacy `MODE_PLAY_FX`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaybackFx {
+    /// Playback-rate multiplier.
+    pub rate: f32,
+    /// Linear gain multiplier.
+    pub gain: f32,
+}
+
+impl Default for PlaybackFx {
+    fn default() -> Self {
+        Self {
+            rate: 1.0,
+            gain: 1.0,
+        }
+    }
+}
+
+impl PlaybackFx {
+    /// Returns the playback modifiers for a conversation mode
+    /// (`asmr` slows and softens; `immersive` slightly slows; others are
+    /// unity).
     #[must_use]
-    pub fn gain(&self, bus: Bus) -> f32 {
-        (self.master() * self.volume(bus)).clamp(0.0, 1.0)
+    pub fn for_mode(mode: &str) -> Self {
+        match mode {
+            "asmr" => Self {
+                rate: 0.93,
+                gain: 0.82,
+            },
+            "immersive" => Self {
+                rate: 0.97,
+                gain: 0.95,
+            },
+            _ => Self::default(),
+        }
     }
 }
 
@@ -150,8 +156,8 @@ impl BusVolumes {
 #[derive(Debug, Clone)]
 pub struct Clip {
     audio: Arc<DecodedAudio>,
-    gain: f32,
-    rate: f32,
+    fx: PlaybackFx,
+    envelope: Option<Envelope>,
 }
 
 impl Clip {
@@ -160,43 +166,32 @@ impl Clip {
     pub fn new(audio: DecodedAudio) -> Self {
         Self {
             audio: Arc::new(audio),
-            gain: 1.0,
-            rate: 1.0,
+            fx: PlaybackFx::default(),
+            envelope: None,
         }
     }
 
-    /// Sets a linear gain multiplier (`0.0..=1.0`).
+    /// Applies a gain (`0.0..=1.0`) and a playback rate; a rate that is not a
+    /// positive number keeps the clip at its own speed.
     #[must_use]
-    pub fn with_gain(mut self, gain: f32) -> Self {
-        self.gain = sanitize_gain(gain);
+    pub fn with_fx(mut self, fx: PlaybackFx) -> Self {
+        self.fx = PlaybackFx {
+            gain: sanitize_gain(fx.gain),
+            rate: if fx.rate.is_finite() && fx.rate > 0.0 {
+                fx.rate
+            } else {
+                1.0
+            },
+        };
         self
     }
 
-    /// Sets a playback-rate multiplier (for example ASMR slow-down).
+    /// Attaches the recorded loudness that drives the mouth while the clip
+    /// plays on the Voice bus (`None` uses the live Voice-bus RMS).
     #[must_use]
-    pub fn with_rate(mut self, rate: f32) -> Self {
-        if rate.is_finite() && rate > 0.0 {
-            self.rate = rate;
-        }
+    pub fn with_envelope(mut self, envelope: Option<Envelope>) -> Self {
+        self.envelope = envelope;
         self
-    }
-
-    /// Underlying decoded audio.
-    #[must_use]
-    pub fn audio(&self) -> &DecodedAudio {
-        &self.audio
-    }
-
-    /// Clip gain multiplier.
-    #[must_use]
-    pub fn gain(&self) -> f32 {
-        self.gain
-    }
-
-    /// Clip playback rate multiplier.
-    #[must_use]
-    pub fn rate(&self) -> f32 {
-        self.rate
     }
 
     /// Number of frames in the clip.
@@ -205,22 +200,10 @@ impl Clip {
         self.audio.frames()
     }
 
-    /// Clip duration in milliseconds.
-    #[must_use]
-    pub fn duration_ms(&self) -> u64 {
-        self.audio.duration_ms()
-    }
-
-    /// Playback duration in milliseconds at the clip's current playback rate.
+    /// Playback duration in milliseconds at the clip's playback rate.
     #[must_use]
     pub fn playback_duration_ms(&self) -> u64 {
-        let rate = if self.rate.is_finite() && self.rate > 0.0 {
-            self.rate
-        } else {
-            1.0
-        };
-        let scaled = self.duration_ms() as f64 / f64::from(rate);
-        scaled.ceil() as u64
+        (self.audio.duration_ms() as f64 / f64::from(self.fx.rate)).ceil() as u64
     }
 }
 
@@ -245,10 +228,10 @@ impl Playback {
     fn new(clip: &Clip, output_rate: u32, looped: bool) -> Self {
         let clip_rate = f64::from(clip.audio.sample_rate.max(1));
         let output_rate = f64::from(output_rate.max(1));
-        let step = (clip_rate / output_rate) * f64::from(clip.rate.max(f32::MIN_POSITIVE));
+        let step = (clip_rate / output_rate) * f64::from(clip.fx.rate);
         Self {
             clip: Arc::clone(&clip.audio),
-            gain: clip.gain,
+            gain: clip.fx.gain,
             pos: 0.0,
             step,
             looped,
@@ -395,12 +378,8 @@ impl LoopChannel {
     }
 }
 
-/// Pure, allocation-free 4-bus mixing kernel.
-///
-/// Call [`MixerCore::render`] with interleaved `f32` frames; state updates
-/// (`play_bgm`, `play_sfx`, `play_voice`, ...) never allocate on the heap
-/// and need no locks.
-pub struct MixerCore {
+/// Pure, allocation-free 4-bus mixing kernel owned by the audio callback.
+struct MixerCore {
     sample_rate: u32,
     channels: u16,
     volumes: Arc<BusVolumes>,
@@ -412,123 +391,59 @@ pub struct MixerCore {
     sfx_cursor: usize,
     voice: Option<Playback>,
     voice_rms: f32,
-    fade_frames: u32,
 }
 
 impl MixerCore {
-    /// Creates a silent mixer kernel at `sample_rate` and `channels`.
-    ///
-    /// Voice-bus RMS is published into `lipsync`; the speaking flag starts
-    /// `false`.
-    #[must_use]
-    pub fn new(sample_rate: u32, channels: u16, lipsync: LipSyncBus) -> Self {
-        let sample_rate = sample_rate.max(1);
-        let channels = channels.max(1);
+    /// Creates a silent mixer kernel that publishes the Voice-bus RMS into
+    /// `lipsync` and its activity into `voice_speaking`.
+    fn new(
+        sample_rate: u32,
+        channels: u16,
+        volumes: Arc<BusVolumes>,
+        lipsync: LipSyncBus,
+        voice_speaking: Arc<AtomicBool>,
+    ) -> Self {
         let fade_frames = fade_frames_for(sample_rate, DEFAULT_CROSSFADE_MS);
         Self {
             sample_rate,
             channels,
-            volumes: Arc::new(BusVolumes::new()),
+            volumes,
             lipsync,
-            voice_speaking: Arc::new(AtomicBool::new(false)),
+            voice_speaking,
             bgm: LoopChannel::new(fade_frames),
             ambient: LoopChannel::new(fade_frames),
             sfx: std::array::from_fn(|_| None),
             sfx_cursor: 0,
             voice: None,
             voice_rms: 0.0,
-            fade_frames,
         }
     }
 
-    /// Shares an existing volume set between controller and kernel.
-    #[must_use]
-    pub fn with_shared_volumes(mut self, volumes: Arc<BusVolumes>) -> Self {
-        self.volumes = volumes;
-        self
+    fn apply(&mut self, command: MixerCommand) {
+        match command {
+            MixerCommand::Loop(LoopBus::Bgm, clip) => {
+                self.bgm.set(clip.as_ref(), self.sample_rate);
+            }
+            MixerCommand::Loop(LoopBus::Ambient, clip) => {
+                self.ambient.set(clip.as_ref(), self.sample_rate);
+            }
+            MixerCommand::AmbientDuck(duck) => self.ambient.duck = sanitize_gain(duck),
+            MixerCommand::Sfx(clip) => self.play_sfx(&clip),
+            MixerCommand::Voice(Some(clip)) => {
+                self.voice = Some(Playback::new(&clip, self.sample_rate, false));
+                self.voice_speaking.store(true, Ordering::Release);
+            }
+            MixerCommand::Voice(None) => {
+                self.voice = None;
+                self.voice_rms = 0.0;
+                self.voice_speaking.store(false, Ordering::Release);
+                self.lipsync.set_rms(0.0);
+            }
+        }
     }
 
-    /// Shares an existing speaking flag between controller and kernel.
-    #[must_use]
-    pub fn with_speaking_flag(mut self, flag: Arc<AtomicBool>) -> Self {
-        self.voice_speaking = flag;
-        self
-    }
-
-    /// Mixer output sample rate in Hz.
-    #[must_use]
-    pub fn sample_rate(&self) -> u32 {
-        self.sample_rate
-    }
-
-    /// Mixer output channel count.
-    #[must_use]
-    pub fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    /// Shared volume controls.
-    #[must_use]
-    pub fn volumes(&self) -> &BusVolumes {
-        &self.volumes
-    }
-
-    /// The lip-sync bus this mixer publishes Voice-bus RMS into.
-    #[must_use]
-    pub fn lipsync_bus(&self) -> LipSyncBus {
-        self.lipsync.clone()
-    }
-
-    /// Lock-free speaking flag shared with echo suppression.
-    #[must_use]
-    pub fn speaking_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.voice_speaking)
-    }
-
-    /// True while the Voice bus has an active clip.
-    #[must_use]
-    pub fn is_voice_speaking(&self) -> bool {
-        self.voice_speaking.load(Ordering::Acquire)
-    }
-
-    /// Sets one bus gain (`0.0..=1.0`).
-    pub fn set_volume(&self, bus: Bus, volume: f32) {
-        self.volumes.set_volume(bus, volume);
-    }
-
-    /// Sets the master gain (`0.0..=1.0`).
-    pub fn set_master_volume(&self, volume: f32) {
-        self.volumes.set_master(volume);
-    }
-
-    /// Sets the BGM/Ambient crossfade duration (`0` disables crossfading).
-    pub fn set_crossfade_ms(&mut self, fade_ms: u32) {
-        let frames = fade_frames_for(self.sample_rate, fade_ms);
-        self.fade_frames = frames;
-        self.bgm.fade_frames = frames;
-        self.ambient.fade_frames = frames;
-    }
-
-    /// Multiplies the ambient bus by `duck` (for example `0.35` on the
-    /// world-map route).
-    pub fn set_ambient_duck(&mut self, duck: f32) {
-        self.ambient.duck = sanitize_gain(duck);
-    }
-
-    /// Replaces the looping BGM clip (`None` stops with a crossfade).
-    pub fn play_bgm(&mut self, clip: Option<&Clip>) {
-        let sample_rate = self.sample_rate;
-        self.bgm.set(clip, sample_rate);
-    }
-
-    /// Replaces the looping ambient clip (`None` stops with a crossfade).
-    pub fn play_ambient(&mut self, clip: Option<&Clip>) {
-        let sample_rate = self.sample_rate;
-        self.ambient.set(clip, sample_rate);
-    }
-
-    /// Triggers a polyphonic SFX one-shot.
-    pub fn play_sfx(&mut self, clip: &Clip) {
+    /// Triggers a one-shot, replacing the oldest when all slots are busy.
+    fn play_sfx(&mut self, clip: &Clip) {
         let slot = self
             .sfx
             .iter()
@@ -538,26 +453,12 @@ impl MixerCore {
         self.sfx_cursor = (slot + 1) % MAX_SFX_VOICES;
     }
 
-    /// Replaces the exclusive Voice-bus clip and marks speech active.
-    pub fn play_voice(&mut self, clip: &Clip) {
-        self.voice = Some(Playback::new(clip, self.sample_rate, false));
-        self.voice_speaking.store(true, Ordering::Release);
-    }
-
-    /// Stops the Voice-bus clip immediately and clears lip-sync output.
-    pub fn stop_voice(&mut self) {
-        self.voice = None;
-        self.voice_rms = 0.0;
-        self.voice_speaking.store(false, Ordering::Release);
-        self.lipsync.set_rms(0.0);
-    }
-
     /// Renders interleaved output frames into `out`, replacing its
     /// contents.
     ///
     /// Only Voice-bus samples contribute to the RMS written to
     /// [`shared::LipSyncBus`].
-    pub fn render(&mut self, out: &mut [f32]) {
+    fn render(&mut self, out: &mut [f32]) {
         let channels = usize::from(self.channels);
         let frames = out.len() / channels;
         let bgm_gain = self.volumes.gain(Bus::Bgm);
@@ -592,7 +493,9 @@ impl MixerCore {
         } else {
             (voice_energy / voice_samples as f32).sqrt()
         };
-        let smoothed = self.voice_rms + (rms - self.voice_rms) * VOICE_RMS_SMOOTHING;
+        let elapsed = frames as f32 / self.sample_rate as f32;
+        let blend = 1.0 - (-elapsed / VOICE_RMS_TAU).exp();
+        let smoothed = self.voice_rms + (rms - self.voice_rms) * blend;
         self.voice_rms = if rms == 0.0 && smoothed < 1.0e-4 {
             0.0
         } else {
@@ -644,38 +547,76 @@ fn fade_frames_for(sample_rate: u32, fade_ms: u32) -> u32 {
     u32::try_from(frames).unwrap_or(u32::MAX)
 }
 
+/// A bus that plays one looping clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopBus {
+    /// Route-driven background music.
+    Bgm,
+    /// Stage + time-of-day ambience.
+    Ambient,
+}
+
 #[derive(Debug)]
 enum MixerCommand {
-    Bgm(Option<Clip>),
-    Ambient(Option<Clip>),
+    Loop(LoopBus, Option<Clip>),
     AmbientDuck(f32),
     Sfx(Clip),
     Voice(Option<Clip>),
 }
 
-fn apply_command(core: &mut MixerCore, command: MixerCommand) {
-    match command {
-        MixerCommand::Bgm(clip) => core.play_bgm(clip.as_ref()),
-        MixerCommand::Ambient(clip) => core.play_ambient(clip.as_ref()),
-        MixerCommand::AmbientDuck(duck) => core.set_ambient_duck(duck),
-        MixerCommand::Sfx(clip) => core.play_sfx(&clip),
-        MixerCommand::Voice(Some(clip)) => core.play_voice(&clip),
-        MixerCommand::Voice(None) => core.stop_voice(),
+/// Controller half of the command channel.
+struct CommandQueue {
+    producer: HeapProd<MixerCommand>,
+    /// Every clip handed to the callback, kept until it let go of it: freeing
+    /// a two-minute loop (46 MB) takes longer than an audio period.
+    in_flight: Vec<Arc<DecodedAudio>>,
+}
+
+impl CommandQueue {
+    fn push(&mut self, command: MixerCommand) -> AudioMixerResult<()> {
+        self.in_flight.retain(|audio| Arc::strong_count(audio) > 1);
+        if let MixerCommand::Loop(_, Some(clip))
+        | MixerCommand::Sfx(clip)
+        | MixerCommand::Voice(Some(clip)) = &command
+        {
+            self.in_flight.push(Arc::clone(&clip.audio));
+        }
+        self.producer
+            .try_push(command)
+            .map_err(|_| AudioMixerError::QueueFull)
     }
+}
+
+/// Output target for voice audio (the mixer in production, a recorder in
+/// tests).
+pub trait VoiceSink: Send + Sync {
+    /// Replaces the current exclusive Voice-bus clip.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
+    fn play_voice(&self, clip: Clip) -> AudioMixerResult<()>;
+
+    /// Stops the active voice clip immediately.
+    fn stop_voice(&self);
+
+    /// True while a voice clip is playing.
+    fn is_voice_speaking(&self) -> bool;
 }
 
 /// Controller-side handle for the live mixer.
 ///
 /// Commands cross into the audio callback through a lock-free ring buffer;
-/// the small producer mutex is only ever taken on controller threads and
-/// is never touched by the callback.
+/// the queue mutex is only ever taken on controller threads and is never
+/// touched by the callback.
 pub struct MixerControl {
     volumes: Arc<BusVolumes>,
     lipsync: LipSyncBus,
     voice_speaking: Arc<AtomicBool>,
-    producer: Mutex<HeapProd<MixerCommand>>,
+    queue: Mutex<CommandQueue>,
     sample_rate: u32,
-    channels: u16,
+    /// Set once the output stream died (device unplugged, audio server gone).
+    lost: AtomicBool,
 }
 
 impl MixerControl {
@@ -685,44 +626,14 @@ impl MixerControl {
         self.sample_rate
     }
 
-    /// Mixer output channel count.
-    #[must_use]
-    pub fn channels(&self) -> u16 {
-        self.channels
-    }
-
-    /// The shared lip-sync bus.
-    #[must_use]
-    pub fn lipsync_bus(&self) -> LipSyncBus {
-        self.lipsync.clone()
-    }
-
-    /// Shared volume controls.
-    #[must_use]
-    pub fn volumes(&self) -> Arc<BusVolumes> {
-        Arc::clone(&self.volumes)
-    }
-
-    /// Lock-free speaking flag shared with echo suppression.
-    #[must_use]
-    pub fn speaking_flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.voice_speaking)
-    }
-
-    /// True while the Voice bus has an active clip.
-    #[must_use]
-    pub fn is_voice_speaking(&self) -> bool {
-        self.voice_speaking.load(Ordering::Acquire)
-    }
-
-    /// Sets one bus gain (`0.0..=1.0`).
-    pub fn set_volume(&self, bus: Bus, volume: f32) {
-        self.volumes.set_volume(bus, volume);
-    }
-
-    /// Sets the master gain (`0.0..=1.0`).
-    pub fn set_master_volume(&self, volume: f32) {
-        self.volumes.set_master(volume);
+    /// Applies the master and bus volumes of `settings`.
+    pub fn apply_volumes(&self, settings: &Settings) {
+        let audio = &settings.audio;
+        self.volumes.set_master(settings.app.volume);
+        self.volumes.set_volume(Bus::Bgm, audio.bgm);
+        self.volumes.set_volume(Bus::Ambient, audio.ambient);
+        self.volumes.set_volume(Bus::Voice, audio.voice);
+        self.volumes.set_volume(Bus::Sfx, audio.se);
     }
 
     /// Decodes an asset through `store` at the mixer's output sample rate.
@@ -731,8 +642,7 @@ impl MixerControl {
     ///
     /// Returns [`AudioMixerError::Decode`] for asset or decoding failures.
     pub fn load_clip(&self, store: &dyn AssetStore, rel: &str) -> AudioMixerResult<Clip> {
-        let audio = decode_asset(store, rel, self.sample_rate)?;
-        Ok(Clip::new(audio))
+        Ok(Clip::new(decode_asset(store, rel, self.sample_rate)?))
     }
 
     /// Decodes an in-memory audio buffer at the mixer's output sample rate.
@@ -740,34 +650,24 @@ impl MixerControl {
     /// # Errors
     ///
     /// Returns [`AudioMixerError::Decode`] for malformed or unsupported bytes.
-    pub fn load_clip_bytes(&self, bytes: &[u8], extension: Option<&str>) -> AudioMixerResult<Clip> {
-        let audio = decode_bytes(bytes, extension, self.sample_rate)?;
-        Ok(Clip::new(audio))
+    pub fn load_clip_bytes(&self, bytes: impl Into<Vec<u8>>) -> AudioMixerResult<Clip> {
+        Ok(Clip::new(decode_bytes(bytes, None, self.sample_rate)?))
     }
 
     fn send(&self, command: MixerCommand) -> AudioMixerResult<()> {
-        let mut producer = self.producer.lock().unwrap_or_else(PoisonError::into_inner);
-        producer
-            .try_push(command)
-            .map_err(|_| AudioMixerError::QueueFull)
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(command)
     }
 
-    /// Replaces or stops the looping BGM clip.
+    /// Crossfades a looping bus to `clip` (`None` fades it out).
     ///
     /// # Errors
     ///
     /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_bgm(&self, clip: Option<Clip>) -> AudioMixerResult<()> {
-        self.send(MixerCommand::Bgm(clip))
-    }
-
-    /// Replaces or stops the looping ambient clip.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_ambient(&self, clip: Option<Clip>) -> AudioMixerResult<()> {
-        self.send(MixerCommand::Ambient(clip))
+    pub fn play_loop(&self, bus: LoopBus, clip: Option<Clip>) -> AudioMixerResult<()> {
+        self.send(MixerCommand::Loop(bus, clip))
     }
 
     /// Sets the ambient bus duck multiplier.
@@ -788,33 +688,30 @@ impl MixerControl {
         self.send(MixerCommand::Sfx(clip))
     }
 
-    /// Replaces the exclusive Voice-bus clip.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_voice(&self, clip: Clip) -> AudioMixerResult<()> {
-        self.send(MixerCommand::Voice(Some(clip)))
-    }
-
-    /// Stops the exclusive Voice-bus clip immediately.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn stop_voice(&self) -> AudioMixerResult<()> {
-        self.send(MixerCommand::Voice(None))
+    /// The output stream is gone for good: nothing plays any more, so release
+    /// the mouth and the mic's echo gate, and let [`mixer_control`] reopen.
+    fn mark_lost(&self) {
+        self.lost.store(true, Ordering::Release);
+        self.voice_speaking.store(false, Ordering::Release);
+        self.lipsync.set_rms(0.0);
+        self.lipsync.clear_envelope();
     }
 }
 
 impl VoiceSink for MixerControl {
-    fn play_voice(&self, clip: Clip) -> Result<(), VoicePlayerError> {
-        MixerControl::play_voice(self, clip)
-            .map_err(|error| VoicePlayerError::Output(error.to_string()))
+    fn play_voice(&self, mut clip: Clip) -> AudioMixerResult<()> {
+        let envelope = clip.envelope.take();
+        self.send(MixerCommand::Voice(Some(clip)))?;
+        match envelope {
+            Some(envelope) => self.lipsync.set_envelope(envelope),
+            None => self.lipsync.clear_envelope(),
+        }
+        Ok(())
     }
 
     fn stop_voice(&self) {
-        let _ = MixerControl::stop_voice(self);
+        self.lipsync.clear_envelope();
+        let _ = self.send(MixerCommand::Voice(None));
     }
 
     fn is_voice_speaking(&self) -> bool {
@@ -822,257 +719,110 @@ impl VoiceSink for MixerControl {
     }
 }
 
-/// Live 4-bus mixer owning the single `cpal` output stream.
-pub struct AudioMixer {
-    control: Arc<MixerControl>,
-    _stream: cpal::Stream,
-}
-
-impl AudioMixer {
-    /// Opens the default output device and starts the low-latency stream.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::Device`] when no output device can be
-    /// opened, [`AudioMixerError::UnsupportedSampleFormat`] for formats the
-    /// mixer cannot write, and [`AudioMixerError::BuildStream`] when the
-    /// stream fails to start.
-    pub fn start() -> AudioMixerResult<Self> {
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| AudioMixerError::Device("no default output device".to_owned()))?;
-        let supported = device
-            .default_output_config()
-            .map_err(|error| AudioMixerError::Device(error.to_string()))?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        let lipsync = (*crate::audio::shared_lip_sync_bus()).clone();
-        let speaking = crate::audio::shared_voice_speaking();
-        Self::build(device, config, format, lipsync, speaking)
-    }
-
-    /// Starts the mixer wired to explicit shared [`LipSyncBus`] and speaking flag.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError`] when no default output device exists or
-    /// stream creation fails.
-    pub fn start_with_shared(
-        lipsync: LipSyncBus,
-        voice_speaking: Arc<AtomicBool>,
-    ) -> AudioMixerResult<Self> {
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| AudioMixerError::Device("no default output device".to_owned()))?;
-        let supported = device
-            .default_output_config()
-            .map_err(|error| AudioMixerError::Device(error.to_string()))?;
-        let format = supported.sample_format();
-        let config: StreamConfig = supported.into();
-        Self::build(device, config, format, lipsync, voice_speaking)
-    }
-
-    fn build(
-        device: cpal::Device,
-        config: StreamConfig,
-        format: SampleFormat,
-        lipsync: LipSyncBus,
-        voice_speaking: Arc<AtomicBool>,
-    ) -> AudioMixerResult<Self> {
-        let channels = config.channels;
-        let sample_rate = config.sample_rate;
-        let (control, consumer, core) =
-            create_mixer_with_shared(sample_rate, channels, lipsync, voice_speaking);
-        let stream = match format {
-            SampleFormat::F32 => build_stream::<f32>(&device, &config, core, consumer, channels),
-            SampleFormat::F64 => build_stream::<f64>(&device, &config, core, consumer, channels),
-            SampleFormat::I16 => build_stream::<i16>(&device, &config, core, consumer, channels),
-            SampleFormat::U16 => build_stream::<u16>(&device, &config, core, consumer, channels),
-            SampleFormat::I32 => build_stream::<i32>(&device, &config, core, consumer, channels),
-            SampleFormat::I8 => build_stream::<i8>(&device, &config, core, consumer, channels),
-            SampleFormat::U8 => build_stream::<u8>(&device, &config, core, consumer, channels),
-            other => return Err(AudioMixerError::UnsupportedSampleFormat(other)),
-        }?;
-        Ok(Self {
-            control,
-            _stream: stream,
-        })
-    }
-
-    /// Shared controller handle (also usable as a [`VoiceSink`]).
-    #[must_use]
-    pub fn control(&self) -> Arc<MixerControl> {
-        Arc::clone(&self.control)
-    }
-
-    /// Mixer output sample rate in Hz.
-    #[must_use]
-    pub fn sample_rate(&self) -> u32 {
-        self.control.sample_rate()
-    }
-
-    /// Mixer output channel count.
-    #[must_use]
-    pub fn channels(&self) -> u16 {
-        self.control.channels()
-    }
-
-    /// The shared lip-sync bus.
-    #[must_use]
-    pub fn lipsync_bus(&self) -> LipSyncBus {
-        self.control.lipsync_bus()
-    }
-
-    /// Shared volume controls.
-    #[must_use]
-    pub fn volumes(&self) -> Arc<BusVolumes> {
-        self.control.volumes()
-    }
-
-    /// Lock-free speaking flag shared with echo suppression.
-    #[must_use]
-    pub fn speaking_flag(&self) -> Arc<AtomicBool> {
-        self.control.speaking_flag()
-    }
-
-    /// True while the Voice bus has an active clip.
-    #[must_use]
-    pub fn is_voice_speaking(&self) -> bool {
-        self.control.is_voice_speaking()
-    }
-
-    /// Sets one bus gain (`0.0..=1.0`).
-    pub fn set_volume(&self, bus: Bus, volume: f32) {
-        self.control.set_volume(bus, volume);
-    }
-
-    /// Sets the master gain (`0.0..=1.0`).
-    pub fn set_master_volume(&self, volume: f32) {
-        self.control.set_master_volume(volume);
-    }
-
-    /// Decodes an asset through `store` at the mixer's output sample rate.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::Decode`] for asset or decoding failures.
-    pub fn load_clip(&self, store: &dyn AssetStore, rel: &str) -> AudioMixerResult<Clip> {
-        self.control.load_clip(store, rel)
-    }
-
-    /// Replaces or stops the looping BGM clip.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_bgm(&self, clip: Option<Clip>) -> AudioMixerResult<()> {
-        self.control.play_bgm(clip)
-    }
-
-    /// Replaces or stops the looping ambient clip.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_ambient(&self, clip: Option<Clip>) -> AudioMixerResult<()> {
-        self.control.play_ambient(clip)
-    }
-
-    /// Triggers a polyphonic SFX one-shot.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_sfx(&self, clip: Clip) -> AudioMixerResult<()> {
-        self.control.play_sfx(clip)
-    }
-
-    /// Replaces the exclusive Voice-bus clip.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn play_voice(&self, clip: Clip) -> AudioMixerResult<()> {
-        self.control.play_voice(clip)
-    }
-
-    /// Stops the exclusive Voice-bus clip immediately.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
-    pub fn stop_voice(&self) -> AudioMixerResult<()> {
-        self.control.stop_voice()
-    }
-}
-
-fn create_mixer_with_shared(
+/// Builds a controller and the callback side it drives.
+fn create_mixer(
     sample_rate: u32,
     channels: u16,
     lipsync: LipSyncBus,
     voice_speaking: Arc<AtomicBool>,
 ) -> (Arc<MixerControl>, HeapCons<MixerCommand>, MixerCore) {
+    let (sample_rate, channels) = (sample_rate.max(1), channels.max(1));
     let volumes = Arc::new(BusVolumes::new());
-    let ring = HeapRb::<MixerCommand>::new(COMMAND_CAPACITY);
-    let (producer, consumer) = ring.split();
-    let core = MixerCore::new(sample_rate, channels, lipsync.clone())
-        .with_shared_volumes(Arc::clone(&volumes))
-        .with_speaking_flag(Arc::clone(&voice_speaking));
+    let (producer, consumer) = HeapRb::<MixerCommand>::new(COMMAND_CAPACITY).split();
+    let core = MixerCore::new(
+        sample_rate,
+        channels,
+        Arc::clone(&volumes),
+        lipsync.clone(),
+        Arc::clone(&voice_speaking),
+    );
     let control = Arc::new(MixerControl {
         volumes,
         lipsync,
         voice_speaking,
-        producer: Mutex::new(producer),
-        sample_rate: sample_rate.max(1),
-        channels: channels.max(1),
+        queue: Mutex::new(CommandQueue {
+            producer,
+            in_flight: Vec::new(),
+        }),
+        sample_rate,
+        lost: AtomicBool::new(false),
     });
     (control, consumer, core)
 }
 
+/// True when `kind` means a stream stopped for good; everything else (an
+/// xrun, a rerouted default device) leaves it running.
+pub(super) fn stream_lost(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceNotAvailable
+            | cpal::ErrorKind::HostUnavailable
+            | cpal::ErrorKind::StreamInvalidated
+    )
+}
+
+/// Opens the default output device and starts its stream.
+fn open_output() -> AudioMixerResult<(Arc<MixerControl>, cpal::Stream)> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or_else(|| AudioMixerError::Device("no default output device".to_owned()))?;
+    let supported = device
+        .default_output_config()
+        .map_err(|error| AudioMixerError::Device(error.to_string()))?;
+    let format = supported.sample_format();
+    let config: StreamConfig = supported.into();
+    let (control, consumer, core) = create_mixer(
+        config.sample_rate,
+        config.channels,
+        LipSyncBus::global().clone(),
+        super::voice_speaking(),
+    );
+    let build = match format {
+        SampleFormat::F32 => build_stream::<f32>,
+        SampleFormat::F64 => build_stream::<f64>,
+        SampleFormat::I16 => build_stream::<i16>,
+        SampleFormat::U16 => build_stream::<u16>,
+        SampleFormat::I32 => build_stream::<i32>,
+        SampleFormat::I8 => build_stream::<i8>,
+        SampleFormat::U8 => build_stream::<u8>,
+        other => return Err(AudioMixerError::UnsupportedSampleFormat(other)),
+    };
+    let stream = build(&device, config, core, consumer, Arc::clone(&control))?;
+    Ok((control, stream))
+}
+
 fn build_stream<T>(
     device: &cpal::Device,
-    config: &StreamConfig,
+    config: StreamConfig,
     mut core: MixerCore,
     mut consumer: HeapCons<MixerCommand>,
-    channels: u16,
+    control: Arc<MixerControl>,
 ) -> AudioMixerResult<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
-    let channel_count = usize::from(channels.max(1));
-    let mut scratch = vec![0.0_f32; SCRATCH_FRAMES * channel_count];
+    let mut scratch = vec![0.0_f32; SCRATCH_FRAMES * usize::from(core.channels)];
     let stream = device
         .build_output_stream(
-            *config,
+            config,
             move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
                 while let Some(command) = consumer.try_pop() {
-                    apply_command(&mut core, command);
+                    core.apply(command);
                 }
-                let mut offset = 0_usize;
-                while offset < data.len() {
-                    let remaining = data.len() - offset;
-                    let max_samples = scratch.len().min(remaining);
-                    let frames = max_samples / channel_count;
-                    if frames == 0 {
-                        for sample in &mut data[offset..] {
-                            *sample = T::from_sample(0.0_f32);
-                        }
-                        break;
-                    }
-                    let sample_len = frames * channel_count;
-                    core.render(&mut scratch[..sample_len]);
-                    for (dst, src) in data[offset..offset + sample_len]
-                        .iter_mut()
-                        .zip(scratch[..sample_len].iter())
-                    {
+                for chunk in data.chunks_mut(scratch.len()) {
+                    let mixed = &mut scratch[..chunk.len()];
+                    core.render(mixed);
+                    for (dst, src) in chunk.iter_mut().zip(mixed) {
                         *dst = T::from_sample(*src);
                     }
-                    offset += sample_len;
                 }
             },
-            |error| tracing::error!(%error, "audio output stream error"),
+            move |error| {
+                tracing::error!(%error, "audio output stream error");
+                if stream_lost(error.kind()) {
+                    control.mark_lost();
+                }
+            },
             None,
         )
         .map_err(|error| AudioMixerError::BuildStream(error.to_string()))?;
@@ -1082,15 +832,116 @@ where
     Ok(stream)
 }
 
+/// Process-wide handle to the audio mixer thread.
+///
+/// `cpal::Stream` is `!Send`, and on Windows WASAPI `DefaultDeviceMonitor::drop`
+/// touches `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting the stream on
+/// a dedicated thread's stack (never in `nsh-engine`'s TLS) prevents the
+/// TLS-destruction-order panic (`0xc0000409`) when the engine thread exits.
+struct MixerHandle {
+    control: Arc<MixerControl>,
+    /// Dropping it ends the thread, and the stream with it.
+    _shutdown_tx: std::sync::mpsc::Sender<()>,
+}
+
+static MIXER: Mutex<Option<MixerHandle>> = Mutex::new(None);
+
+fn lock_mixer() -> MutexGuard<'static, Option<MixerHandle>> {
+    MIXER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn spawn_mixer_thread() -> AudioMixerResult<MixerHandle> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("ryza-audio-mixer".to_owned())
+        .spawn(move || match open_output() {
+            Ok((control, stream)) => {
+                let _ = ready_tx.send(Ok(control));
+                let _ = shutdown_rx.recv();
+                drop(stream);
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+            }
+        })
+        .map_err(|error| AudioMixerError::Device(error.to_string()))?;
+    let control = ready_rx
+        .recv()
+        .map_err(|_| AudioMixerError::Device("mixer thread exited early".to_owned()))??;
+    Ok(MixerHandle {
+        control,
+        _shutdown_tx: shutdown_tx,
+    })
+}
+
+/// The mixer's control, opening the default output device on first use and
+/// again after the device was lost; `None` when no audio output is available,
+/// or under the headless driver ([`super::HeadlessAudio`]).
+pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
+    if super::headless() {
+        return None;
+    }
+    let mut slot = lock_mixer();
+    if let Some(handle) = slot.as_ref() {
+        if !handle.control.lost.load(Ordering::Acquire) {
+            return Some(Arc::clone(&handle.control));
+        }
+        *slot = None;
+        super::scene::forget_playing();
+    }
+    match spawn_mixer_thread() {
+        Ok(handle) => {
+            let control = Arc::clone(&handle.control);
+            global::<Settings>().with(|settings| control.apply_volumes(settings));
+            *slot = Some(handle);
+            Some(control)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "audio output unavailable; speech disabled");
+            None
+        }
+    }
+}
+
+/// Applies the volumes of `settings` to the mixer when an output device is
+/// already open; never opens one.
+pub(crate) fn apply_live_volumes(settings: &Settings) {
+    if let Some(handle) = lock_mixer().as_ref() {
+        handle.control.apply_volumes(settings);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn test_mixer(
+        sample_rate: u32,
+        channels: u16,
+    ) -> (Arc<MixerControl>, HeapCons<MixerCommand>, MixerCore) {
+        create_mixer(
+            sample_rate,
+            channels,
+            LipSyncBus::new(),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
     fn test_core(sample_rate: u32, channels: u16) -> (MixerCore, LipSyncBus) {
-        let bus = LipSyncBus::new();
-        let mut core = MixerCore::new(sample_rate, channels, bus.clone());
-        core.set_crossfade_ms(0);
+        let (_, _, mut core) = test_mixer(sample_rate, channels);
+        core.bgm.fade_frames = 0;
+        core.ambient.fade_frames = 0;
+        let bus = core.lipsync.clone();
         (core, bus)
+    }
+
+    fn speaking(core: &MixerCore) -> bool {
+        core.voice_speaking.load(Ordering::Acquire)
+    }
+
+    fn with_rate(clip: Clip, rate: f32) -> Clip {
+        clip.with_fx(PlaybackFx { rate, gain: 1.0 })
     }
 
     fn constant_clip(sample_rate: u32, channels: u16, frames: usize, value: f32) -> Clip {
@@ -1099,7 +950,7 @@ mod tests {
     }
 
     fn render_frames(core: &mut MixerCore, frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0_f32; frames * usize::from(core.channels())];
+        let mut out = vec![0.0_f32; frames * usize::from(core.channels)];
         core.render(&mut out);
         out
     }
@@ -1109,18 +960,18 @@ mod tests {
         let (mut core, bus) = test_core(1_000, 2);
         let clip = constant_clip(1_000, 2, 200, 0.5);
 
-        core.play_bgm(Some(&clip));
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, Some(clip.clone())));
         let out = render_frames(&mut core, 8);
         assert!(out.iter().all(|sample| (sample - 0.5).abs() < 1.0e-5));
         assert_eq!(bus.rms(), 0.0, "BGM must not move LipSyncBus");
-        assert!(!core.is_voice_speaking());
+        assert!(!speaking(&core));
 
-        core.play_bgm(None);
-        core.play_ambient(Some(&clip));
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, None));
+        core.apply(MixerCommand::Loop(LoopBus::Ambient, Some(clip)));
         let out = render_frames(&mut core, 8);
         assert!(out.iter().all(|sample| (sample - 0.5).abs() < 1.0e-5));
         assert_eq!(bus.rms(), 0.0, "ambient must not move LipSyncBus");
-        assert!(!core.is_voice_speaking());
+        assert!(!speaking(&core));
     }
 
     #[test]
@@ -1151,8 +1002,8 @@ mod tests {
     fn voice_bus_drives_lipsync_and_speaking_flag() {
         let (mut core, bus) = test_core(1_000, 1);
         let clip = constant_clip(1_000, 1, 50, 0.5);
-        core.play_voice(&clip);
-        assert!(core.is_voice_speaking());
+        core.apply(MixerCommand::Voice(Some(clip)));
+        assert!(speaking(&core));
 
         let out = render_frames(&mut core, 10);
         assert!(out.iter().all(|sample| (sample - 0.5).abs() < 1.0e-5));
@@ -1160,11 +1011,11 @@ mod tests {
             bus.rms() > 0.0,
             "voice playback must publish positive Lipsync RMS"
         );
-        assert!(core.is_voice_speaking(), "clip still has frames remaining");
+        assert!(speaking(&core), "clip still has frames remaining");
 
         render_frames(&mut core, 50);
         assert!(
-            !core.is_voice_speaking(),
+            !speaking(&core),
             "speaking flag clears once the clip finishes"
         );
         for _ in 0..100 {
@@ -1177,12 +1028,12 @@ mod tests {
     fn voice_stop_clears_flag_and_lipsync_rms() {
         let (mut core, bus) = test_core(1_000, 2);
         let clip = constant_clip(1_000, 2, 100, 0.6);
-        core.play_voice(&clip);
+        core.apply(MixerCommand::Voice(Some(clip)));
         render_frames(&mut core, 4);
         assert!(bus.rms() > 0.0);
 
-        core.stop_voice();
-        assert!(!core.is_voice_speaking());
+        core.apply(MixerCommand::Voice(None));
+        assert!(!speaking(&core));
         assert_eq!(bus.rms(), 0.0);
         let out = render_frames(&mut core, 4);
         assert!(out.iter().all(|sample| *sample == 0.0));
@@ -1191,9 +1042,9 @@ mod tests {
     #[test]
     fn muted_voice_bus_is_heard_as_silence_on_lipsync() {
         let (mut core, bus) = test_core(1_000, 1);
-        core.set_volume(Bus::Voice, 0.0);
+        core.volumes.set_volume(Bus::Voice, 0.0);
         let clip = constant_clip(1_000, 1, 20, 0.5);
-        core.play_voice(&clip);
+        core.apply(MixerCommand::Voice(Some(clip)));
         let out = render_frames(&mut core, 10);
         assert!(out.iter().all(|sample| *sample == 0.0));
         assert_eq!(bus.rms(), 0.0);
@@ -1206,14 +1057,14 @@ mod tests {
         let ambient = constant_clip(1_000, 2, 100, 0.25);
         let sfx = constant_clip(1_000, 2, 100, 0.1);
         let voice = constant_clip(1_000, 2, 100, 0.4);
-        core.set_volume(Bus::Bgm, 0.5);
-        core.set_volume(Bus::Ambient, 0.0);
-        core.set_volume(Bus::Sfx, 1.0);
-        core.set_volume(Bus::Voice, 0.25);
-        core.play_bgm(Some(&bgm));
-        core.play_ambient(Some(&ambient));
+        core.volumes.set_volume(Bus::Bgm, 0.5);
+        core.volumes.set_volume(Bus::Ambient, 0.0);
+        core.volumes.set_volume(Bus::Sfx, 1.0);
+        core.volumes.set_volume(Bus::Voice, 0.25);
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, Some(bgm)));
+        core.apply(MixerCommand::Loop(LoopBus::Ambient, Some(ambient)));
         core.play_sfx(&sfx);
-        core.play_voice(&voice);
+        core.apply(MixerCommand::Voice(Some(voice)));
 
         let out = render_frames(&mut core, 1);
         let expected = 0.5 * 0.5 + 0.1 + 0.4 * 0.25;
@@ -1223,7 +1074,7 @@ mod tests {
             out[0]
         );
 
-        core.set_master_volume(0.5);
+        core.volumes.set_master(0.5);
         let out = render_frames(&mut core, 1);
         assert!(
             (out[0] - expected * 0.5).abs() < 1.0e-5,
@@ -1236,23 +1087,21 @@ mod tests {
     fn volumes_clamp_and_sanitize_non_finite_values() {
         let volumes = BusVolumes::new();
         volumes.set_volume(Bus::Bgm, 2.0);
-        assert_eq!(volumes.volume(Bus::Bgm), 1.0);
+        assert_eq!(volumes.gain(Bus::Bgm), 1.0);
         volumes.set_volume(Bus::Bgm, f32::NAN);
-        assert_eq!(volumes.volume(Bus::Bgm), 0.0);
+        assert_eq!(volumes.gain(Bus::Bgm), 0.0);
         volumes.set_master(-1.0);
-        assert_eq!(volumes.master(), 0.0);
         assert_eq!(volumes.gain(Bus::Voice), 0.0);
     }
 
     #[test]
     fn bgm_crossfades_from_outgoing_to_incoming_clip() {
-        let bus = LipSyncBus::new();
-        let mut core = MixerCore::new(1_000, 1, bus);
-        core.set_crossfade_ms(100);
+        let (mut core, _bus) = test_core(1_000, 1);
+        core.bgm.fade_frames = 100;
 
         let loud = constant_clip(1_000, 1, 2_000, 1.0);
         let silent = constant_clip(1_000, 1, 2_000, 0.0);
-        core.play_bgm(Some(&loud));
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, Some(loud)));
         render_frames(&mut core, 101);
         let steady = render_frames(&mut core, 1);
         assert!(
@@ -1261,7 +1110,7 @@ mod tests {
             steady[0]
         );
 
-        core.play_bgm(Some(&silent));
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, Some(silent)));
         let during = render_frames(&mut core, 50);
         let midpoint = during[49];
         assert!(
@@ -1275,7 +1124,7 @@ mod tests {
             "outgoing clip must be silent once the crossfade finishes"
         );
 
-        core.play_bgm(None);
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, None));
         render_frames(&mut core, 120);
         assert!(
             !core.bgm.is_active(),
@@ -1287,11 +1136,11 @@ mod tests {
     fn ambient_replace_and_stop_crossfade_cleanly() {
         let (mut core, _bus) = test_core(1_000, 1);
         let first = constant_clip(1_000, 1, 200, 0.8);
-        core.play_ambient(Some(&first));
+        core.apply(MixerCommand::Loop(LoopBus::Ambient, Some(first)));
         let out = render_frames(&mut core, 4);
         assert!((out[0] - 0.8).abs() < 1.0e-5);
 
-        core.play_ambient(None);
+        core.apply(MixerCommand::Loop(LoopBus::Ambient, None));
         let out = render_frames(&mut core, 2);
         assert!(out.iter().all(|sample| *sample == 0.0));
         assert!(!core.ambient.is_active());
@@ -1302,9 +1151,9 @@ mod tests {
         let (mut core, _bus) = test_core(1_000, 1);
         let ambient = constant_clip(1_000, 1, 100, 0.8);
         let bgm = constant_clip(1_000, 1, 100, 0.4);
-        core.set_ambient_duck(0.35);
-        core.play_ambient(Some(&ambient));
-        core.play_bgm(Some(&bgm));
+        core.apply(MixerCommand::AmbientDuck(0.35));
+        core.apply(MixerCommand::Loop(LoopBus::Ambient, Some(ambient)));
+        core.apply(MixerCommand::Loop(LoopBus::Bgm, Some(bgm)));
         let out = render_frames(&mut core, 1);
         let expected = 0.8 * 0.35 + 0.4;
         assert!((out[0] - expected).abs() < 1.0e-5);
@@ -1313,23 +1162,23 @@ mod tests {
     #[test]
     fn clip_rate_slows_down_playback_positions() {
         let (mut core, _bus) = test_core(1_000, 1);
-        let clip = constant_clip(1_000, 1, 10, 0.5).with_rate(0.5);
-        core.play_voice(&clip);
+        let clip = with_rate(constant_clip(1_000, 1, 10, 0.5), 0.5);
+        core.apply(MixerCommand::Voice(Some(clip)));
         let out = render_frames(&mut core, 10);
         assert!(out.iter().all(|sample| (sample - 0.5).abs() < 1.0e-5));
         assert!(
-            core.is_voice_speaking(),
+            speaking(&core),
             "half-rate clip should still have frames after 10 output frames"
         );
         render_frames(&mut core, 12);
-        assert!(!core.is_voice_speaking());
+        assert!(!speaking(&core));
     }
 
     #[test]
     fn render_zero_fills_trailing_partial_frame() {
         let (mut core, _bus) = test_core(1_000, 2);
         let clip = constant_clip(1_000, 2, 10, 0.5);
-        core.play_voice(&clip);
+        core.apply(MixerCommand::Voice(Some(clip)));
         let mut out = vec![9.0_f32; 5];
         core.render(&mut out);
         assert_eq!(out[0], 0.5);
@@ -1341,18 +1190,78 @@ mod tests {
 
     #[test]
     fn clip_playback_duration_scales_inversely_with_rate() {
-        let clip = constant_clip(1_000, 1, 100, 0.5);
-        assert_eq!(clip.duration_ms(), 100);
-        assert_eq!(clip.playback_duration_ms(), 100);
+        let clip = constant_clip(1_000, 1, 1_000, 0.5);
+        assert_eq!(clip.playback_duration_ms(), 1_000);
+        assert_eq!(with_rate(clip.clone(), 0.5).playback_duration_ms(), 2_000);
+        assert_eq!(with_rate(clip.clone(), 0.93).playback_duration_ms(), 1_076);
+        assert_eq!(with_rate(clip, 0.0).playback_duration_ms(), 1_000);
+    }
 
-        let slow = clip.with_rate(0.5);
-        assert_eq!(slow.playback_duration_ms(), 200);
+    #[test]
+    fn mode_play_fx_matches_legacy_modifiers() {
+        let fx = |rate, gain| PlaybackFx { rate, gain };
+        assert_eq!(PlaybackFx::for_mode("asmr"), fx(0.93, 0.82));
+        assert_eq!(PlaybackFx::for_mode("immersive"), fx(0.97, 0.95));
+        assert_eq!(PlaybackFx::for_mode("story"), PlaybackFx::default());
+        assert_eq!(PlaybackFx::for_mode("chat"), PlaybackFx::default());
+    }
 
-        let asmr = constant_clip(1_000, 1, 1_000, 0.5).with_rate(0.93);
-        assert_eq!(asmr.playback_duration_ms(), 1_076);
+    #[test]
+    fn voice_loudness_smoothing_does_not_depend_on_the_buffer_size() {
+        let level_after_40_ms = |frames_per_callback: usize| {
+            let (mut core, bus) = test_core(48_000, 1);
+            let clip = constant_clip(48_000, 1, 4_800, 0.5);
+            core.apply(MixerCommand::Voice(Some(clip)));
+            for _ in 0..1_920 / frames_per_callback {
+                render_frames(&mut core, frames_per_callback);
+            }
+            bus.rms()
+        };
+        let (small, large) = (level_after_40_ms(64), level_after_40_ms(480));
+        assert!((small - large).abs() < 1.0e-3, "{small} vs {large}");
+    }
 
-        let ignored = constant_clip(1_000, 1, 100, 0.5).with_rate(0.0);
-        assert_eq!(ignored.rate(), 1.0);
-        assert_eq!(ignored.playback_duration_ms(), 100);
+    #[test]
+    fn the_callback_never_frees_the_last_reference_to_a_clip() {
+        let (control, mut consumer, mut core) = test_mixer(1_000, 1);
+        let clip = constant_clip(1_000, 1, 4, 0.5);
+        let audio = Arc::downgrade(&clip.audio);
+        control.play_sfx(clip).expect("queued");
+        core.apply(consumer.try_pop().expect("command"));
+        render_frames(&mut core, 8);
+        assert!(core.sfx.iter().all(Option::is_none), "one-shot finished");
+        assert_eq!(audio.strong_count(), 1, "the controller still holds it");
+
+        control.set_ambient_duck(1.0).expect("queued");
+        assert_eq!(audio.strong_count(), 0, "the next command frees it");
+    }
+
+    #[test]
+    fn a_recorded_envelope_drives_the_mouth_until_the_next_voice_clip_or_stop() {
+        let (control, _consumer, _core) = test_mixer(1_000, 1);
+        let clip = || constant_clip(1_000, 1, 100, 0.5);
+        let recorded = || clip().with_envelope(Some(Envelope::new(60_000, vec![0.7])));
+
+        control.play_voice(recorded()).expect("recorded");
+        assert_eq!(control.lipsync.envelope_rms_at(0), Some(0.7));
+        control.play_voice(clip()).expect("synthesized");
+        assert_eq!(control.lipsync.envelope_rms_at(0), None);
+        control.play_voice(recorded()).expect("recorded");
+        control.stop_voice();
+        assert_eq!(control.lipsync.envelope_rms_at(0), None);
+    }
+
+    #[test]
+    fn a_lost_output_device_releases_the_mouth_and_the_echo_gate() {
+        let (control, _consumer, mut core) = test_mixer(1_000, 1);
+        core.apply(MixerCommand::Voice(Some(constant_clip(1_000, 1, 100, 0.5))));
+        render_frames(&mut core, 10);
+        assert!(control.is_voice_speaking());
+
+        control.mark_lost();
+        assert!(!control.is_voice_speaking());
+        assert_eq!(control.lipsync.effective_rms(), 0.0);
+        assert!(stream_lost(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(!stream_lost(cpal::ErrorKind::DeviceChanged));
     }
 }

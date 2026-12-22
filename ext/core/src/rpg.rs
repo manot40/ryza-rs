@@ -26,13 +26,15 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use nsh_core::prelude::*;
 use serde::Deserialize;
 use shared::{AssetStore, HOME_STAGE, TimeOfDay};
 use thiserror::Error;
 
 use crate::SaveSnapshot;
-use crate::audio::sfx_asset_path;
+use crate::audio::mixer::{VoiceSink, mixer_control};
+use crate::audio::scene::sfx_asset_path;
 use crate::nsh_exports::{ensure_initialized, localize_canonical, now_ms, snapshot_all, transact};
 use crate::state::game::{BagOwner, GameState, item_def};
 use crate::state::memory::{CardLayer, MemoryCard};
@@ -42,7 +44,7 @@ use crate::state::misc::{
 };
 use crate::state::quests::{POOL, QuestDef, QuestState, SIDE_REWARD, pool_def, reward_for};
 use crate::state::world::WorldData;
-use crate::talk::{interrupt_speech, mixer_control, world_data};
+use crate::talk::{interrupt_speech, world_data};
 use crate::tts::voicebank::{VoiceBank, load_clip as load_voice_clip, voice_locale};
 
 /// Stamina one trip on the world map costs (waived under cheat).
@@ -1315,6 +1317,32 @@ fn play_sfx_clip(name: &str) -> bool {
     }
 }
 
+/// Plays a recorded voice clip on the Voice bus, its loudness envelope driving
+/// the mouth.
+fn play_recorded_clip(store: &dyn AssetStore, path: &str) -> bool {
+    let Some(control) = mixer_control() else {
+        return false;
+    };
+    let clip = load_voice_clip(store, path)
+        .map_err(|error| error.to_string())
+        .and_then(|recorded| {
+            control
+                .load_clip_bytes(recorded.audio)
+                .map(|clip| clip.with_envelope(recorded.envelope))
+                .map_err(|error| error.to_string())
+        });
+    match clip {
+        Ok(clip) => {
+            interrupt_speech();
+            control.play_voice(clip).is_ok()
+        }
+        Err(error) => {
+            tracing::warn!(%error, %path, "recorded clip failed to load");
+            false
+        }
+    }
+}
+
 fn play_tap_voice_clip(overlay: &str) -> bool {
     let settings = global::<crate::state::config::Settings>().with(Clone::clone);
     crate::audio::note_request(true);
@@ -1362,23 +1390,7 @@ fn play_tap_voice_clip(overlay: &str) -> bool {
         return false;
     }
     let pick_idx = usize::try_from(now_ms().unsigned_abs()).unwrap_or(0) % candidates.len();
-    let path = &candidates[pick_idx];
-    let Ok(clip) = load_voice_clip(store.as_ref(), path) else {
-        return false;
-    };
-    let Some(control) = mixer_control() else {
-        return false;
-    };
-    match control.load_clip_bytes(&clip.audio, Some("m4a")) {
-        Ok(decoded) => {
-            interrupt_speech();
-            control.play_voice(decoded).is_ok()
-        }
-        Err(error) => {
-            tracing::warn!(%error, %path, "tap voice clip failed to decode");
-            false
-        }
-    }
+    play_recorded_clip(store.as_ref(), &candidates[pick_idx])
 }
 
 fn play_well_done_clip() -> bool {
@@ -1397,26 +1409,7 @@ fn play_well_done_clip() -> bool {
     else {
         return false;
     };
-    let store = asset_store();
-    let Ok(clip) = load_voice_clip(store.as_ref(), path) else {
-        return false;
-    };
-    let Some(control) = mixer_control() else {
-        return false;
-    };
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(std::ffi::OsStr::to_str);
-    match control.load_clip_bytes(&clip.audio, extension) {
-        Ok(decoded) => {
-            interrupt_speech();
-            control.play_voice(decoded).is_ok()
-        }
-        Err(error) => {
-            tracing::warn!(%error, "well-done clip failed to decode");
-            false
-        }
-    }
+    play_recorded_clip(asset_store().as_ref(), path)
 }
 
 // --- NSH module ----------------------------------------------------------------------
@@ -1582,12 +1575,9 @@ impl RyzaRpg {
         };
         // A portrait is ~0.5 MB: read and encode it off the UI turn.
         let read = tokio::task::spawn_blocking(move || {
-            asset_store().read(&rel).map(|bytes| {
-                format!(
-                    "data:image/png;base64,{}",
-                    crate::tts::base64_encode(&bytes)
-                )
-            })
+            asset_store()
+                .read(&rel)
+                .map(|bytes| format!("data:image/png;base64,{}", BASE64_STANDARD.encode(bytes)))
         })
         .await;
         match read {

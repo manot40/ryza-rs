@@ -36,8 +36,7 @@ use crate::ai::parsers::StateDelta;
 use crate::ai::prompt::{PromptContext, ScreenTags, compile_system_prompt};
 use crate::ai::providers::ProviderKind;
 use crate::audio::decoder::decode_bytes;
-use crate::audio::mixer::{AudioMixer, Bus, Clip, MixerControl};
-use crate::audio::voice_player::{PlaybackFx, VoiceSink};
+use crate::audio::mixer::{Clip, PlaybackFx, VoiceSink, mixer_control};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
     publish_derived, snapshot_all, store,
@@ -51,7 +50,7 @@ use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
 use crate::tts::cache::VoiceCache;
 use crate::tts::prepare::{LinePreparer, SpeechLinePreparer};
-use crate::tts::{HttpTtsBackend, SentenceTtsQueue, TtsBackend, TtsSentence};
+use crate::tts::{HttpTtsBackend, SpeechSynth};
 
 /// Why a turn could not start or a talk op failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -593,7 +592,7 @@ async fn play_audio(
     on_start: Option<tokio::sync::oneshot::Sender<u32>>,
 ) -> bool {
     let clip = match decode_bytes(audio, None, output.sample_rate) {
-        Ok(decoded) => shape_clip(Clip::new(decoded), output.fx),
+        Ok(decoded) => Clip::new(decoded).with_fx(output.fx),
         Err(error) => {
             crate::diag::log_error(
                 "tts",
@@ -647,6 +646,19 @@ pub(crate) enum ReplayPlan {
     Speak(String),
 }
 
+/// Ryza's history entry `id` and the player's line right before it (empty when
+/// there is none).
+fn reply_with_prompt(history: &[HistoryEntry], id: &str) -> Option<(HistoryEntry, String)> {
+    let index = history
+        .iter()
+        .position(|entry| entry.id == id && entry.role == "assistant")?;
+    let player_text = history[..index]
+        .last()
+        .filter(|entry| entry.role == "user")
+        .map_or_else(String::new, |entry| entry.text.clone());
+    Some((history[index].clone(), player_text))
+}
+
 /// Chooses exact cached-clip replay when every recorded digest is present,
 /// else falls back to re-speaking the entry as one whole-reply clip.
 pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool) -> ReplayPlan {
@@ -698,7 +710,7 @@ pub async fn play_cached_clips(
     reason = "pure testable entry point taking explicit dependencies"
 )]
 pub async fn run_reply_speech(
-    queue: SentenceTtsQueue,
+    synth: SpeechSynth,
     settings: SpeechSettings,
     text: String,
     emotion: Option<String>,
@@ -710,20 +722,19 @@ pub async fn run_reply_speech(
     if cancel.is_cancelled() {
         return None;
     }
-    let emotion_str = emotion.as_deref().unwrap_or_default();
     let prepared = tokio::select! {
         biased;
         () = cancel.cancelled() => return None,
-        line = preparer.prepare(&text, emotion_str) => line,
+        line = preparer.prepare(&text, emotion.as_deref().unwrap_or_default()) => line,
     };
-    if prepared.trim().is_empty() {
+    if prepared.text.trim().is_empty() {
         return None;
     }
-    let sentence = TtsSentence::new(0, prepared, emotion.as_deref());
+    let emotion = Some(prepared.emotion.as_str()).filter(|emotion| !emotion.is_empty());
     let clip = match tokio::select! {
         biased;
         () = cancel.cancelled() => return None,
-        result = queue.synthesize_sentence(&settings.tts, &settings.lang, &settings.mode, &sentence) => result,
+        result = synth.synthesize(&settings.tts, &prepared.text, &settings.lang, &settings.mode, emotion) => result,
     } {
         Ok(clip) => clip,
         Err(error) => {
@@ -745,16 +756,6 @@ pub async fn run_reply_speech(
     )
     .await;
     played.pop()
-}
-
-fn shape_clip(mut clip: Clip, fx: PlaybackFx) -> Clip {
-    if (fx.gain - 1.0).abs() > f32::EPSILON {
-        clip = clip.with_gain(fx.gain);
-    }
-    if (fx.rate - 1.0).abs() > f32::EPSILON {
-        clip = clip.with_rate(fx.rate);
-    }
-    clip
 }
 
 /// The speech task currently playing on the Voice bus.
@@ -790,107 +791,6 @@ fn stop_active_speech() {
     stop_speech_slot(&ACTIVE_SPEECH);
 }
 
-/// Process-wide handle to the audio mixer thread.
-///
-/// `cpal::Stream` is `!Send`, and on Windows WASAPI `DefaultDeviceMonitor::drop`
-/// touches `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting `AudioMixer` on
-/// a dedicated thread's stack (never in `nsh-engine`'s TLS) prevents the
-/// TLS-destruction-order panic (`0xc0000409`) when the engine thread exits.
-struct MixerHandle {
-    control: Arc<MixerControl>,
-    _shutdown_tx: std::sync::mpsc::Sender<()>,
-}
-
-static MIXER: Mutex<Option<MixerHandle>> = Mutex::new(None);
-
-fn lock_mixer() -> std::sync::MutexGuard<'static, Option<MixerHandle>> {
-    match MIXER.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn spawn_mixer_thread() -> Result<MixerHandle, String> {
-    let (ready_tx, ready_rx) =
-        std::sync::mpsc::sync_channel::<Result<Arc<MixerControl>, String>>(1);
-    let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
-    std::thread::Builder::new()
-        .name("ryza-audio-mixer".to_owned())
-        .spawn(move || match AudioMixer::start() {
-            Ok(mixer) => {
-                let control = mixer.control();
-                let _ = ready_tx.send(Ok(control));
-                // Keep `mixer` alive on this thread's stack until shutdown;
-                // dropping it here runs before this thread's COM TLS tears down.
-                let _ = shutdown_rx.recv();
-                drop(mixer);
-            }
-            Err(error) => {
-                let _ = ready_tx.send(Err(error.to_string()));
-            }
-        })
-        .map_err(|error| format!("audio mixer thread spawn failed: {error}"))?;
-    let control = ready_rx
-        .recv()
-        .map_err(|_| "audio mixer thread exited before starting".to_owned())??;
-    Ok(MixerHandle {
-        control,
-        _shutdown_tx: shutdown_tx,
-    })
-}
-
-/// The mixer's `Send + Sync` control, opening the default output device on
-/// first use; `None` when no audio output is available, or under the
-/// headless driver ([`crate::audio::HeadlessAudio`]).
-pub(crate) fn mixer_control() -> Option<Arc<MixerControl>> {
-    if crate::audio::headless() {
-        return None;
-    }
-    let mut slot = lock_mixer();
-    if let Some(handle) = slot.as_ref() {
-        return Some(Arc::clone(&handle.control));
-    }
-    match spawn_mixer_thread() {
-        Ok(handle) => {
-            let settings = global::<Settings>().with(Clone::clone);
-            let unit = |v: f32| {
-                if v.is_finite() {
-                    v.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }
-            };
-            handle.control.set_master_volume(unit(settings.app.volume));
-            handle
-                .control
-                .set_volume(Bus::Bgm, unit(settings.audio.bgm));
-            handle
-                .control
-                .set_volume(Bus::Ambient, unit(settings.audio.ambient));
-            handle
-                .control
-                .set_volume(Bus::Voice, unit(settings.audio.voice));
-            handle.control.set_volume(Bus::Sfx, unit(settings.audio.se));
-            let control = Arc::clone(&handle.control);
-            *slot = Some(handle);
-            Some(control)
-        }
-        Err(error) => {
-            tracing::warn!(%error, "audio output unavailable; speech disabled");
-            None
-        }
-    }
-}
-
-/// Returns the live mixer control only if an output device is already open;
-/// never opens the device. Settings volume changes use this so saving an
-/// audio tab does not start hardware.
-pub(crate) fn live_mixer_control() -> Option<Arc<MixerControl>> {
-    lock_mixer()
-        .as_ref()
-        .map(|handle| Arc::clone(&handle.control))
-}
-
 /// The Voice-bus output, opening the default device on first use.
 fn voice_output(mode: &str) -> Option<SpeechOutput> {
     let control = mixer_control()?;
@@ -908,18 +808,17 @@ pub(crate) fn interrupt_speech() {
     stop_active_speech();
 }
 
-/// The shared synthesis queue (HTTP backend + disk cache under the app data dir).
-fn tts_queue() -> Option<SentenceTtsQueue> {
-    static QUEUE: OnceLock<Option<SentenceTtsQueue>> = OnceLock::new();
-    QUEUE
+/// The shared synthesizer (HTTP backend + disk cache under the app data dir).
+fn speech_synth() -> Option<SpeechSynth> {
+    static SYNTH: OnceLock<Option<SpeechSynth>> = OnceLock::new();
+    SYNTH
         .get_or_init(|| {
-            let backend: Arc<dyn TtsBackend> = Arc::new(HttpTtsBackend::new().ok()?);
-            let mut queue =
-                SentenceTtsQueue::new(backend).with_assets(shared::default_asset_store());
+            let backend = Arc::new(HttpTtsBackend::new().ok()?);
+            let mut synth = SpeechSynth::new(backend).with_assets(shared::default_asset_store());
             if let Some(dir) = nsh_core::data_dir() {
-                queue = queue.with_cache(Arc::new(VoiceCache::new(dir.join("tts-cache"))));
+                synth = synth.with_cache(Arc::new(VoiceCache::new(dir.join("tts-cache"))));
             }
-            Some(queue)
+            Some(synth)
         })
         .clone()
 }
@@ -1026,13 +925,14 @@ fn speech_finished(turn_id: &str, clips: Vec<String>) {
     }
 }
 
-/// Starts preparing, synthesizing, and playing `text` on the Voice bus for
-/// `turn_id` (cancelling any previous speech). Returns a oneshot receiver
+/// Starts preparing, synthesizing, and playing `text`, Ryza's reply to
+/// `player_text`, on the Voice bus for `turn_id` (cancelling any previous speech). Returns a oneshot receiver
 /// that yields the clip's playback duration in milliseconds once audio
 /// starts playing, or `None` when voice is off, `text` is blank, or no
 /// output/runtime is available.
 fn start_reply_speech(
     turn_id: &str,
+    player_text: &str,
     text: String,
     emotion: Option<&str>,
 ) -> Option<tokio::sync::oneshot::Receiver<u32>> {
@@ -1045,9 +945,9 @@ fn start_reply_speech(
         previous.sink.stop_voice();
         previous.cancel.cancel();
     }
-    let (Some(runtime), Some(queue), Some(output)) = (
+    let (Some(runtime), Some(synth), Some(output)) = (
         shared_runtime(),
-        tts_queue(),
+        speech_synth(),
         voice_output(&settings.state.mode),
     ) else {
         return None;
@@ -1056,8 +956,12 @@ fn start_reply_speech(
     let sink = Arc::clone(&output.sink);
     let reply = reply_lang(&settings);
     let lang = speech_lang(&settings);
-    let preparer: Arc<dyn LinePreparer> =
-        Arc::new(SpeechLinePreparer::from_settings(&settings, &reply, &lang));
+    let preparer: Arc<dyn LinePreparer> = Arc::new(SpeechLinePreparer::from_settings(
+        &settings,
+        &reply,
+        &lang,
+        player_text,
+    ));
     let speech = SpeechSettings {
         lang,
         mode: settings.state.mode.clone(),
@@ -1069,7 +973,7 @@ fn start_reply_speech(
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
     runtime.spawn(async move {
         let clip = run_reply_speech(
-            queue,
+            synth,
             speech,
             text,
             emotion_owned,
@@ -1201,11 +1105,16 @@ impl RyzaTalk {
         Ok(favorite)
     }
 
-    /// Speaks the finished reply of turn `turn_id` as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, playback failed, or speech was cancelled.
-    pub async fn speak_reply(turn_id: String, text: String, emotion: String) -> u32 {
+    /// Speaks `text`, the finished reply of turn `turn_id` to the player's `user_text`, as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, playback failed, or speech was cancelled.
+    pub async fn speak_reply(
+        turn_id: String,
+        user_text: String,
+        text: String,
+        emotion: String,
+    ) -> u32 {
         ensure_initialized();
         let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
-        let Some(started_rx) = start_reply_speech(&turn_id, text, emotion) else {
+        let Some(started_rx) = start_reply_speech(&turn_id, &user_text, text, emotion) else {
             return 0;
         };
         started_rx.await.unwrap_or(0)
@@ -1219,24 +1128,20 @@ impl RyzaTalk {
         if !settings.app.voice {
             return false;
         }
-        let Some(entry) = global::<SessionState>().with(|session| {
-            session
-                .history
-                .iter()
-                .find(|entry| entry.id == entry_id && entry.role == "assistant")
-                .cloned()
-        }) else {
+        let Some((entry, player_text)) =
+            global::<SessionState>().with(|session| reply_with_prompt(&session.history, &entry_id))
+        else {
             return false;
         };
-        let (Some(runtime), Some(queue), Some(output)) = (
+        let (Some(runtime), Some(synth), Some(output)) = (
             shared_runtime(),
-            tts_queue(),
+            speech_synth(),
             voice_output(&settings.state.mode),
         ) else {
             return false;
         };
         let turn_id = format!("replay-{}", now_ms());
-        let cache = queue.cache().cloned();
+        let cache = synth.cache().cloned();
         match replay_plan(&entry, |digest| {
             cache.as_ref().is_some_and(|c| c.contains_digest(digest))
         }) {
@@ -1257,7 +1162,7 @@ impl RyzaTalk {
             }
             ReplayPlan::Speak(text) => {
                 let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
-                start_reply_speech(&turn_id, text, emotion).is_some()
+                start_reply_speech(&turn_id, &player_text, text, emotion).is_some()
             }
         }
     }

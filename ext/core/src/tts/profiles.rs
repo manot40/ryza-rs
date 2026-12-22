@@ -3,18 +3,19 @@
 //! Ordered table matching `(provider, model, model_family)` (plus the resolved
 //! `OpenAI` wire style) to an [`EmotionStrategy`] and the `audio.cpp`
 //! `/audio/speech` `options` builder, replacing the scattered model checks in
-//! [`super::resolve_emotion_adaptation`] and the speech request builder.
+//! [`super::emotion::resolve_emotion_adaptation`] and the speech request builder.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{
-    EmotionAdaptation, EmotionContext, TtsConfig, TtsWireStyle, combine_instruction,
-    emotion_prompt, format_drama3_text, is_fish_drama3_model, is_fish_s2_model, is_irodori_model,
-    is_minimax_model, is_openai_audio_family, is_qwen_family, is_voicevox_family,
-    normalize_emotion, voicevox_adjustment,
+use super::emotion::{
+    EmotionAdaptation, EmotionContext, combine_instruction, emotion_prompt, format_drama3_text,
+    is_fish_drama3_model, is_fish_s2_model, is_irodori_model, is_minimax_model,
+    is_openai_audio_family, is_qwen_family, is_voicevox_family, normalize_emotion,
+    voicevox_adjustment,
 };
+use super::providers::{TtsWireStyle, fish_emotion};
 
 /// How a profile adapts emotion into spoken text, instruction or payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,12 +51,8 @@ pub struct TtsProfileKey<'a> {
 
 /// Inputs for a profile's `audio.cpp` `options` builder.
 pub struct SpeechOptionInput<'a> {
-    /// Provider settings (style hints).
-    pub tts: &'a TtsConfig,
-    /// Conversation mode (`chat`, `story`, `immersive`, `asmr`).
-    pub mode: &'a str,
-    /// Emotion context for the request.
-    pub context: &'a EmotionContext<'a>,
+    /// Configured style hint.
+    pub style_hint: &'a str,
     /// Emotion adaptation already resolved for the profile.
     pub adaptation: &'a EmotionAdaptation,
     /// Resolved model id.
@@ -79,10 +76,6 @@ pub struct TtsModelProfile {
     /// Whether `/audio/speech` emotion adaptation layers mode delivery hints
     /// (`tts_style_for(mode, tts)`) on top of `style_hint`.
     pub include_mode_style: bool,
-}
-
-fn no_options(_: &SpeechOptionInput<'_>) -> Map<String, Value> {
-    Map::new()
 }
 
 fn matches_higgs(key: &TtsProfileKey<'_>) -> bool {
@@ -114,36 +107,12 @@ fn matches_irodori_v4(key: &TtsProfileKey<'_>) -> bool {
             .contains("irodori")
 }
 
-fn matches_fish_drama3(key: &TtsProfileKey<'_>) -> bool {
-    is_fish_drama3_model(key.model)
-}
-
-fn matches_minimax(key: &TtsProfileKey<'_>) -> bool {
-    is_minimax_model(key.model)
-}
-
-fn matches_fish_s2(key: &TtsProfileKey<'_>) -> bool {
-    is_fish_s2_model(key.model)
-}
-
-fn matches_voicevox(key: &TtsProfileKey<'_>) -> bool {
-    is_voicevox_family(key.provider)
-}
-
-fn matches_qwen(key: &TtsProfileKey<'_>) -> bool {
-    is_qwen_family(key.provider, key.model)
-}
-
 fn matches_openai_chat_audio(key: &TtsProfileKey<'_>) -> bool {
     match key.wire_style {
         TtsWireStyle::ChatAudio => true,
         TtsWireStyle::Speech | TtsWireStyle::AudioCpp => false,
         TtsWireStyle::Auto => is_openai_audio_family(key.provider, key.model),
     }
-}
-
-fn matches_default(_: &TtsProfileKey<'_>) -> bool {
-    true
 }
 
 fn is_irodori_meanflow(model: &str) -> bool {
@@ -177,7 +146,7 @@ fn irodori_v5_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
 
 fn irodori_v4_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
     let mut options = Map::new();
-    let style_hint = input.tts.style_hint.trim();
+    let style_hint = input.style_hint.trim();
     let instruction = input
         .adaptation
         .instruction
@@ -193,9 +162,9 @@ fn irodori_v4_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
 
 const DEFAULT_PROFILE: TtsModelProfile = TtsModelProfile {
     id: "default",
-    matches: matches_default,
+    matches: |_| true,
     emotion: EmotionStrategy::Instruction,
-    audio_cpp_options: no_options,
+    audio_cpp_options: |_| Map::new(),
     omit_reference_text: false,
     include_mode_style: false,
 };
@@ -205,18 +174,12 @@ pub const TTS_MODEL_PROFILES: &[TtsModelProfile] = &[
     TtsModelProfile {
         id: "higgs",
         matches: matches_higgs,
-        emotion: EmotionStrategy::Instruction,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "omnivoice",
         matches: matches_omnivoice,
-        emotion: EmotionStrategy::Instruction,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "irodori-v5",
@@ -232,55 +195,41 @@ pub const TTS_MODEL_PROFILES: &[TtsModelProfile] = &[
         emotion: EmotionStrategy::IrodoriDirective,
         audio_cpp_options: irodori_v4_options,
         omit_reference_text: true,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "fish-drama3",
-        matches: matches_fish_drama3,
+        matches: |key| is_fish_drama3_model(key.model),
         emotion: EmotionStrategy::InlineTags,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "minimax",
-        matches: matches_minimax,
+        matches: |key| is_minimax_model(key.model),
         emotion: EmotionStrategy::PayloadEmotion,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "fish-s2",
-        matches: matches_fish_s2,
-        emotion: EmotionStrategy::Instruction,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        matches: |key| is_fish_s2_model(key.model),
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "voicevox",
-        matches: matches_voicevox,
+        matches: |key| is_voicevox_family(key.provider),
         emotion: EmotionStrategy::VoicevoxQuery,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "qwen",
-        matches: matches_qwen,
-        emotion: EmotionStrategy::Instruction,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        matches: |key| is_qwen_family(key.provider, key.model),
+        ..DEFAULT_PROFILE
     },
     TtsModelProfile {
         id: "openai-chat-audio",
         matches: matches_openai_chat_audio,
         emotion: EmotionStrategy::SystemDirective,
-        audio_cpp_options: no_options,
-        omit_reference_text: false,
-        include_mode_style: false,
+        ..DEFAULT_PROFILE
     },
     DEFAULT_PROFILE,
 ];
@@ -334,21 +283,11 @@ pub fn adapt_emotion(
             }
         }
         EmotionStrategy::PayloadEmotion => {
-            let mut payload = BTreeMap::new();
-            let mapped = match normalize_emotion(emotion) {
-                "happy" | "laughing" => "happy",
-                "tease" => "surprised",
-                "sad" | "crying" => "sad",
-                "angry" => "angry",
-                _ => "calm",
-            };
-            payload.insert("emotion".to_owned(), mapped.to_owned());
-            let prompt = emotion_prompt(emotion, lang);
+            let mapped = fish_emotion(emotion).to_owned();
             EmotionAdaptation {
-                text: None,
-                instruction: combine_instruction(base_instruction, prompt),
-                payload,
-                voicevox: None,
+                instruction: combine_instruction(base_instruction, emotion_prompt(emotion, lang)),
+                payload: BTreeMap::from([("emotion".to_owned(), mapped)]),
+                ..EmotionAdaptation::default()
             }
         }
         EmotionStrategy::VoicevoxQuery => EmotionAdaptation {

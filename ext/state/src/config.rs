@@ -48,6 +48,49 @@ pub struct Settings {
     pub state: StateConfig,
 }
 
+impl Settings {
+    /// Every API key with the endpoint it is sent to. The translator falls
+    /// back to the chat key, so that key belongs to both addresses.
+    fn api_keys(&mut self) -> [(String, &mut String); 5] {
+        let Self {
+            llm,
+            translator_llm,
+            stt,
+            tts,
+            ..
+        } = self;
+        [
+            (
+                format!("{} {}", llm.base_url, translator_llm.base_url),
+                &mut llm.api_key,
+            ),
+            (translator_llm.base_url.clone(), &mut translator_llm.api_key),
+            (stt.base_url.clone(), &mut stt.api_key),
+            (tts.base_url.clone(), &mut tts.api_key),
+            (tts.qwen_base_url.clone(), &mut tts.qwen_api_key),
+        ]
+    }
+
+    /// Blanks every API key, for a copy that leaves the device.
+    pub fn clear_api_keys(&mut self) {
+        for (_, key) in self.api_keys() {
+            key.clear();
+        }
+    }
+
+    /// Fills blank API keys from `current` where the endpoint is unchanged, so
+    /// imported settings never send a stored key to a different server.
+    pub fn keep_api_keys(&mut self, current: &mut Self) {
+        for ((url, key), (current_url, current_key)) in
+            self.api_keys().into_iter().zip(current.api_keys())
+        {
+            if key.is_empty() && url == current_url {
+                key.clone_from(current_key);
+            }
+        }
+    }
+}
+
 /// Id prefix of the bundled outfit rigs (`crf_skn_002_0001_99`, ...).
 pub const BUNDLED_SKIN_PREFIX: &str = "crf_skn_";
 
@@ -121,8 +164,6 @@ pub struct LlmConfig {
     pub history_turns: u32,
     /// Provider context window (`0` = provider default).
     pub context_window: u32,
-    /// Reasoning effort (`provider-default`, `none`, `minimal`, ...).
-    pub reasoning: String,
     /// Reply language (`auto` or a UI/LLM locale code).
     pub lang: String,
 }
@@ -137,14 +178,13 @@ impl Default for LlmConfig {
             max_tokens: 600,
             history_turns: 12,
             context_window: 0,
-            reasoning: "provider-default".to_owned(),
             lang: "auto".to_owned(),
         }
     }
 }
 
 /// Optional translator LLM override.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TranslatorLlmConfig {
     /// Base URL.
@@ -153,6 +193,20 @@ pub struct TranslatorLlmConfig {
     pub api_key: String,
     /// Model id.
     pub model: String,
+    /// Reasoning effort (`provider-default`, `none`, `minimal`, `low`,
+    /// `medium`, `high`).
+    pub reasoning: String,
+}
+
+impl Default for TranslatorLlmConfig {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            api_key: String::new(),
+            model: String::new(),
+            reasoning: "low".to_owned(),
+        }
+    }
 }
 
 /// Two-layer rolling memory knobs.

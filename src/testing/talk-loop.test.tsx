@@ -67,7 +67,7 @@ function fakeBackend() {
       const ids: JsTurnIds = { userId: 'u1', replyId: record.completed ? 'r1' : '' };
       return Promise.resolve(ids);
     },
-    speakReply: (_turnId, text) => {
+    speakReply: (_turnId, _userText, text) => {
       calls.push(`speak:${text}`);
       return Promise.resolve(0);
     },
@@ -189,6 +189,31 @@ test('send passes the live stage emotion and attitude into beginTurn', async () 
   });
   await loop.send('hi');
   expect(fake.beginArgs).toEqual([{ turnId: 'turn-tags', text: 'hi', emotion: 'shy', attitude: 'question' }]);
+});
+
+test('a reply changes only the avatar tags it names and keeps the picked ones', async () => {
+  const fake = fakeBackend();
+  let screen = { emotion: 'shy', attitude: 'question' };
+  let turns = 0;
+  const loop = new TalkLoop({
+    backend: fake.backend,
+    stage: { set: (patch) => (screen = { ...screen, ...patch }), state: () => screen },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => `turn-${++turns}`,
+  });
+  const reply = async (tags: Partial<JsStreamEvent>) => {
+    await loop.send('hi');
+    const turnId = `turn-${turns}`;
+    if (Object.keys(tags).length) loop.handle({ kind: 'tags', turnId, ...tags });
+    loop.handle({ kind: 'text', turnId, text: 'Hello' });
+    loop.handle({ kind: 'done', turnId });
+    await settle();
+    await settle();
+    return `${screen.emotion}/${screen.attitude} ${fake.records.at(-1)?.emotion}`;
+  };
+  expect(await reply({})).toBe('shy/question shy');
+  expect(await reply({ attitude: 'deny' })).toBe('shy/deny shy');
+  expect(await reply({ emotion: 'angry', attitude: 'deny' })).toBe('angry/deny angry');
 });
 
 test('typewriter stays deferred until speakReply resolves and reveals once audio starts', async () => {
@@ -423,7 +448,7 @@ test('a failing state delta still finishes and records the turn', async () => {
       turnId: 'turn-s',
       userText: 'hi',
       replyText: 'Hello',
-      emotion: '',
+      emotion: 'neutral',
       attitude: '',
       completed: true,
       questReported: false,

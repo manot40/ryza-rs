@@ -7,8 +7,9 @@
 
 use crate::state::config::TtsConfig;
 
-use super::profiles::{TtsProfileKey, profile_for};
-use super::{drama3_emotion_direction, has_inline_cue, normalize_emotion, resolve_tts_config};
+use super::emotion::{drama3_emotion_direction, has_inline_cue, normalize_emotion};
+use super::profiles::profile_for;
+use super::request::resolve_tts_config;
 
 /// TTS engine families that accept inline emotion/delivery cues in text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,28 +26,6 @@ pub enum CueEngine {
     Higgs,
     /// `OmniVoice` (fixed non-verbal `[tag]` set).
     OmniVoice,
-}
-
-/// Where [`apply_cue_fallback`] inserts a canonical marker when none is present.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CuePlacement {
-    /// Insert before the line.
-    Prepend,
-    /// Insert after the line.
-    Append,
-}
-
-/// Resolved inline cue guidance for one engine and emotion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CueHint {
-    /// Target engine family.
-    pub engine: CueEngine,
-    /// Canonical fallback marker for the current emotion.
-    pub marker: String,
-    /// Fallback placement when the prepared line carries no cues.
-    pub placement: CuePlacement,
-    /// System-prompt guidance describing the engine's cue vocabulary.
-    pub prompt_section: String,
 }
 
 const IRODORI_VOCAB: &[&str] = &["😊", "😆", "😏", "😳", "🥰", "😢", "😭", "😠"];
@@ -140,29 +119,24 @@ const IRODORI_V5_VOCAB: &[&str] = &[
     "<whisper>",
 ];
 
-const HIGGS_PROMPT: &str = "It reads inline <|emotion:...|> tokens embedded in the text: {VOCAB}. Ryza is currently feeling {EMOTION}; the canonical token is {MARKER}. Place tokens where the tone naturally shifts — lead the line with one when the whole line is emotional, or insert one mid-sentence for a change of feeling. Use as few or as many as the line needs (usually one), and omit them entirely if the words already carry the feeling. Never translate or reword the tokens.";
+const HIGGS_PROMPT: &str = "It reads inline <|emotion:...|> tokens embedded in the text: {VOCAB}. Place tokens where the tone naturally shifts — lead the line with one when the whole line is emotional, or insert one mid-sentence for a change of feeling. Use as few or as many as the line needs (usually one), and omit them entirely if the words already carry the feeling. Never translate or reword the tokens.";
 
-const OMNIVOICE_PROMPT: &str = "It supports inline non-verbal tags embedded in the text: {VOCAB}. It has no general emotion tags. Ryza is currently feeling {EMOTION}; the canonical tag is {MARKER}. Only insert a tag where the line naturally contains that sound (a laugh, a sigh, an interjection), placed right where the sound would occur, and leave lines without any such moment completely untouched. Never translate or reword the tags.";
+const OMNIVOICE_PROMPT: &str = "It supports inline non-verbal tags embedded in the text: {VOCAB}. It has no general emotion tags. Only insert a tag where the line naturally contains that sound (a laugh, a sigh, an interjection), placed right where the sound would occur, and leave lines without any such moment completely untouched. Never translate or reword the tags.";
 
-const FISH_S2_PROMPT: &str = "It reads [bracket] cues with free-form natural-language descriptions embedded in the text, e.g. {VOCAB}. Ryza is currently feeling {EMOTION}; the canonical cue is {MARKER}. Sentence-level cues usually work best at the beginning of the sentence they control; you may layer up to three cues; place [emphasis] right before the word to stress. Use your judgment — skip cues entirely when the line is short or already expressive. Never translate or reword the cues.";
+const FISH_S2_PROMPT: &str = "It reads [bracket] cues with free-form natural-language descriptions embedded in the text, e.g. {VOCAB}. Sentence-level cues usually work best at the beginning of the sentence they control; you may layer up to three cues; place [emphasis] right before the word to stress. Use your judgment — skip cues entirely when the line is short or already expressive. Never translate or reword the cues.";
 
-const FISH_DRAMA3_PROMPT: &str = "It is a directed voice performance engine that reads plain-language acting directions in [square brackets] before a line (emotion, intent, pacing, e.g. [nervous, barely holding it together]), inline sound and pause cues in brackets where they happen (e.g. [shaky breath], [small laugh], [sigh], [short pause]), and paired word-level delivery tags (<whisper>...</whisper>, <emphasis>...</emphasis>, <soft>...</soft>, <fast>...</fast>, <slow>...</slow>, <stress>...</stress>, <forceful>...</forceful>) to change the delivery of specific words only; it also supports mid-sentence language switching (<japanese>...</japanese>, <english>...</english>, etc.), phoneme tags (<|phoneme_start|>...<|phoneme_end|>) for pinning pronunciation of names and terms, and multi-speaker tags (<|speaker:0|>). Supported cues and tags include: {VOCAB}. Ryza is currently feeling {EMOTION}; the canonical pre-line direction is {MARKER}. Lead the line with a brief natural-language [direction] before the sentence (in any language, or use {MARKER}), add inline sounds/pauses or paired delivery tags like <whisper> only where they fit naturally, and skip cues if the line needs none. Never translate or strip the tags.";
+const FISH_DRAMA3_PROMPT: &str = "It is a directed voice performance engine that reads plain-language acting directions in [square brackets] before a line (emotion, intent, pacing, e.g. [nervous, barely holding it together]), inline sound and pause cues in brackets where they happen (e.g. [shaky breath], [small laugh], [sigh], [short pause]), and paired word-level delivery tags (<whisper>...</whisper>, <emphasis>...</emphasis>, <soft>...</soft>, <fast>...</fast>, <slow>...</slow>, <stress>...</stress>, <forceful>...</forceful>) to change the delivery of specific words only; it also supports mid-sentence language switching (<japanese>...</japanese>, <english>...</english>, etc.), phoneme tags (<|phoneme_start|>...<|phoneme_end|>) for pinning pronunciation of names and terms, and multi-speaker tags (<|speaker:0|>). Supported cues and tags include: {VOCAB}. Lead the line with a brief natural-language [direction] before the sentence (in any language), add inline sounds/pauses or paired delivery tags like <whisper> only where they fit naturally, and skip cues if the line needs none. Never translate or strip the tags.";
 
-const IRODORI_PROMPT: &str = "It conveys emotion through emoji embedded in the text, e.g. {VOCAB}. Ryza is currently feeling {EMOTION}; the canonical emoji is {MARKER}. Place the emoji where it feels natural — typically appended after the phrase it colors, usually once per line — and skip it when the line does not warrant one.";
+const IRODORI_PROMPT: &str = "It conveys emotion through emoji embedded in the text, e.g. {VOCAB}. Place the emoji where it feels natural — typically appended after the phrase it colors, usually once per line — and skip it when the line does not warrant one.";
 
-const IRODORI_V5_PROMPT: &str = "It reads a brief plain-language acting direction in [square brackets] before the line (emotion, intent, pacing), and <whisper>...</whisper> around words that should be whispered. Supported cues include: {VOCAB}. Ryza is currently feeling {EMOTION}; the canonical direction is {MARKER}. Lead the line with one short [direction] (or use {MARKER}), use <whisper> only where it fits, and never translate or strip the cues.";
+const IRODORI_V5_PROMPT: &str = "It reads a brief plain-language acting direction in [square brackets] before the line (emotion, intent, pacing), and <whisper>...</whisper> around words that should be whispered. Supported cues include: {VOCAB}. Lead the line with one short [direction], use <whisper> only where it fits, and never translate or strip the cues.";
 
 /// The cue engine of the configured TTS model and a display label
 /// (the model id, else the engine name).
 #[must_use]
 pub fn cue_engine_for(tts: &TtsConfig) -> Option<(CueEngine, String)> {
     let resolved = resolve_tts_config(tts);
-    let profile = profile_for(&TtsProfileKey {
-        provider: &resolved.provider,
-        model: &resolved.model,
-        model_family: &resolved.model_family,
-        wire_style: resolved.wire_style,
-    });
+    let profile = profile_for(&resolved.profile_key());
     let (engine, default_label) = match profile.id {
         "irodori-v5" => (CueEngine::IrodoriV5, "Irodori-TTS v5"),
         "fish-drama3" => (CueEngine::FishDrama3, "Fish Audio Drama 3"),
@@ -194,44 +168,39 @@ pub fn vocabulary(engine: CueEngine) -> &'static [&'static str] {
     }
 }
 
-fn render_prompt(
-    template: &str,
-    label: &str,
-    engine: CueEngine,
-    emotion: &str,
-    marker: &str,
-) -> String {
-    let vocab = vocabulary(engine).join(", ");
-    let quoted_emotion = format!("\"{emotion}\"");
+/// System-prompt guidance on `engine`'s cue vocabulary, naming the voice `label`.
+#[must_use]
+pub fn cue_prompt(engine: CueEngine, label: &str) -> String {
+    let template = match engine {
+        CueEngine::IrodoriV5 => IRODORI_V5_PROMPT,
+        CueEngine::FishDrama3 => FISH_DRAMA3_PROMPT,
+        CueEngine::IrodoriEmoji => IRODORI_PROMPT,
+        CueEngine::FishS2 => FISH_S2_PROMPT,
+        CueEngine::Higgs => HIGGS_PROMPT,
+        CueEngine::OmniVoice => OMNIVOICE_PROMPT,
+    };
     format!("The line will be spoken by {label}. {template}")
-        .replace("{VOCAB}", &vocab)
-        .replace("{EMOTION}", &quoted_emotion)
-        .replace("{MARKER}", marker)
+        .replace("{VOCAB}", &vocabulary(engine).join(", "))
 }
 
-/// Returns the cue hint for `(engine, emotion)`, or `None` for neutral/unknown
+/// `engine`'s canonical marker for `emotion`, or `None` for neutral/unknown
 /// emotions and emotions the engine has no marker for.
 #[must_use]
-pub fn cue_hint(engine: CueEngine, label: &str, emotion: &str) -> Option<CueHint> {
+pub fn cue_marker(engine: CueEngine, emotion: &str) -> Option<String> {
     let norm = normalize_emotion(emotion);
-    if norm == "neutral" {
-        return None;
-    }
-    let (marker, placement, template) = match engine {
-        CueEngine::IrodoriEmoji => {
-            let emoji = match norm {
-                "happy" => "😊",
-                "laughing" => "😆",
-                "tease" => "😏",
-                "shy" => "😳",
-                "cuddle" => "🥰",
-                "sad" => "😢",
-                "crying" => "😭",
-                "angry" => "😠",
-                _ => return None,
-            };
-            (emoji.to_owned(), CuePlacement::Append, IRODORI_PROMPT)
+    Some(match engine {
+        CueEngine::IrodoriEmoji => match norm {
+            "happy" => "😊",
+            "laughing" => "😆",
+            "tease" => "😏",
+            "shy" => "😳",
+            "cuddle" => "🥰",
+            "sad" => "😢",
+            "crying" => "😭",
+            "angry" => "😠",
+            _ => return None,
         }
+        .to_owned(),
         CueEngine::Higgs => {
             let token = match norm {
                 "happy" => "elation",
@@ -242,79 +211,52 @@ pub fn cue_hint(engine: CueEngine, label: &str, emotion: &str) -> Option<CueHint
                 "angry" => "anger",
                 _ => return None,
             };
-            (
-                format!("<|emotion:{token}|>"),
-                CuePlacement::Prepend,
-                HIGGS_PROMPT,
-            )
+            format!("<|emotion:{token}|>")
         }
-        CueEngine::OmniVoice => {
-            let tag = match norm {
-                "laughing" => "laughter",
-                "sad" | "crying" => "sigh",
-                _ => return None,
-            };
-            (format!("[{tag}]"), CuePlacement::Prepend, OMNIVOICE_PROMPT)
+        CueEngine::OmniVoice => match norm {
+            "laughing" => "[laughter]",
+            "sad" | "crying" => "[sigh]",
+            _ => return None,
         }
-        CueEngine::FishS2 => {
-            let tag = match norm {
-                "happy" => "happy",
-                "laughing" => "laughing",
-                "tease" => "sarcastic",
-                "shy" => "embarrassed",
-                "cuddle" => "delighted",
-                "sad" => "sad",
-                "crying" => "sobbing",
-                "angry" => "angry",
-                _ => return None,
-            };
-            (format!("[{tag}]"), CuePlacement::Append, FISH_S2_PROMPT)
+        .to_owned(),
+        CueEngine::FishS2 => match norm {
+            "happy" => "[happy]",
+            "laughing" => "[laughing]",
+            "tease" => "[sarcastic]",
+            "shy" => "[embarrassed]",
+            "cuddle" => "[delighted]",
+            "sad" => "[sad]",
+            "crying" => "[sobbing]",
+            "angry" => "[angry]",
+            _ => return None,
         }
-        CueEngine::FishDrama3 => {
-            let direction = drama3_emotion_direction(norm)?;
-            (
-                format!("[{direction}]"),
-                CuePlacement::Prepend,
-                FISH_DRAMA3_PROMPT,
-            )
+        .to_owned(),
+        CueEngine::FishDrama3 | CueEngine::IrodoriV5 => {
+            format!("[{}]", drama3_emotion_direction(norm)?)
         }
-        CueEngine::IrodoriV5 => {
-            let direction = drama3_emotion_direction(norm)?;
-            (
-                format!("[{direction}]"),
-                CuePlacement::Prepend,
-                IRODORI_V5_PROMPT,
-            )
-        }
-    };
-    let prompt_section = render_prompt(template, label, engine, norm, &marker);
-    Some(CueHint {
-        engine,
-        marker,
-        placement,
-        prompt_section,
     })
 }
 
-/// Inserts `hint.marker` at `hint.placement` only when `text` carries none of
-/// the engine's cues.
+/// Adds the canonical marker for `emotion` only when `text` carries none of
+/// the engine's cues. Markers lead the line they color, except Irodori emoji.
 #[must_use]
-pub fn apply_cue_fallback(text: &str, hint: &CueHint) -> String {
+pub fn apply_cue_fallback(text: &str, engine: CueEngine, emotion: &str) -> String {
     let line = text.trim();
-    if line.is_empty() {
-        return String::new();
-    }
-    let has_vocab_cue = vocabulary(hint.engine)
-        .iter()
-        .any(|entry| line.contains(entry));
-    let has_freeform =
-        matches!(hint.engine, CueEngine::FishDrama3 | CueEngine::IrodoriV5) && has_inline_cue(line);
-    if has_vocab_cue || has_freeform {
+    // Engines that take free-form directions, not only the listed cues.
+    let freeform = matches!(
+        engine,
+        CueEngine::FishDrama3 | CueEngine::IrodoriV5 | CueEngine::FishS2
+    );
+    if line.is_empty()
+        || vocabulary(engine).iter().any(|cue| line.contains(cue))
+        || (freeform && has_inline_cue(line))
+    {
         return line.to_owned();
     }
-    match hint.placement {
-        CuePlacement::Prepend => format!("{} {line}", hint.marker),
-        CuePlacement::Append => format!("{line} {}", hint.marker),
+    match cue_marker(engine, emotion) {
+        None => line.to_owned(),
+        Some(marker) if engine == CueEngine::IrodoriEmoji => format!("{line} {marker}"),
+        Some(marker) => format!("{marker} {line}"),
     }
 }
 
@@ -369,53 +311,53 @@ mod tests {
     use crate::tts::profiles::{TtsProfileKey, profile_for};
 
     #[test]
-    fn irodori_v4_gets_an_appended_emoji_marker() {
-        let hint = cue_hint(CueEngine::IrodoriEmoji, "irodori", "happy").expect("hint");
-        assert_eq!(hint.marker, "😊");
-        assert_eq!(hint.placement, CuePlacement::Append);
-        assert!(
-            hint.prompt_section.starts_with(
-                "The line will be spoken by irodori. It conveys emotion through emoji"
-            ),
-            "{}",
-            hint.prompt_section
-        );
-    }
-
-    #[test]
-    fn neutral_and_unmapped_emotions_have_no_hint() {
-        assert!(cue_hint(CueEngine::Higgs, "h", "neutral").is_none());
-        assert!(cue_hint(CueEngine::OmniVoice, "o", "happy").is_none());
-    }
-
-    #[test]
-    fn higgs_marker_is_an_emotion_token() {
+    fn markers_follow_the_emotion_and_neutral_has_none() {
+        let marker = |engine, emotion| cue_marker(engine, emotion);
+        assert_eq!(marker(CueEngine::Higgs, "neutral"), None);
+        assert_eq!(marker(CueEngine::OmniVoice, "happy"), None);
         assert_eq!(
-            cue_hint(CueEngine::Higgs, "h", "angry")
-                .expect("hint")
-                .marker,
-            "<|emotion:anger|>"
+            marker(CueEngine::Higgs, "angry").as_deref(),
+            Some("<|emotion:anger|>")
+        );
+        assert_eq!(
+            marker(CueEngine::IrodoriV5, "shy").as_deref(),
+            Some("[shy and flustered, speaking hesitantly]")
         );
     }
 
     #[test]
-    fn irodori_v5_uses_drama3_directions() {
-        let hint = cue_hint(CueEngine::IrodoriV5, "v5", "shy").expect("hint");
-        assert_eq!(hint.marker, "[shy and flustered, speaking hesitantly]");
-        assert_eq!(hint.placement, CuePlacement::Prepend);
+    fn cue_prompts_leave_no_placeholder() {
+        for engine in [
+            CueEngine::IrodoriV5,
+            CueEngine::FishDrama3,
+            CueEngine::IrodoriEmoji,
+            CueEngine::FishS2,
+            CueEngine::Higgs,
+            CueEngine::OmniVoice,
+        ] {
+            let prompt = cue_prompt(engine, "voice-x");
+            assert!(prompt.starts_with("The line will be spoken by voice-x. "));
+            assert!(!prompt.contains('{'), "{prompt}");
+        }
     }
 
     #[test]
     fn fallback_inserts_the_marker_only_when_no_cue_is_present() {
-        let sad = cue_hint(CueEngine::FishS2, "s2", "sad").expect("hint");
-        assert_eq!(apply_cue_fallback("I miss you.", &sad), "I miss you. [sad]");
+        let s2 = |text| apply_cue_fallback(text, CueEngine::FishS2, "sad");
+        assert_eq!(s2("I miss you."), "[sad] I miss you.");
+        assert_eq!(s2("[sobbing] I miss you."), "[sobbing] I miss you.");
         assert_eq!(
-            apply_cue_fallback("[sobbing] I miss you.", &sad),
-            "[sobbing] I miss you."
+            s2("[voice trembling] I miss you."),
+            "[voice trembling] I miss you."
         );
-
-        let drama = cue_hint(CueEngine::FishDrama3, "d3", "happy").expect("hint");
-        assert_eq!(apply_cue_fallback("[quietly] hi", &drama), "[quietly] hi");
+        assert_eq!(
+            apply_cue_fallback("やあ", CueEngine::IrodoriEmoji, "happy"),
+            "やあ 😊"
+        );
+        assert_eq!(
+            apply_cue_fallback("Hi.", CueEngine::FishS2, "neutral"),
+            "Hi."
+        );
     }
 
     #[test]
