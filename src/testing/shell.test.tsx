@@ -62,6 +62,20 @@ test('the rail opens missions and toggles the studio dock in place of the dialog
   expect(after.ops - before.ops).toBe(0);
   await app.press('id:emotion-happy');
   expect(app.accessibility('id:emotion-happy')?.selected).toBe(true);
+  // Narrow width: tabs scroll while icon-only Stand and Reset stay inside the viewport.
+  const tabs = app.layout('id:studio-tabs');
+  const posture = app.layout('id:studio-posture');
+  const reset = app.layout('id:studio-reset');
+  expect(tabs && posture && reset).toBeTruthy();
+  expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(posture!.x);
+  expect(reset!.x + reset!.width).toBeLessThanOrEqual(390);
+  expect(posture!.width).toBe(reset!.width);
+  expect(app.shows('id:studio-posture >> text:Stand')).toBe(false);
+  expect(app.shows('id:studio-posture >> text:Sit')).toBe(false);
+  await app.setViewport(1280, 800);
+  await app.waitUntil(
+    () => app.shows('id:studio-posture >> text:Stand') || app.shows('id:studio-posture >> text:Sit')
+  );
 
   await app.press('id:rail-studio');
   await app.waitFor('text:studio:false');

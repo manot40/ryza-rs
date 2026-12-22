@@ -17,6 +17,7 @@ import {
   Text,
   untracked,
   View,
+  windowSize,
 } from 'nsh';
 import { RyzaRpg } from 'core';
 import { t } from '../../i18n';
@@ -28,6 +29,7 @@ import { toastRejection } from '../../views/rpg-text';
 import { Button, DURATION, EASE_SETTLE, Icon, LINE_LEAVE, LINE_REVEAL } from '../../ui';
 import { CostumePicker } from './CostumePicker';
 import { HUD_GLASS, HUD_VIGNETTE, studioDockStyle } from './hud';
+import { WIDE_BREAKPOINT } from './layout';
 
 /** Expressions every bundled rig ships (`EmotionProfilesV4`). */
 const EMOTIONS = [
@@ -130,6 +132,7 @@ export function StudioDock() {
     else if (!swapping) void swapRow();
   });
   const sitting = () => shell().posture === 'posture_sitting';
+  const wide = () => windowSize().width >= WIDE_BREAKPOINT;
   const togglePosture = () =>
     void RyzaRpg.setPosture(sitting() ? 'posture_standing' : 'posture_sitting').catch(toastRejection);
   const resetCamera = () => {
@@ -210,12 +213,17 @@ export function StudioDock() {
         </Scroll>
 
         <View class="flex-row items-center justify-between gap-2 border-t border-white/10 pt-2">
-          <View testID="studio-tabs" role="tablist" class="flex-row items-center gap-1">
+          <Scroll
+            horizontal
+            testID="studio-tabs"
+            role="tablist"
+            class="min-w-0 flex-1"
+            contentClass="flex-row items-center gap-1">
             {TABS.map((entry) => (
               <Button
                 testID={`studio-tab-${entry.tab}`}
                 selected={tab() === entry.tab}
-                class="h-auto rounded-full px-2.5 py-1.5 selected:bg-white/15"
+                class="h-auto shrink-0 rounded-full px-2.5 py-1.5 selected:bg-white/15"
                 onPress={() => tab.set(entry.tab)}>
                 <Text
                   class={cn('text-xs font-semibold', tab() === entry.tab ? 'text-gold' : 'text-slate-400')}>
@@ -223,19 +231,22 @@ export function StudioDock() {
                 </Text>
               </Button>
             ))}
-          </View>
+          </Scroll>
           <View class="shrink-0 flex-row items-center gap-1.5">
             <Button
               testID="studio-posture"
-              size="sm"
+              size={wide() ? 'sm' : 'icon'}
               variant="toggle"
               accessibilityLabel={t('talkview.toggle_posture')}
+              class={wide() ? undefined : 'size-7'}
               style={HUD_GLASS}
               onPress={togglePosture}>
               <Icon name={sitting() ? 'armchair' : 'person-standing'} size={14} color="foreground" />
-              <Text class="text-xs font-medium text-foreground">
-                {sitting() ? t('talkview.sit') : t('talkview.stand')}
-              </Text>
+              <If when={wide()}>
+                <Text class="text-xs font-medium text-foreground">
+                  {sitting() ? t('talkview.sit') : t('talkview.stand')}
+                </Text>
+              </If>
             </Button>
             <Button
               testID="studio-reset"
