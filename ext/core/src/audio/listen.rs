@@ -1,62 +1,43 @@
-//! Voice listening for the talk view's `VoiceToggle`: one dedicated-thread
-//! [`MicCapture`] whose utterances are transcribed by the configured
-//! Whisper-compatible endpoint and fanned out to `RyzaAudio.onTranscript`
-//! subscribers.
+//! Voice listening for the talk view's `VoiceToggle`: one capture thread whose
+//! utterances are transcribed by the configured Whisper-compatible endpoint
+//! and fanned out to `RyzaAudio.onTranscript` subscribers.
 //!
 //! `cpal::Stream` is not `Send`, and on Windows WASAPI its `Drop` accesses
-//! `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting `MicCapture` on a
+//! `cpal`'s `COM_INITIALIZED` `thread_local!`. Hosting the stream on a
 //! dedicated thread's stack (rather than `nsh-engine`'s TLS) prevents the
 //! TLS-destruction-order panic (`0xc0000409`) when the engine thread exits.
 
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 
 use nsh_core::prelude::*;
 use tokio::sync::mpsc;
 
-use super::capture::{CaptureError, MicCapture, SttClient, SttEndpoint};
-use super::shared_voice_speaking;
-use crate::state::config::{Settings, SttConfig};
+use super::capture::{open_mic, run_capture};
+use super::stt::SttClient;
+use crate::state::config::Settings;
 
-/// STT upload timeout.
-const STT_TIMEOUT: Duration = Duration::from_secs(60);
-
-struct CaptureHandle {
+/// The capture thread, which runs until its flag clears.
+struct Capture {
     running: Arc<AtomicBool>,
-    stop_tx: Option<std::sync::mpsc::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: JoinHandle<()>,
 }
 
-impl CaptureHandle {
-    fn stop(&mut self) {
-        self.running.store(false, Ordering::Release);
-        self.stop_tx.take();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
+static CAPTURE: Mutex<Option<Capture>> = Mutex::new(None);
 
-static CAPTURE: Mutex<Option<CaptureHandle>> = Mutex::new(None);
-
-fn lock_capture() -> std::sync::MutexGuard<'static, Option<CaptureHandle>> {
-    match CAPTURE.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+fn lock_capture() -> MutexGuard<'static, Option<Capture>> {
+    CAPTURE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Live transcript subscribers: `(id, sender)`.
-static SUBSCRIBERS: Mutex<Vec<(u64, mpsc::UnboundedSender<String>)>> = Mutex::new(Vec::new());
+type Subscribers = Vec<(u64, mpsc::UnboundedSender<String>)>;
+
+static SUBSCRIBERS: Mutex<Subscribers> = Mutex::new(Vec::new());
 static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 
-fn lock_subscribers() -> std::sync::MutexGuard<'static, Vec<(u64, mpsc::UnboundedSender<String>)>> {
-    match SUBSCRIBERS.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+fn lock_subscribers() -> MutexGuard<'static, Subscribers> {
+    SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Sends `text` to every transcript subscriber, dropping closed ones.
@@ -78,46 +59,6 @@ pub enum ListenError {
     Device(String),
 }
 
-impl From<CaptureError> for ListenError {
-    fn from(error: CaptureError) -> Self {
-        match error {
-            CaptureError::PermissionDenied => Self::PermissionDenied,
-            other => Self::Device(other.to_string()),
-        }
-    }
-}
-
-/// Owned STT endpoint captured when listening starts.
-#[derive(Debug, Clone)]
-struct OwnedEndpoint {
-    base_url: String,
-    api_key: String,
-    model: String,
-    language: String,
-}
-
-impl OwnedEndpoint {
-    fn from_settings(stt: &SttConfig, settings: &Settings) -> Option<Self> {
-        let base_url = stt.base_url.trim();
-        if base_url.is_empty() {
-            return None;
-        }
-        let lang = settings.voice.lang.trim();
-        let language = if lang.is_empty() || lang.eq_ignore_ascii_case("auto") {
-            String::new()
-        } else {
-            // Whisper takes ISO-639-1 codes; `zh-tw`/`pt-br` keep their base.
-            lang.split('-').next().unwrap_or_default().to_owned()
-        };
-        Some(Self {
-            base_url: base_url.to_owned(),
-            api_key: stt.api_key.trim().to_owned(),
-            model: stt.model.trim().to_owned(),
-            language,
-        })
-    }
-}
-
 /// Starts listening with the STT endpoint of `settings`. A no-op when
 /// already listening.
 ///
@@ -130,83 +71,51 @@ pub fn start_listening(settings: &Settings) -> Result<(), ListenError> {
     if is_listening() {
         return Ok(());
     }
-    let endpoint =
-        OwnedEndpoint::from_settings(&settings.stt, settings).ok_or(ListenError::NoStt)?;
+    let client = SttClient::from_settings(settings)
+        .map_err(|error| ListenError::Device(error.to_string()))?
+        .ok_or(ListenError::NoStt)?;
     let runtime = crate::ai::llm::shared_runtime()
         .ok_or_else(|| ListenError::Device("runtime unavailable".to_owned()))?;
-    let client = SttClient::new(STT_TIMEOUT).map_err(ListenError::from)?;
-    let handle = runtime.handle().clone();
-    let running = Arc::new(AtomicBool::new(false));
+    let transcribe = move |samples: Vec<f32>| {
+        let client = client.clone();
+        runtime.spawn(async move {
+            match client.transcribe(&samples).await {
+                Ok(text) if !text.is_empty() => broadcast_transcript(&text),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(%error, "speech-to-text failed"),
+            }
+        });
+    };
+    let running = Arc::new(AtomicBool::new(true));
     let thread_running = Arc::clone(&running);
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), ListenError>>(1);
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new()
-        .name("ryza-audio-capture".to_owned())
-        .spawn(move || {
-            // The capture worker hands each finished utterance over as a 16 kHz mono WAV.
-            let mut capture =
-                MicCapture::new(shared_voice_speaking()).with_utterance_sink(move |wav| {
-                    let client = client.clone();
-                    let endpoint = endpoint.clone();
-                    handle.spawn(async move {
-                        let request = SttEndpoint {
-                            base_url: &endpoint.base_url,
-                            api_key: &endpoint.api_key,
-                            model: &endpoint.model,
-                            language: Some(endpoint.language.as_str()),
-                        };
-                        match client.transcribe(&request, &wav).await {
-                            Ok(text) if !text.trim().is_empty() => {
-                                broadcast_transcript(text.trim());
-                            }
-                            Ok(_) => {}
-                            Err(error) => tracing::warn!(%error, "speech-to-text failed"),
-                        }
-                    });
-                });
-            match capture.start() {
-                Ok(()) => {
-                    thread_running.store(true, Ordering::Release);
-                    let _ = ready_tx.send(Ok(()));
-                    // Keep `capture` on this thread's stack until `stop_listening`;
-                    // dropping it here runs before this thread's COM TLS tears down.
-                    let _ = stop_rx.recv();
-                    capture.stop();
-                    thread_running.store(false, Ordering::Release);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(ListenError::from(error)));
-                }
+        .name("ryza-mic-capture".to_owned())
+        .spawn(move || match open_mic(&thread_running) {
+            Ok((stream, samples, rate)) => {
+                let _ = ready_tx.send(Ok(()));
+                let voice_speaking = super::voice_speaking();
+                run_capture(samples, rate, &voice_speaking, &thread_running, transcribe);
+                drop(stream);
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
             }
         })
         .map_err(|error| ListenError::Device(format!("capture thread spawn failed: {error}")))?;
-    match ready_rx.recv() {
-        Ok(Ok(())) => {
-            *lock_capture() = Some(CaptureHandle {
-                running,
-                stop_tx: Some(stop_tx),
-                thread: Some(thread),
-            });
-            Ok(())
-        }
-        Ok(Err(error)) => {
-            let _ = thread.join();
-            Err(error)
-        }
-        Err(_) => {
-            let _ = thread.join();
-            Err(ListenError::Device(
-                "capture thread exited before starting".to_owned(),
-            ))
-        }
-    }
+    ready_rx
+        .recv()
+        .map_err(|_| ListenError::Device("capture thread exited early".to_owned()))??;
+    *lock_capture() = Some(Capture { running, thread });
+    Ok(())
 }
 
 /// Stops listening (a no-op when idle).
 pub fn stop_listening() {
     let capture = lock_capture().take();
-    if let Some(mut capture) = capture {
-        capture.stop();
+    if let Some(Capture { running, thread }) = capture {
+        running.store(false, Ordering::Release);
+        let _ = thread.join();
     }
 }
 
@@ -215,7 +124,7 @@ pub fn stop_listening() {
 pub fn is_listening() -> bool {
     lock_capture()
         .as_ref()
-        .is_some_and(|handle| handle.running.load(Ordering::Acquire))
+        .is_some_and(|capture| capture.running.load(Ordering::Acquire))
 }
 
 /// Subscribes `cb` to transcripts; the returned [`Stop`] unsubscribes.
@@ -225,37 +134,20 @@ pub fn on_transcript(cb: Callback<String>) -> Stop {
     lock_subscribers().push((id, tx));
     // As `RyzaAi::on_stream`: the engine-thread forwarder must outlive the
     // subscription, so its handle lives in the `Stop` closure.
-    let forwarder = std::rc::Rc::new(RefCell::new(Some(spawn(async move {
+    let forwarder = spawn(async move {
         while let Some(text) = rx.recv().await {
             cb.post(text);
         }
-    }))));
+    });
     Stop::new(move || {
         lock_subscribers().retain(|(existing, _)| *existing != id);
-        if let Some(task) = forwarder.borrow_mut().take() {
-            task.cancel();
-        }
+        forwarder.cancel();
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn endpoint_requires_a_base_url() {
-        let settings = Settings::default();
-        assert!(OwnedEndpoint::from_settings(&settings.stt, &settings).is_none());
-    }
-
-    #[test]
-    fn endpoint_language_drops_the_region() {
-        let mut settings = Settings::default();
-        settings.stt.base_url = "http://localhost:9000/v1".to_owned();
-        settings.voice.lang = "pt-br".to_owned();
-        let endpoint = OwnedEndpoint::from_settings(&settings.stt, &settings).expect("endpoint");
-        assert_eq!(endpoint.language, "pt");
-    }
 
     #[test]
     fn start_listening_without_stt_is_rejected_before_touching_the_mic() {

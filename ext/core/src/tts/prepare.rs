@@ -1,16 +1,21 @@
 //! Speech-line preparation: action stripping, optional translation or
 //! inline-cue enrichment via [`Translator`], reword guard, and cue fallback.
+//!
+//! The model reads the whole turn (the player's message and Ryza's reply with
+//! its stage directions) and names the feeling it hears before the line. That
+//! feeling replaces the avatar's tag for the rest of the speech pipeline, so
+//! inline cues and the engine's style parameters never contradict each other.
 
 use futures_util::future::BoxFuture;
 
 use crate::ai::translator::{
-    LineTask, LlmTranslationBackend, TranslationBackend, TranslationCacheKey, TranslationRequest,
-    Translator, shared_translator,
+    LineTask, LlmTranslationBackend, TranslationBackend, TranslationRequest, Translator,
+    shared_translator,
 };
 use crate::state::config::Settings;
 
-use super::cues::{CueEngine, CueHint, apply_cue_fallback, cue_engine_for, cue_hint, strip_cues};
-use super::{emotion_prompt, normalize_emotion};
+use super::cues::{CueEngine, apply_cue_fallback, cue_engine_for, cue_prompt, strip_cues};
+use super::emotion::{CANONICAL_EMOTIONS, drama3_mode_direction, normalize_emotion};
 
 /// Removes paired `*...*` stage-direction spans (non-greedy, may contain
 /// spaces), keeping unpaired `*` characters, then collapses whitespace and trims.
@@ -65,87 +70,84 @@ pub fn same_language(a: &str, b: &str) -> bool {
     lang_prefix(a) == lang_prefix(b)
 }
 
-/// Inputs used to plan and build instructions for one spoken reply.
-#[derive(Debug, Clone, Copy)]
-pub struct LineInput<'a> {
-    /// Reply text to prepare.
-    pub text: &'a str,
-    /// Line emotion tag.
-    pub emotion: &'a str,
-    /// Language Ryza replied in.
-    pub reply_lang: &'a str,
-    /// Target speech language.
-    pub speech_lang: &'a str,
-}
-
-/// Planned preparation step for one line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LinePlan {
-    /// Do not call the translator; speak the action-stripped text as-is.
-    Skip,
-    /// Run `task` with an optional inline cue hint.
-    Run {
-        /// Whether to translate or only enrich with delivery cues.
-        task: LineTask,
-        /// Inline cue hint for the target TTS engine, when applicable.
-        hint: Option<CueHint>,
-    },
-}
-
-/// Decides whether a line should be skipped, translated, or enriched.
+/// The preparation `text` needs, or `None` to speak it as-is: translate it into
+/// another speech language, or enrich it for an engine that reads inline cues.
 #[must_use]
 pub fn plan_line(
-    input: &LineInput<'_>,
-    cue: Option<(CueEngine, &str)>,
-    has_backend: bool,
-) -> LinePlan {
-    if !has_backend || strip_actions(input.text).is_empty() {
-        return LinePlan::Skip;
-    }
-    let hint = cue.and_then(|(engine, label)| cue_hint(engine, label, input.emotion));
-    if !same_language(input.reply_lang, input.speech_lang) {
-        LinePlan::Run {
-            task: LineTask::Translate,
-            hint,
-        }
-    } else if let Some(hint) = hint {
-        LinePlan::Run {
-            task: LineTask::Enrich,
-            hint: Some(hint),
-        }
+    text: &str,
+    reply_lang: &str,
+    speech_lang: &str,
+    has_cue_engine: bool,
+) -> Option<LineTask> {
+    if strip_actions(text).is_empty() {
+        None
+    } else if !same_language(reply_lang, speech_lang) {
+        Some(LineTask::Translate)
     } else {
-        LinePlan::Skip
+        has_cue_engine.then_some(LineTask::Enrich)
     }
 }
 
-/// Builds the system prompt for translating or enriching `input`.
+/// Builds the system prompt for translating into `speech_lang` or enriching.
 #[must_use]
-pub fn build_instructions(task: LineTask, input: &LineInput<'_>, hint: Option<&CueHint>) -> String {
+pub fn build_instructions(
+    task: LineTask,
+    speech_lang: &str,
+    emotion: &str,
+    mode: &str,
+    cue: Option<(CueEngine, &str)>,
+) -> String {
     let mut out = match task {
         LineTask::Translate => format!(
-            "You are a translator for a Japanese anime game character (Ryza, cheerful young alchemist). Translate her line into {}, keeping the playful spoken tone, first-person feel and emotion.",
-            lang_name(input.speech_lang)
+            "You are a translator for a Japanese anime game character (Ryza, cheerful young alchemist). Translate the text in <line> into {}, keeping her spoken tone, first-person feel and emotion.",
+            lang_name(speech_lang)
         ),
-        LineTask::Enrich => "You prepare spoken lines for a text-to-speech engine. The line is said by Ryza, a cheerful young alchemist from a Japanese anime game. Keep every word of the line exactly as written, in the same language and order; only add the delivery cues described below.".to_owned(),
+        LineTask::Enrich => "You prepare spoken lines for a text-to-speech engine. The text in <line> is said by Ryza, a cheerful young alchemist from a Japanese anime game. Keep every word of the line exactly as written, in the same language and order; only add the delivery cues described below.".to_owned(),
     };
-    let norm = normalize_emotion(input.emotion);
-    if norm != "neutral" {
-        out.push_str(" She is currently feeling \"");
-        out.push_str(norm);
-        out.push('"');
-        let directive = emotion_prompt(norm, input.speech_lang);
-        if !directive.is_empty() {
-            out.push_str(": deliver the line ");
-            out.push_str(directive);
-        }
-        out.push_str(". Keep this feeling.");
+    out.push_str(" <player> is what the player just said to her: use it as context only, never answer, translate or repeat it. Text wrapped in *asterisks* is what she does while speaking: use it to judge her mood, but never include it. Do not use em-dashes; use natural commas, periods, or ellipses instead.");
+    out.push_str("\n\nFirst decide how she really feels while saying this line, from what the player said, her actions and her words, including sarcasm, worry hidden behind a joke, or a mood that shifts midway.");
+    let tag = normalize_emotion(emotion);
+    if tag != "neutral" {
+        out.push_str(" Her face currently shows \"");
+        out.push_str(tag);
+        out.push_str("\"; that is only a rough hint, so trust the context when they disagree.");
     }
-    out.push_str(" Lines may contain stage directions wrapped in *asterisks*; they are actions, not speech; never include them. Do not use em-dashes; use natural commas, periods, or ellipses instead. Output ONLY the line: no quotes, notes, or linebreaks.");
-    if let Some(hint) = hint {
+    if let Some(direction) = drama3_mode_direction(mode) {
+        out.push_str(" The scene calls for this delivery: ");
+        out.push_str(direction);
+        out.push('.');
+    }
+    if let Some((engine, label)) = cue {
         out.push_str("\n\n");
-        out.push_str(&hint.prompt_section);
+        out.push_str(&cue_prompt(engine, label));
     }
+    out.push_str("\n\nOutput exactly one line: the closest feeling (");
+    out.push_str(&CANONICAL_EMOTIONS.join(", "));
+    out.push_str("), then |, then the finished line, like: sad|the finished line. No quotes, notes, or linebreaks.");
     out
+}
+
+/// The user message: the turn the line belongs to, stage directions included.
+fn turn_message(player: &str, line: &str) -> String {
+    let (player, line) = (player.trim(), line.trim());
+    if player.is_empty() {
+        format!("<line>{line}</line>")
+    } else {
+        format!("<player>{player}</player>\n<line>{line}</line>")
+    }
+}
+
+/// Splits the leading `feeling|` off model output. `None` when the model
+/// left it out.
+fn split_feeling(output: &str) -> (Option<&'static str>, &str) {
+    if let Some((head, line)) = output.split_once(['|', '｜']) {
+        let word = head.trim().trim_matches(|c: char| !c.is_alphabetic());
+        // `<|emotion:…|>` and spoken text before a stray bar are not a feeling.
+        if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphabetic()) {
+            return (Some(normalize_emotion(word)), line);
+        }
+    }
+    (None, output)
 }
 
 fn words(s: &str) -> String {
@@ -214,48 +216,66 @@ fn is_cjk(c: char) -> bool {
     )
 }
 
+/// A line ready to synthesize.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedLine {
+    /// Text to speak, with inline cues when the engine reads them.
+    pub text: String,
+    /// The feeling to deliver it with.
+    pub emotion: String,
+}
+
 /// Validates and finalizes model output, returning `None` when the caller
-/// should speak `original` instead.
+/// should speak `original` instead. `emotion` is used when the model named no
+/// feeling.
 #[must_use]
 pub fn finish_line(
     task: LineTask,
     original: &str,
     output: &str,
-    hint: Option<&CueHint>,
-) -> Option<String> {
-    let collapsed = sanitize_dashes(&strip_actions(output).replace('\n', " "));
-    let out = collapsed.trim();
-    if out.is_empty() {
+    emotion: &str,
+    engine: Option<CueEngine>,
+) -> Option<PreparedLine> {
+    let output = output.replace("<line>", "").replace("</line>", "");
+    let (feeling, line) = split_feeling(&output);
+    let emotion = feeling.unwrap_or(emotion);
+    let line = sanitize_dashes(&strip_actions(line));
+    if line.is_empty() || (task == LineTask::Enrich && words(&strip_cues(&line)) != words(original))
+    {
         return None;
     }
-    if task == LineTask::Enrich && words(&strip_cues(out)) != words(original) {
-        return None;
-    }
-    Some(match hint {
-        Some(h) => apply_cue_fallback(out, h),
-        None => out.to_owned(),
+    Some(PreparedLine {
+        text: match engine {
+            Some(engine) => apply_cue_fallback(&line, engine, emotion),
+            None => line,
+        },
+        emotion: emotion.to_owned(),
     })
 }
 
 /// Prepares one spoken reply; never fails (falls back to the
-/// action-stripped text).
+/// action-stripped text and the given emotion).
 pub trait LinePreparer: Send + Sync {
-    /// Returns the text to synthesize for `text`.
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, String>;
+    /// Returns what to synthesize for `text`.
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine>;
 }
 
-/// Returns the text unchanged (tests, replays with preparation disabled).
+/// Returns the line unchanged (tests, replays with preparation disabled).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PassThroughPreparer;
 
 impl LinePreparer for PassThroughPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
-        let owned = text.to_owned();
-        Box::pin(async move { owned })
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+        Box::pin(async move {
+            PreparedLine {
+                text: text.to_owned(),
+                emotion: emotion.to_owned(),
+            }
+        })
     }
 }
 
-/// Prepares spoken lines via [`Translator`] with optional inline cue guidance.
+/// Prepares one turn's reply via [`Translator`] with optional inline cue guidance.
 #[derive(Debug)]
 pub struct SpeechLinePreparer<B: TranslationBackend = LlmTranslationBackend> {
     translator: &'static Translator,
@@ -263,141 +283,104 @@ pub struct SpeechLinePreparer<B: TranslationBackend = LlmTranslationBackend> {
     cue: Option<(CueEngine, String)>,
     reply_lang: String,
     speech_lang: String,
+    mode: String,
+    player_text: String,
     llm_max_tokens: u32,
 }
 
 impl SpeechLinePreparer {
-    /// Builds a preparer wired to the shared translator, `settings`' LLM
-    /// translation backend, and the configured TTS cue engine.
+    /// Builds a preparer for the reply to `player_text`, wired to the shared
+    /// translator, `settings`' LLM translation backend, and the configured
+    /// TTS cue engine.
     #[must_use]
-    pub fn from_settings(settings: &Settings, reply_lang: &str, speech_lang: &str) -> Self {
-        Self::new(
-            shared_translator(),
-            LlmTranslationBackend::from_settings(settings),
-            cue_engine_for(&settings.tts),
-            reply_lang,
-            speech_lang,
-            settings.llm.max_tokens,
-        )
-    }
-}
-
-impl<B: TranslationBackend> SpeechLinePreparer<B> {
-    /// Creates a preparer with explicit translator, backend, cue engine, and
-    /// language configuration.
-    #[must_use]
-    pub fn new(
-        translator: &'static Translator,
-        backend: Option<B>,
-        cue: Option<(CueEngine, String)>,
+    pub fn from_settings(
+        settings: &Settings,
         reply_lang: &str,
         speech_lang: &str,
-        llm_max_tokens: u32,
+        player_text: &str,
     ) -> Self {
         Self {
-            translator,
-            backend,
-            cue,
+            translator: shared_translator(),
+            backend: LlmTranslationBackend::from_settings(settings),
+            cue: cue_engine_for(&settings.tts),
             reply_lang: reply_lang.to_owned(),
             speech_lang: speech_lang.to_owned(),
-            llm_max_tokens,
+            mode: settings.state.mode.clone(),
+            player_text: player_text.to_owned(),
+            llm_max_tokens: settings.llm.max_tokens,
         }
     }
 }
 
+impl<B: TranslationBackend> SpeechLinePreparer<B> {
+    /// The model's version of the line, or `None` to speak it as-is.
+    async fn run(&self, text: &str, spoken: &str, emotion: &str) -> Option<PreparedLine> {
+        let backend = self.backend.as_ref()?;
+        let task = plan_line(
+            text,
+            &self.reply_lang,
+            &self.speech_lang,
+            self.cue.is_some(),
+        )?;
+        let cue = self
+            .cue
+            .as_ref()
+            .map(|(engine, label)| (*engine, label.as_str()));
+        let instructions = build_instructions(task, &self.speech_lang, emotion, &self.mode, cue);
+        let message = turn_message(&self.player_text, text);
+        let request = TranslationRequest {
+            instructions: &instructions,
+            text: &message,
+        };
+        let out = self
+            .translator
+            .translate(&request, backend, self.llm_max_tokens)
+            .await?;
+        finish_line(task, spoken, &out, emotion, cue.map(|(engine, _)| engine))
+    }
+}
+
 impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, String> {
-        let spoken = sanitize_dashes(&strip_actions(text));
-        let emotion_owned = emotion.to_owned();
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
         Box::pin(async move {
-            if spoken.is_empty() {
-                return spoken;
-            }
-            let input = LineInput {
-                text: &spoken,
-                emotion: &emotion_owned,
-                reply_lang: &self.reply_lang,
-                speech_lang: &self.speech_lang,
-            };
-            let cue_ref = self
-                .cue
-                .as_ref()
-                .map(|(engine, label)| (*engine, label.as_str()));
-            let LinePlan::Run { task, hint } = plan_line(&input, cue_ref, self.backend.is_some())
-            else {
-                return spoken;
-            };
-            let Some(backend) = self.backend.as_ref() else {
-                return spoken;
-            };
-            let instructions = build_instructions(task, &input, hint.as_ref());
-            let engine = self
-                .cue
-                .as_ref()
-                .map_or_else(String::new, |(_, label)| label.clone());
-            let request = TranslationRequest {
-                instructions: &instructions,
-                text: &spoken,
-                key: TranslationCacheKey {
-                    task,
-                    text: spoken.clone(),
-                    target_lang: self.speech_lang.clone(),
-                    emotion: normalize_emotion(&emotion_owned).to_owned(),
-                    engine,
+            let spoken = sanitize_dashes(&strip_actions(text));
+            match self.run(text, &spoken, emotion).await {
+                Some(line) => line,
+                None => PreparedLine {
+                    text: spoken,
+                    emotion: emotion.to_owned(),
                 },
-            };
-            let Some(out) = self
-                .translator
-                .translate(&request, backend, self.llm_max_tokens)
-                .await
-            else {
-                return spoken;
-            };
-            finish_line(task, &spoken, &out, hint.as_ref()).unwrap_or(spoken)
+            }
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::ai::translator::{
         LineTask, TranslationBackend, TranslationError, TranslationFuture, TranslationRequest,
         Translator,
     };
-    use crate::tts::cues::{CueEngine, cue_hint};
 
+    /// Answers every request with `result` and records the user messages.
     struct ScriptedBackend {
-        calls: Arc<AtomicUsize>,
+        messages: Arc<Mutex<Vec<String>>>,
         result: Result<&'static str, ()>,
-    }
-
-    impl ScriptedBackend {
-        fn ok(text: &'static str) -> Self {
-            Self {
-                calls: Arc::new(AtomicUsize::new(0)),
-                result: Ok(text),
-            }
-        }
-
-        fn fail() -> Self {
-            Self {
-                calls: Arc::new(AtomicUsize::new(0)),
-                result: Err(()),
-            }
-        }
     }
 
     impl TranslationBackend for ScriptedBackend {
         fn translate<'a>(
             &'a self,
-            _request: &'a TranslationRequest<'a>,
+            request: &'a TranslationRequest<'a>,
             _max_tokens: u32,
         ) -> TranslationFuture<'a, Result<String, TranslationError>> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.messages
+                .lock()
+                .expect("messages")
+                .push(request.text.to_owned());
             let result = self.result;
             Box::pin(async move {
                 result
@@ -407,8 +390,33 @@ mod tests {
         }
     }
 
-    fn leaked_translator() -> &'static Translator {
-        Box::leak(Box::new(Translator::new()))
+    /// An `en` reply to "Did you sleep?", spoken in `speech_lang` by Fish S2.
+    fn preparer(
+        speech_lang: &str,
+        result: Result<&'static str, ()>,
+    ) -> (SpeechLinePreparer<ScriptedBackend>, Arc<Mutex<Vec<String>>>) {
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let preparer = SpeechLinePreparer {
+            translator: Box::leak(Box::new(Translator::new())),
+            backend: Some(ScriptedBackend {
+                messages: Arc::clone(&messages),
+                result,
+            }),
+            cue: Some((CueEngine::FishS2, "s2".to_owned())),
+            reply_lang: "en".to_owned(),
+            speech_lang: speech_lang.to_owned(),
+            mode: "chat".to_owned(),
+            player_text: "Did you sleep?".to_owned(),
+            llm_max_tokens: 600,
+        };
+        (preparer, messages)
+    }
+
+    fn line(text: &str, emotion: &str) -> PreparedLine {
+        PreparedLine {
+            text: text.to_owned(),
+            emotion: emotion.to_owned(),
+        }
     }
 
     #[test]
@@ -435,181 +443,99 @@ mod tests {
     }
 
     #[test]
-    fn plan_line_matrix() {
-        let cases = [
-            (
-                "en",
-                "ja",
-                "happy",
-                Some((CueEngine::FishS2, "s2")),
-                true,
-                "Hi",
-                Some(LineTask::Translate),
-                true,
-            ),
-            (
-                "en",
-                "ja",
-                "neutral",
-                None,
-                true,
-                "Hi",
-                Some(LineTask::Translate),
-                false,
-            ),
-            (
-                "en",
-                "en",
-                "happy",
-                Some((CueEngine::FishS2, "s2")),
-                true,
-                "Hi",
-                Some(LineTask::Enrich),
-                true,
-            ),
-            (
-                "en",
-                "en",
-                "neutral",
-                Some((CueEngine::FishS2, "s2")),
-                true,
-                "Hi",
-                None,
-                false,
-            ),
-            ("en", "en", "happy", None, true, "Hi", None, false),
-            (
-                "en",
-                "ja",
-                "happy",
-                Some((CueEngine::FishS2, "s2")),
-                false,
-                "Hi",
-                None,
-                false,
-            ),
-            (
-                "en",
-                "ja",
-                "happy",
-                Some((CueEngine::FishS2, "s2")),
-                true,
-                "*sigh*",
-                None,
-                false,
-            ),
-        ];
+    fn plan_line_translates_enriches_or_skips() {
+        assert_eq!(
+            plan_line("Hi", "en", "ja", false),
+            Some(LineTask::Translate)
+        );
+        assert_eq!(plan_line("Hi", "zh-tw", "zh", true), Some(LineTask::Enrich));
+        assert_eq!(plan_line("Hi", "en", "en", false), None);
+        assert_eq!(plan_line("*sigh*", "en", "ja", true), None);
+    }
 
-        for (
-            reply_lang,
-            speech_lang,
-            emotion,
-            cue,
-            has_backend,
-            text,
-            expected_task,
-            expect_hint,
-        ) in cases
-        {
-            let input = LineInput {
-                text,
-                emotion,
-                reply_lang,
-                speech_lang,
-            };
-            let plan = plan_line(&input, cue, has_backend);
-            match expected_task {
-                None => assert_eq!(
-                    plan,
-                    LinePlan::Skip,
-                    "text={text} {reply_lang}->{speech_lang}"
-                ),
-                Some(task) => match plan {
-                    LinePlan::Run { task: actual, hint } => {
-                        assert_eq!(actual, task);
-                        assert_eq!(hint.is_some(), expect_hint);
-                    }
-                    LinePlan::Skip => {
-                        panic!("expected Run({task:?}) for {reply_lang}->{speech_lang}")
-                    }
-                },
-            }
+    #[test]
+    fn instructions_name_the_language_tag_mode_and_cues() {
+        let text = build_instructions(
+            LineTask::Translate,
+            "ja",
+            "happy",
+            "asmr",
+            Some((CueEngine::FishS2, "s2")),
+        );
+        for part in [
+            "into Japanese",
+            "currently shows \"happy\"",
+            "whispering softly",
+            "spoken by s2",
+        ] {
+            assert!(text.contains(part), "missing {part}: {text}");
         }
     }
 
     #[test]
-    fn translate_instructions_name_the_language_feeling_and_cues() {
-        let hint = cue_hint(CueEngine::FishS2, "s2", "happy").expect("hint");
-        let input = LineInput {
-            text: "Ready to go!",
-            emotion: "happy",
-            reply_lang: "en",
-            speech_lang: "ja",
-        };
-        let instructions = build_instructions(LineTask::Translate, &input, Some(&hint));
-        assert!(instructions.contains("into Japanese"), "{instructions}");
-        assert!(
-            instructions.contains("currently feeling \"happy\""),
-            "{instructions}"
-        );
-        assert!(
-            instructions.ends_with(&format!("\n\n{}", hint.prompt_section)),
-            "{instructions}"
-        );
-    }
-
-    #[test]
     fn enrich_output_that_rewords_the_line_is_discarded() {
-        let fish_s2_sad = cue_hint(CueEngine::FishS2, "s2", "sad").expect("hint");
-        assert_eq!(
+        let finish = |output| {
             finish_line(
                 LineTask::Enrich,
                 "I missed you.",
-                "[sad] I really missed you.",
-                Some(&fish_s2_sad)
-            ),
-            None
-        );
+                output,
+                "happy",
+                Some(CueEngine::FishS2),
+            )
+        };
+        assert_eq!(finish("sad|[sad] I really missed you."), None);
         assert_eq!(
-            finish_line(
-                LineTask::Enrich,
-                "I missed you.",
-                "[sad] I missed you.",
-                Some(&fish_s2_sad)
-            ),
-            Some("[sad] I missed you.".to_owned())
+            finish("sad|[sad] I missed you."),
+            Some(line("[sad] I missed you.", "sad"))
         );
     }
 
     #[test]
-    fn finish_line_adds_the_fallback_marker_when_the_model_placed_none() {
-        let irodori_happy = cue_hint(CueEngine::IrodoriEmoji, "irodori", "happy").expect("hint");
+    fn the_judged_feeling_is_split_off_and_missing_ones_keep_the_tag() {
+        let finish =
+            |output, engine| finish_line(LineTask::Translate, "Hi", output, "happy", Some(engine));
         assert_eq!(
-            finish_line(LineTask::Translate, "Hi", "やあ", Some(&irodori_happy)),
-            Some("やあ 😊".to_owned())
+            finish("Sad ｜やあ", CueEngine::IrodoriEmoji),
+            Some(line("やあ 😢", "sad"))
+        );
+        assert_eq!(
+            finish("<line>sad|やあ</line>", CueEngine::IrodoriEmoji),
+            Some(line("やあ 😢", "sad"))
+        );
+        assert_eq!(
+            finish("やあ", CueEngine::IrodoriEmoji),
+            Some(line("やあ 😊", "happy"))
+        );
+        assert_eq!(
+            finish("<|emotion:sadness|> やあ", CueEngine::Higgs),
+            Some(line("<|emotion:sadness|> やあ", "happy"))
         );
     }
 
     #[tokio::test]
-    async fn preparer_falls_back_to_the_spoken_text_when_the_backend_fails() {
-        let preparer = SpeechLinePreparer::new(
-            leaked_translator(),
-            Some(ScriptedBackend::fail()),
-            None,
-            "en",
-            "ja",
-            600,
+    async fn the_model_sees_the_whole_turn_and_its_feeling_wins_over_the_tag() {
+        let (preparer, messages) = preparer("en", Ok("sad|[voice trembling] I'm fine."));
+        assert_eq!(
+            preparer.prepare("*looks away* I'm fine.", "neutral").await,
+            line("[voice trembling] I'm fine.", "sad")
         );
-        assert_eq!(preparer.prepare("*waves* Hi", "happy").await, "Hi");
+        assert_eq!(
+            *messages.lock().expect("messages"),
+            ["<player>Did you sleep?</player>\n<line>*looks away* I'm fine.</line>"]
+        );
     }
 
     #[tokio::test]
-    async fn preparer_without_a_backend_never_calls_the_translator() {
-        let backend = ScriptedBackend::ok("やあ");
-        let calls = Arc::clone(&backend.calls);
-        let preparer: SpeechLinePreparer<ScriptedBackend> =
-            SpeechLinePreparer::new(leaked_translator(), None, None, "en", "ja", 600);
-        assert_eq!(preparer.prepare("*waves* Hi", "happy").await, "Hi");
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    async fn a_failing_or_missing_backend_speaks_the_plain_line() {
+        let (mut preparer, _) = preparer("ja", Err(()));
+        assert_eq!(
+            preparer.prepare("*waves* Hi", "happy").await,
+            line("Hi", "happy")
+        );
+        preparer.backend = None;
+        assert_eq!(
+            preparer.prepare("*waves* Hi", "happy").await,
+            line("Hi", "happy")
+        );
     }
 }

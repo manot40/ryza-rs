@@ -12,9 +12,11 @@ import {
 } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
-import { Button, Segmented, Select, TextField } from '../../ui';
+import { Button, Segmented } from '../../ui';
 import { Section } from '../ViewPanel';
-import { Field } from './Field';
+import { ApiKeyField, keyDraft } from './ApiKeyField';
+import { TextSetting } from './Field';
+import { ModelField } from './ModelField';
 import type { SettingsTabProps } from './types';
 
 const PROVIDERS = ['openai', 'qwen', 'fish', 'voicevox', 'aivis'] as const;
@@ -37,18 +39,16 @@ const MODE_LABEL_KEYS = {
   off: 'settings.tts_mode_off',
 } as const;
 
-/** Draft text fields: input key -> settings snapshot key (`null` for secrets). */
+/** Draft text fields: input key -> settings snapshot key. */
 const DRAFT_TEXT_FIELDS = {
   wireStyle: 'ttsWireStyle',
   baseUrl: 'ttsBaseUrl',
-  apiKey: null,
   model: 'ttsModel',
   modelFamily: 'ttsModelFamily',
   presetVoice: 'ttsPresetVoice',
   reference: 'ttsReference',
   styleHint: 'ttsStyleHint',
   qwenBaseUrl: 'ttsQwenBaseUrl',
-  qwenApiKey: null,
   qwenModel: 'ttsQwenModel',
   qwenVoice: 'ttsQwenVoice',
   qwenCloneTarget: 'ttsQwenCloneTarget',
@@ -58,7 +58,7 @@ const DRAFT_TEXT_FIELDS = {
   voicevoxVoice: 'ttsVoicevoxVoice',
   aivisBaseUrl: 'ttsAivisBaseUrl',
   aivisVoice: 'ttsAivisVoice',
-} as const satisfies Record<string, keyof SettingsFormSnapshot | null>;
+} as const satisfies Record<string, keyof SettingsFormSnapshot>;
 
 function asProvider(raw: string): Provider {
   return PROVIDERS.find((provider) => provider === raw) ?? 'openai';
@@ -85,81 +85,33 @@ function modelWire(modelId: string, family: string | null | undefined, detected:
 export function TtsTab(props: SettingsTabProps) {
   const provider = linkedSignal<Provider>(() => asProvider(props.form()?.ttsProvider ?? 'openai'));
   const mode = linkedSignal<VoiceMode>(() => asMode(props.form()?.ttsMode ?? 'clone'));
-  const clearingKey = linkedSignal(() => {
-    props.form();
-    return false;
-  });
-  const qwenClearingKey = linkedSignal(() => {
-    props.form();
-    return false;
-  });
+  const key = keyDraft(props.form, 'hasTtsApiKey');
+  const qwenKey = keyDraft(props.form, 'hasQwenApiKey');
   const fields = Object.fromEntries(
     Object.entries(DRAFT_TEXT_FIELDS).map(([name, formKey]) => [
       name,
-      linkedSignal(() => {
-        const form = props.form();
-        if (formKey === null || !form) return '';
-        return String(form[formKey] ?? '');
-      }),
+      linkedSignal(() => String(props.form()?.[formKey] ?? '')),
     ])
   ) as { [K in keyof typeof DRAFT_TEXT_FIELDS]: Signal<string> };
   const models = signal<TtsProbedModelSnapshot[]>([]);
   const detectedWire = signal('auto');
-  const probing = signal(false);
   const testing = signal(false);
 
-  const changeApiKey = (value: string) => {
-    fields.apiKey.set(value);
-    if (value.length > 0) clearingKey.set(false);
-  };
-  const clearApiKey = () => {
-    fields.apiKey.set('');
-    clearingKey.set(true);
-  };
-  const changeQwenKey = (value: string) => {
-    fields.qwenApiKey.set(value);
-    if (value.length > 0) qwenClearingKey.set(false);
-  };
-  const clearQwenKey = () => {
-    fields.qwenApiKey.set('');
-    qwenClearingKey.set(true);
+  const fetchModels = async () => {
+    const result = await RyzaSettings.probeTtsModels(fields.baseUrl().trim(), key.value(), key.saved());
+    models.set(result.models);
+    detectedWire.set(result.detectedWireStyle);
+    if (result.detectedWireStyle !== 'auto') fields.wireStyle.set(result.detectedWireStyle);
+    return result.models.map(({ id, family }) => ({ value: id, title: family ? `${id} · ${family}` : id }));
   };
 
-  const savedKey = () => {
-    const snapshot = props.form();
-    return (!clearingKey() && snapshot?.hasTtsApiKey) ?? false;
-  };
-  const savedQwenKey = () => {
-    const snapshot = props.form();
-    return (!qwenClearingKey() && snapshot?.hasQwenApiKey) ?? false;
-  };
-
-  const probe = () => {
-    if (probing()) return;
-    probing.set(true);
-    toast.show(t('settings.fetching_models'));
-    void RyzaSettings.probeTtsModels(fields.baseUrl().trim(), fields.apiKey().trim(), !clearingKey())
-      .then((result) => {
-        models.set(result.models);
-        detectedWire.set(result.detectedWireStyle);
-        if (result.detectedWireStyle !== 'auto') fields.wireStyle.set(result.detectedWireStyle);
-        toast.show(
-          result.models.length > 0
-            ? t('settings.found_models', { p0: result.models.length })
-            : t('settings.no_models')
-        );
-      })
-      .catch((error: unknown) => {
-        toast.error(t('settings.fetch_failed', { p0: String(error) }));
-      })
-      .finally(() => probing.set(false));
-  };
-
-  const pickModel = (entry: TtsProbedModelSnapshot) => {
-    const family = entry.family ?? '';
-    fields.model.set(entry.id);
-    fields.modelFamily.set(family);
-    fields.wireStyle.set(modelWire(entry.id, family, detectedWire()));
+  /** A listed model also sets its family and wire style; a typed one keeps them. */
+  const changeModel = (id: string) => {
+    fields.model.set(id);
+    const entry = models().find((item) => item.id === id);
+    if (!entry) return;
+    fields.modelFamily.set(entry.family ?? '');
+    fields.wireStyle.set(modelWire(id, entry.family, detectedWire()));
   };
 
   const wireLabel = () => {
@@ -178,8 +130,10 @@ export function TtsTab(props: SettingsTabProps) {
   const buildInput = (): TtsSettingsInput => ({
     provider: provider(),
     mode: mode(),
-    clearApiKey: clearingKey(),
-    qwenClearApiKey: qwenClearingKey(),
+    apiKey: key.value(),
+    clearApiKey: key.clearing(),
+    qwenApiKey: qwenKey.value(),
+    qwenClearApiKey: qwenKey.clearing(),
     ...(Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, field().trim()])) as Record<
       keyof typeof DRAFT_TEXT_FIELDS,
       string
@@ -211,85 +165,28 @@ export function TtsTab(props: SettingsTabProps) {
 
   const openaiFields = () => (
     <View testID="settings-tts-openai-fields" class="gap-3">
-      <Field label={t('settings.base_url')} hint={t('settings.tts_local_key_hint')}>
-        <TextField
-          testID="settings-tts-base-url"
-          value={fields.baseUrl()}
-          placeholder="http://127.0.0.1:1234/v1"
-          accessibilityLabel={t('settings.base_url')}
-          onChange={(value) => fields.baseUrl.set(value)}
-        />
-      </Field>
-      <View class="gap-1">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-xs font-medium text-foreground">{t('settings.api_key')}</Text>
-          <If when={savedKey()}>
-            <Text
-              testID="settings-tts-api-key-status"
-              class="rounded-full bg-muted px-2 py-0.5 text-xs text-gold">
-              {t('settings.api_key_saved')}
-            </Text>
-          </If>
-        </View>
-        <View class="flex-row items-center gap-1">
-          <TextField
-            class="flex-1"
-            testID="settings-tts-api-key"
-            value={fields.apiKey()}
-            placeholder={savedKey() ? t('settings.saved_key_placeholder') : 'sk-...'}
-            accessibilityLabel={t('settings.api_key')}
-            onChange={changeApiKey}
-          />
-          <Button
-            testID="settings-tts-api-key-clear"
-            size="sm"
-            variant="outline"
-            disabled={!savedKey()}
-            onPress={clearApiKey}>
-            <Text class="text-xs">{t('settings.api_key_clear')}</Text>
-          </Button>
-        </View>
-      </View>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Button
-          testID="settings-tts-fetch-models"
-          size="sm"
-          variant="outline"
-          disabled={probing()}
-          onPress={probe}>
-          <Text class="text-xs">{probing() ? t('settings.fetching') : t('settings.fetch_models')}</Text>
-        </Button>
+      <TextSetting
+        testID="settings-tts-base-url"
+        label={t('settings.base_url')}
+        hint={t('settings.tts_local_key_hint')}
+        placeholder="http://127.0.0.1:1234/v1"
+        draft={fields.baseUrl}
+      />
+      <ApiKeyField testID="settings-tts-api-key" label={t('settings.api_key')} draft={key} />
+      <ModelField
+        prefix="settings-tts"
+        label={t('settings.tts_model_id')}
+        value={fields.model()}
+        placeholder="irodori-tts-v5"
+        endpoint={fields.baseUrl().trim()}
+        fetchModels={fetchModels}
+        onChange={changeModel}>
         <Text
           testID="settings-tts-wire-badge"
           class="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
           {t('settings.tts_wire_detected', { p0: wireLabel() })}
         </Text>
-      </View>
-      <If when={models().length > 0}>
-        <View class="gap-1">
-          <Text class="text-xs font-medium text-muted-foreground">{t('settings.tts_models_label')}</Text>
-          <Select
-            testID="settings-tts-models"
-            searchTestID="settings-tts-models-search"
-            searchable
-            accessibilityLabel={t('settings.tts_models_label')}
-            searchAccessibilityLabel={t('settings.tts_models_label')}
-            placeholder={t('settings.found_models', { p0: models().length })}
-            searchPlaceholder={t('settings.tts_model_id')}
-            emptyLabel={t('settings.no_models')}
-            items={models().map((entry) => ({
-              value: entry.id,
-              title: entry.family ? `${entry.id} · ${entry.family}` : entry.id,
-            }))}
-            value={models().some((entry) => entry.id === fields.model()) ? fields.model() : null}
-            onChange={(next) => {
-              if (!next) return;
-              const entry = models().find((item) => item.id === next);
-              if (entry) pickModel(entry);
-            }}
-          />
-        </View>
-      </If>
+      </ModelField>
       <Segmented<VoiceMode>
         testID="settings-tts-mode"
         accessibilityLabel={t('settings.tts_voice_mode')}
@@ -301,46 +198,28 @@ export function TtsTab(props: SettingsTabProps) {
           testID: `settings-tts-mode-${value}`,
         }))}
       />
-      <Field label={t('settings.tts_model_id')}>
-        <TextField
-          testID="settings-tts-model"
-          value={fields.model()}
-          placeholder="irodori-tts-v5"
-          accessibilityLabel={t('settings.tts_model_id')}
-          onChange={(value) => fields.model.set(value)}
-        />
-      </Field>
       <If when={mode() === 'preset'}>
-        <Field label={t('settings.tts_preset_voice')}>
-          <TextField
-            testID="settings-tts-preset-voice"
-            value={fields.presetVoice()}
-            placeholder="Chloe"
-            accessibilityLabel={t('settings.tts_preset_voice')}
-            onChange={(value) => fields.presetVoice.set(value)}
-          />
-        </Field>
+        <TextSetting
+          testID="settings-tts-preset-voice"
+          label={t('settings.tts_preset_voice')}
+          placeholder="Chloe"
+          draft={fields.presetVoice}
+        />
       </If>
       <If when={mode() === 'clone'}>
-        <Field label={t('settings.tts_reference_audio')}>
-          <TextField
-            testID="settings-tts-reference"
-            value={fields.reference()}
-            placeholder="assets/voice/ryza_wav/prologue_08.wav"
-            accessibilityLabel={t('settings.tts_reference_audio')}
-            onChange={(value) => fields.reference.set(value)}
-          />
-        </Field>
-      </If>
-      <Field label={t('settings.tts_style_hint')}>
-        <TextField
-          testID="settings-tts-style-hint"
-          value={fields.styleHint()}
-          placeholder={t('settings.tts_style_hint_placeholder')}
-          accessibilityLabel={t('settings.tts_style_hint')}
-          onChange={(value) => fields.styleHint.set(value)}
+        <TextSetting
+          testID="settings-tts-reference"
+          label={t('settings.tts_reference_audio')}
+          placeholder="assets/voice/ryza_wav/prologue_08.wav"
+          draft={fields.reference}
         />
-      </Field>
+      </If>
+      <TextSetting
+        testID="settings-tts-style-hint"
+        label={t('settings.tts_style_hint')}
+        placeholder={t('settings.tts_style_hint_placeholder')}
+        draft={fields.styleHint}
+      />
     </View>
   );
 
@@ -365,177 +244,96 @@ export function TtsTab(props: SettingsTabProps) {
       <If when={provider() === 'openai'}>{openaiFields()}</If>
       <If when={provider() === 'qwen'}>
         <View testID="settings-tts-qwen-fields" class="gap-3">
-          <Field label={t('settings.tts_qwen_base_url')}>
-            <TextField
-              testID="settings-qwen-base-url"
-              value={fields.qwenBaseUrl()}
-              placeholder="https://dashscope.aliyuncs.com"
-              accessibilityLabel={t('settings.tts_qwen_base_url')}
-              onChange={(value) => fields.qwenBaseUrl.set(value)}
-            />
-          </Field>
-          <View class="gap-1">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-xs font-medium text-foreground">{t('settings.tts_qwen_api_key')}</Text>
-              <If when={savedQwenKey()}>
-                <Text
-                  testID="settings-qwen-api-key-status"
-                  class="rounded-full bg-muted px-2 py-0.5 text-xs text-gold">
-                  {t('settings.api_key_saved')}
-                </Text>
-              </If>
-            </View>
-            <View class="flex-row items-center gap-1">
-              <TextField
-                class="flex-1"
-                testID="settings-qwen-api-key"
-                value={fields.qwenApiKey()}
-                placeholder={savedQwenKey() ? t('settings.saved_key_placeholder') : 'sk-...'}
-                accessibilityLabel={t('settings.tts_qwen_api_key')}
-                onChange={changeQwenKey}
-              />
-              <Button
-                testID="settings-qwen-api-key-clear"
-                size="sm"
-                variant="outline"
-                disabled={!savedQwenKey()}
-                onPress={clearQwenKey}>
-                <Text class="text-xs">{t('settings.api_key_clear')}</Text>
-              </Button>
-            </View>
-          </View>
-          <Field label={t('settings.tts_qwen_model')}>
-            <TextField
-              testID="settings-qwen-model"
-              value={fields.qwenModel()}
-              placeholder="qwen3-tts-flash"
-              accessibilityLabel={t('settings.tts_qwen_model')}
-              onChange={(value) => fields.qwenModel.set(value)}
-            />
-          </Field>
-          <Field label={t('settings.tts_qwen_voice')}>
-            <TextField
-              testID="settings-qwen-voice"
-              value={fields.qwenVoice()}
-              placeholder="Cherry"
-              accessibilityLabel={t('settings.tts_qwen_voice')}
-              onChange={(value) => fields.qwenVoice.set(value)}
-            />
-          </Field>
-          <Field label={t('settings.tts_qwen_clone_target')}>
-            <TextField
-              testID="settings-qwen-clone-target"
-              value={fields.qwenCloneTarget()}
-              placeholder="qwen3-tts-vc-2026-01-22"
-              accessibilityLabel={t('settings.tts_qwen_clone_target')}
-              onChange={(value) => fields.qwenCloneTarget.set(value)}
-            />
-          </Field>
+          <TextSetting
+            testID="settings-qwen-base-url"
+            label={t('settings.tts_qwen_base_url')}
+            placeholder="https://dashscope.aliyuncs.com"
+            draft={fields.qwenBaseUrl}
+          />
+          <ApiKeyField
+            testID="settings-qwen-api-key"
+            label={t('settings.tts_qwen_api_key')}
+            draft={qwenKey}
+          />
+          <TextSetting
+            testID="settings-qwen-model"
+            label={t('settings.tts_qwen_model')}
+            placeholder="qwen3-tts-flash"
+            draft={fields.qwenModel}
+          />
+          <TextSetting
+            testID="settings-qwen-voice"
+            label={t('settings.tts_qwen_voice')}
+            placeholder="Cherry"
+            draft={fields.qwenVoice}
+          />
+          <TextSetting
+            testID="settings-qwen-clone-target"
+            label={t('settings.tts_qwen_clone_target')}
+            placeholder="qwen3-tts-vc-2026-01-22"
+            draft={fields.qwenCloneTarget}
+          />
         </View>
       </If>
       <If when={provider() === 'fish'}>
         <View testID="settings-tts-fish-fields" class="gap-3">
-          <Field label={t('settings.tts_fish_base_url')}>
-            <TextField
-              testID="settings-tts-fish-base-url"
-              value={fields.baseUrl()}
-              placeholder="https://api.fish.audio"
-              accessibilityLabel={t('settings.tts_fish_base_url')}
-              onChange={(value) => fields.baseUrl.set(value)}
-            />
-          </Field>
-          <View class="gap-1">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-xs font-medium text-foreground">{t('settings.tts_fish_api_key')}</Text>
-              <If when={savedKey()}>
-                <Text
-                  testID="settings-tts-fish-api-key-status"
-                  class="rounded-full bg-muted px-2 py-0.5 text-xs text-gold">
-                  {t('settings.api_key_saved')}
-                </Text>
-              </If>
-            </View>
-            <View class="flex-row items-center gap-1">
-              <TextField
-                class="flex-1"
-                testID="settings-tts-fish-api-key"
-                value={fields.apiKey()}
-                placeholder={savedKey() ? t('settings.saved_key_placeholder') : 'sk-...'}
-                accessibilityLabel={t('settings.tts_fish_api_key')}
-                onChange={changeApiKey}
-              />
-              <Button
-                testID="settings-tts-fish-api-key-clear"
-                size="sm"
-                variant="outline"
-                disabled={!savedKey()}
-                onPress={clearApiKey}>
-                <Text class="text-xs">{t('settings.api_key_clear')}</Text>
-              </Button>
-            </View>
-          </View>
-          <Field label={t('settings.tts_fish_model')}>
-            <TextField
-              testID="settings-fish-model"
-              value={fields.fishModel()}
-              placeholder="s2.1-pro-free"
-              accessibilityLabel={t('settings.tts_fish_model')}
-              onChange={(value) => fields.fishModel.set(value)}
-            />
-          </Field>
-          <Field label={t('settings.tts_fish_voice')}>
-            <TextField
-              testID="settings-fish-voice"
-              value={fields.fishVoice()}
-              placeholder="reference_id"
-              accessibilityLabel={t('settings.tts_fish_voice')}
-              onChange={(value) => fields.fishVoice.set(value)}
-            />
-          </Field>
+          <TextSetting
+            testID="settings-tts-fish-base-url"
+            label={t('settings.tts_fish_base_url')}
+            placeholder="https://api.fish.audio"
+            draft={fields.baseUrl}
+          />
+          <ApiKeyField
+            testID="settings-tts-fish-api-key"
+            label={t('settings.tts_fish_api_key')}
+            draft={key}
+          />
+          <TextSetting
+            testID="settings-fish-model"
+            label={t('settings.tts_fish_model')}
+            placeholder="s2.1-pro-free"
+            draft={fields.fishModel}
+          />
+          <TextSetting
+            testID="settings-fish-voice"
+            label={t('settings.tts_fish_voice')}
+            placeholder="reference_id"
+            draft={fields.fishVoice}
+          />
         </View>
       </If>
       <If when={provider() === 'voicevox'}>
         <View testID="settings-tts-voicevox-fields" class="gap-3">
-          <Field label={t('settings.tts_voicevox_url')} hint={t('settings.tts_local_engine_hint')}>
-            <TextField
-              testID="settings-voicevox-base-url"
-              value={fields.voicevoxBaseUrl()}
-              placeholder="http://127.0.0.1:50021/"
-              accessibilityLabel={t('settings.tts_voicevox_url')}
-              onChange={(value) => fields.voicevoxBaseUrl.set(value)}
-            />
-          </Field>
-          <Field label={t('settings.tts_voicevox_voice')}>
-            <TextField
-              testID="settings-voicevox-voice"
-              value={fields.voicevoxVoice()}
-              placeholder="0"
-              accessibilityLabel={t('settings.tts_voicevox_voice')}
-              onChange={(value) => fields.voicevoxVoice.set(value)}
-            />
-          </Field>
+          <TextSetting
+            testID="settings-voicevox-base-url"
+            label={t('settings.tts_voicevox_url')}
+            hint={t('settings.tts_local_engine_hint')}
+            placeholder="http://127.0.0.1:50021/"
+            draft={fields.voicevoxBaseUrl}
+          />
+          <TextSetting
+            testID="settings-voicevox-voice"
+            label={t('settings.tts_voicevox_voice')}
+            placeholder="0"
+            draft={fields.voicevoxVoice}
+          />
         </View>
       </If>
       <If when={provider() === 'aivis'}>
         <View testID="settings-tts-aivis-fields" class="gap-3">
-          <Field label={t('settings.tts_aivis_url')} hint={t('settings.tts_local_engine_hint')}>
-            <TextField
-              testID="settings-aivis-base-url"
-              value={fields.aivisBaseUrl()}
-              placeholder="http://127.0.0.1:10101/"
-              accessibilityLabel={t('settings.tts_aivis_url')}
-              onChange={(value) => fields.aivisBaseUrl.set(value)}
-            />
-          </Field>
-          <Field label={t('settings.tts_aivis_voice')}>
-            <TextField
-              testID="settings-aivis-voice"
-              value={fields.aivisVoice()}
-              placeholder="0"
-              accessibilityLabel={t('settings.tts_aivis_voice')}
-              onChange={(value) => fields.aivisVoice.set(value)}
-            />
-          </Field>
+          <TextSetting
+            testID="settings-aivis-base-url"
+            label={t('settings.tts_aivis_url')}
+            hint={t('settings.tts_local_engine_hint')}
+            placeholder="http://127.0.0.1:10101/"
+            draft={fields.aivisBaseUrl}
+          />
+          <TextSetting
+            testID="settings-aivis-voice"
+            label={t('settings.tts_aivis_voice')}
+            placeholder="0"
+            draft={fields.aivisVoice}
+          />
         </View>
       </If>
 

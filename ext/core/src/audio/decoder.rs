@@ -1,11 +1,12 @@
 //! Audio decoding via `symphonia`.
 //!
 //! Decodes in-memory byte buffers (typically read from
-//! [`shared::AssetStore`]) or files in `.m4a` (AAC/MP4), `.wav`, `.mp3`,
-//! and `.ogg` into interleaved `f32` PCM resampled to a requested
-//! output-device sample rate.
+//! [`shared::AssetStore`]) in `.m4a` (AAC/MP4), `.wav`, `.mp3`, and `.ogg`
+//! into interleaved `f32` PCM resampled to a requested output-device sample
+//! rate, without the silence encoders pad around the audio.
 
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::Path;
 
 use shared::{AssetError, AssetStore};
@@ -24,9 +25,6 @@ pub enum AudioDecodeError {
     /// Reading the asset through [`AssetStore`] failed.
     #[error("asset lookup failed: {0}")]
     Asset(#[from] AssetError),
-    /// Reading the audio file failed.
-    #[error("audio decode io error: {0}")]
-    Io(#[from] std::io::Error),
     /// The container/codec is unsupported or the bytes could not be probed.
     #[error("unsupported or malformed audio: {0}")]
     Unsupported(String),
@@ -36,9 +34,6 @@ pub enum AudioDecodeError {
     /// The container had no decodable audio track.
     #[error("audio has no decodable track")]
     NoTrack,
-    /// A zero target sample rate was requested.
-    #[error("invalid target sample rate: {0}")]
-    InvalidSampleRate(u32),
 }
 
 /// Result alias for decoding operations.
@@ -113,70 +108,37 @@ impl DecodedAudio {
 /// Decodes an in-memory audio buffer into interleaved `f32` PCM at
 /// `target_rate`.
 ///
-/// `extension` is an optional hint such as `"m4a"`, `"wav"`, `"mp3"`, or
-/// `"ogg"` (with or without a leading dot) that helps the container probe.
+/// `extension` is an optional hint such as `"m4a"` or `"wav"` that helps the
+/// container probe.
 ///
 /// # Errors
 ///
-/// Returns [`AudioDecodeError::InvalidSampleRate`] when `target_rate` is
-/// zero, [`AudioDecodeError::Unsupported`] when probing/decoder setup
+/// Returns [`AudioDecodeError::Unsupported`] when probing/decoder setup
 /// fails, [`AudioDecodeError::NoTrack`] when no audio track exists, and
 /// [`AudioDecodeError::Decode`] when the stream produces no audio or a
 /// fatal decode error occurs.
 pub fn decode_bytes(
-    bytes: &[u8],
+    bytes: impl Into<Vec<u8>>,
     extension: Option<&str>,
     target_rate: u32,
 ) -> AudioDecodeResult<DecodedAudio> {
-    decode_owned(bytes.to_vec(), extension, target_rate)
-}
-
-/// Decodes an owned in-memory audio buffer, avoiding a copy of `bytes`.
-///
-/// See [`decode_bytes`] for the error conditions.
-///
-/// # Errors
-///
-/// See [`decode_bytes`].
-pub fn decode_owned(
-    bytes: Vec<u8>,
-    extension: Option<&str>,
-    target_rate: u32,
-) -> AudioDecodeResult<DecodedAudio> {
-    validate_target_rate(target_rate)?;
     let source = MediaSourceStream::new(
-        Box::new(Cursor::new(bytes)),
+        Box::new(Cursor::new(bytes.into())),
         MediaSourceStreamOptions::default(),
     );
     let mut hint = Hint::new();
-    if let Some(ext) = extension.and_then(normalize_extension) {
-        hint.with_extension(&ext);
+    if let Some(ext) = extension {
+        hint.with_extension(ext);
     }
-    let probed = symphonia::default::get_probe()
-        .format(
-            &hint,
-            source,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|error| AudioDecodeError::Unsupported(error.to_string()))?;
-    let mut format = probed.format;
+    let options = FormatOptions {
+        enable_gapless: true,
+        ..FormatOptions::default()
+    };
+    let mut format = symphonia::default::get_probe()
+        .format(&hint, source, &options, &MetadataOptions::default())
+        .map_err(|error| AudioDecodeError::Unsupported(error.to_string()))?
+        .format;
     decode_format(format.as_mut(), target_rate)
-}
-
-/// Reads and decodes an audio file from disk at `target_rate`.
-///
-/// # Errors
-///
-/// Propagates [`AudioDecodeError::Io`] on read failure and the same
-/// errors as [`decode_bytes`] for malformed audio.
-pub fn decode_file(path: &Path, target_rate: u32) -> AudioDecodeResult<DecodedAudio> {
-    let bytes = std::fs::read(path)?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(ToOwned::to_owned);
-    decode_owned(bytes, extension.as_deref(), target_rate)
 }
 
 /// Reads an asset from `store` and decodes it at `target_rate`.
@@ -190,27 +152,20 @@ pub fn decode_asset(
     rel: &str,
     target_rate: u32,
 ) -> AudioDecodeResult<DecodedAudio> {
-    let bytes = store.read(rel)?;
-    let extension = Path::new(rel)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(ToOwned::to_owned);
-    decode_owned(bytes, extension.as_deref(), target_rate)
+    let extension = Path::new(rel).extension().and_then(|ext| ext.to_str());
+    decode_bytes(store.read(rel)?, extension, target_rate)
 }
 
-fn validate_target_rate(target_rate: u32) -> AudioDecodeResult<()> {
-    if target_rate == 0 {
-        return Err(AudioDecodeError::InvalidSampleRate(target_rate));
-    }
-    Ok(())
-}
-
-fn normalize_extension(extension: &str) -> Option<String> {
-    let trimmed = extension
-        .trim()
-        .trim_start_matches('.')
-        .to_ascii_lowercase();
-    (!trimmed.is_empty()).then_some(trimmed)
+/// Frames that hold real audio according to an iTunes `iTunSMPB` tag
+/// (` <reserved> <priming> <padding> <length> ...`, hexadecimal).
+///
+/// AAC encoders pad both ends with silence, and symphonia's MP4 reader does
+/// not trim it: every bundled loop would drop out for 64 ms per repeat.
+fn itunes_audio_frames(tag: &str) -> Option<Range<usize>> {
+    let mut fields = tag.split_ascii_whitespace().skip(1);
+    let mut next = || usize::from_str_radix(fields.next()?, 16).ok();
+    let (start, _padding, length) = (next()?, next()?, next()?);
+    (length > 0).then(|| start..start.saturating_add(length))
 }
 
 fn decode_format(
@@ -268,7 +223,19 @@ fn decode_format(
         }
     }
 
-    if source_rate == 0 || source_channels == 0 {
+    let channels = usize::from(source_channels);
+    let audio_frames = format.metadata().current().and_then(|revision| {
+        let tag = revision
+            .tags()
+            .iter()
+            .find(|tag| tag.key.ends_with("iTunSMPB"))?;
+        itunes_audio_frames(&tag.value.to_string())
+    });
+    if let Some(frames) = audio_frames {
+        samples.truncate(frames.end.saturating_mul(channels));
+        samples.drain(..frames.start.saturating_mul(channels).min(samples.len()));
+    }
+    if source_rate == 0 || channels == 0 {
         return Err(AudioDecodeError::Decode(
             "stream decoded no audio frames".to_owned(),
         ));
@@ -276,12 +243,7 @@ fn decode_format(
     let samples = if source_rate == target_rate {
         samples
     } else {
-        resample_interleaved(
-            &samples,
-            usize::from(source_channels),
-            source_rate,
-            target_rate,
-        )
+        resample_interleaved(&samples, channels, source_rate, target_rate)
     };
     Ok(DecodedAudio {
         sample_rate: target_rate,
@@ -364,7 +326,7 @@ mod tests {
     fn wav_decodes_at_native_rate_with_exact_samples() {
         let pcm = [0_i16, 16384, -16384, 32767];
         let bytes = wav_bytes(24_000, 1, &pcm);
-        let decoded = decode_bytes(&bytes, Some("wav"), 24_000).expect("decode wav");
+        let decoded = decode_bytes(bytes, Some("wav"), 24_000).expect("decode wav");
         assert_eq!(decoded.sample_rate, 24_000);
         assert_eq!(decoded.channels, 1);
         assert_eq!(decoded.frames(), 4);
@@ -381,7 +343,7 @@ mod tests {
     fn wav_resamples_to_target_rate() {
         let pcm = vec![16384_i16; 48];
         let bytes = wav_bytes(24_000, 1, &pcm);
-        let decoded = decode_bytes(&bytes, None, 48_000).expect("decode + resample");
+        let decoded = decode_bytes(bytes, None, 48_000).expect("decode + resample");
         assert_eq!(decoded.sample_rate, 48_000);
         assert_eq!(decoded.channels, 1);
         assert_eq!(decoded.frames(), 96);
@@ -398,7 +360,7 @@ mod tests {
     fn stereo_wav_preserves_channels() {
         let pcm = [16384_i16, -16384, 16384, -16384];
         let bytes = wav_bytes(16_000, 2, &pcm);
-        let decoded = decode_bytes(&bytes, Some(".WAV"), 16_000).expect("decode stereo");
+        let decoded = decode_bytes(bytes, Some("WAV"), 16_000).expect("decode stereo");
         assert_eq!(decoded.channels, 2);
         assert_eq!(decoded.frames(), 2);
         assert!((decoded.sample_at(0, 0) - 0.5).abs() < 1.0e-4);
@@ -415,24 +377,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_target_rate_is_rejected() {
-        let bytes = wav_bytes(24_000, 1, &[0_i16; 16]);
-        let result = decode_bytes(&bytes, Some("wav"), 0);
-        assert!(matches!(
-            result,
-            Err(AudioDecodeError::InvalidSampleRate(0))
-        ));
-    }
-
-    #[test]
-    fn decode_file_matches_decode_bytes() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("fixture.wav");
-        let bytes = wav_bytes(8_000, 1, &[8192_i16; 8]);
-        std::fs::write(&path, &bytes).expect("write fixture");
-        let from_file = decode_file(&path, 8_000).expect("decode file");
-        let from_bytes = decode_bytes(&bytes, Some("wav"), 8_000).expect("decode bytes");
-        assert_eq!(from_file, from_bytes);
+    fn itunes_gapless_tag_selects_the_audio_between_the_encoder_padding() {
+        let tag = " 00000000 00000840 000003C0 000000000057E400 00000000";
+        assert_eq!(itunes_audio_frames(tag), Some(2112..2112 + 5_760_000));
+        assert_eq!(itunes_audio_frames(" 00000000 00000840"), None);
+        assert_eq!(itunes_audio_frames("not hex at all"), None);
     }
 
     #[test]
@@ -457,10 +406,11 @@ mod tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.assets")
         };
         let store = shared::FsAssetStore::new(base);
-        let decoded = decode_asset(&store, "audio/prologue/jp/prologue_01.m4a", 48_000)
+        let voice = decode_asset(&store, "audio/prologue/jp/prologue_01.m4a", 48_000)
             .expect("decode bundled m4a");
-        assert_eq!(decoded.sample_rate, 48_000);
-        assert!(decoded.frames() > 0, "decoded audio should contain frames");
-        assert!(decoded.duration_ms() > 0);
+        assert!(voice.duration_ms() > 0);
+        let ambient = decode_asset(&store, "audio/ambient/amb_001_day.m4a", 48_000)
+            .expect("decode bundled loop");
+        assert_eq!(ambient.duration_ms(), 120_000, "encoder padding is trimmed");
     }
 }

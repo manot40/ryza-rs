@@ -60,7 +60,7 @@ impl Envelope {
 /// One lip-sync reading: which source currently drives the mouth, and its level.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LipSyncLevel {
-    /// A recorded `.env.json` envelope is playing; amplitude in `0.0..=1.0`.
+    /// A recorded `.env.json` envelope is playing; its RMS in `0.0..=1.0`.
     Envelope(f32),
     /// Live Voice-bus RMS in `0.0..=1.0`.
     Voice(f32),

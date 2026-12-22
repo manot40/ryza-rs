@@ -33,11 +33,7 @@ export interface SelectProps {
 
 /** A theme-styled `Select` built on `nsh/base`. */
 export function Select(props: SelectProps) {
-  const selectedTitle = () => {
-    const current = props.value;
-    if (!current) return '';
-    return props.items.find((item) => item.value === current)?.title ?? '';
-  };
+  const selectedTitle = () => props.items.find((item) => item.value === props.value)?.title ?? '';
 
   return (
     <BaseSelect
@@ -64,10 +60,10 @@ export function Select(props: SelectProps) {
         </View>
       }
       trigger={
-        <View class="h-9 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-2.5">
+        <View class="h-11 flex-row items-center justify-between gap-2 rounded-(--radius) border border-input bg-background px-3">
           <Text
             class={cn(
-              'line-clamp-1 flex-1 text-xs',
+              'line-clamp-1 flex-1 text-sm',
               selectedTitle() ? 'text-foreground' : 'text-muted-foreground'
             )}>
             {selectedTitle() || props.placeholder || ''}

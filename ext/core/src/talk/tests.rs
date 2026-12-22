@@ -5,12 +5,13 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::audio::decoder::DecodedAudio;
-use crate::audio::voice_player::VoicePlayerError;
+use crate::audio::mixer::AudioMixerResult;
 use crate::state::config::TtsConfig;
 use crate::state::game::BagOwner;
 use crate::state::session::HistoryEntry;
-use crate::tts::prepare::PassThroughPreparer;
-use crate::tts::{TtsError, TtsRequest, pcm_to_wav};
+use crate::tts::backend::{TtsBackend, pcm_to_wav};
+use crate::tts::prepare::{PassThroughPreparer, PreparedLine};
+use crate::tts::{TtsError, TtsRequest};
 
 /// A snapshot whose provider is configured and affordable.
 fn ready_snapshot() -> SaveSnapshot {
@@ -450,7 +451,7 @@ impl RecordingSink {
 }
 
 impl VoiceSink for RecordingSink {
-    fn play_voice(&self, clip: Clip) -> Result<(), VoicePlayerError> {
+    fn play_voice(&self, clip: Clip) -> AudioMixerResult<()> {
         self.played.lock().expect("played").push(clip.frames());
         self.speaking.store(true, Ordering::SeqCst);
         Ok(())
@@ -487,7 +488,7 @@ fn speech_settings() -> SpeechSettings {
 #[tokio::test]
 async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
     let texts = Arc::new(Mutex::new(Vec::new()));
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::clone(&texts),
     }));
     let sink = Arc::new(RecordingSink::default());
@@ -500,7 +501,7 @@ async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
     let digest = tokio::time::timeout(
         Duration::from_secs(5),
         run_reply_speech(
-            queue,
+            synth,
             speech_settings(),
             "Hi! Ready?".to_owned(),
             Some("happy".to_owned()),
@@ -522,7 +523,7 @@ async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
 
 #[tokio::test]
 async fn cancellation_returns_without_contacting_the_voice_sink() {
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::new(Mutex::new(Vec::new())),
     }));
     let sink = Arc::new(RecordingSink::default());
@@ -536,7 +537,7 @@ async fn cancellation_returns_without_contacting_the_voice_sink() {
     let digest = tokio::time::timeout(
         Duration::from_secs(5),
         run_reply_speech(
-            queue,
+            synth,
             speech_settings(),
             "hello".to_owned(),
             None,
@@ -559,7 +560,7 @@ async fn cancellation_returns_without_contacting_the_voice_sink() {
 
 #[tokio::test]
 async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_next_play() {
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::new(Mutex::new(Vec::new())),
     }));
     let sink = Arc::new(RecordingSink::default());
@@ -574,7 +575,7 @@ async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_
         sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
     }));
     let task = tokio::spawn(run_reply_speech(
-        queue,
+        synth,
         speech_settings(),
         "slow".to_owned(),
         None,
@@ -619,11 +620,10 @@ fn speech_lang_prefers_the_tts_language_then_the_reply_language() {
 struct SleepyPreparer;
 
 impl LinePreparer for SleepyPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
-        let owned = text.to_owned();
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            owned
+            PassThroughPreparer.prepare(text, emotion).await
         })
     }
 }
@@ -631,19 +631,15 @@ impl LinePreparer for SleepyPreparer {
 struct DropSighPreparer;
 
 impl LinePreparer for DropSighPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, _emotion: &'a str) -> BoxFuture<'a, String> {
-        let owned = if text == "*sigh*" {
-            String::new()
-        } else {
-            text.to_owned()
-        };
-        Box::pin(async move { owned })
+    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+        let spoken = if text == "*sigh*" { "" } else { text };
+        PassThroughPreparer.prepare(spoken, emotion)
     }
 }
 
 #[tokio::test]
 async fn cancel_during_prepare_returns_without_playing() {
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::new(Mutex::new(Vec::new())),
     }));
     let sink = Arc::new(RecordingSink::default());
@@ -654,7 +650,7 @@ async fn cancel_during_prepare_returns_without_playing() {
     };
     let cancel = CancellationToken::new();
     let task = tokio::spawn(run_reply_speech(
-        queue,
+        synth,
         speech_settings(),
         "slow".to_owned(),
         None,
@@ -676,7 +672,7 @@ async fn cancel_during_prepare_returns_without_playing() {
 #[tokio::test]
 async fn an_empty_prepared_reply_is_skipped() {
     let texts = Arc::new(Mutex::new(Vec::new()));
-    let queue = SentenceTtsQueue::new(Arc::new(WavBackend {
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::clone(&texts),
     }));
     let sink = Arc::new(RecordingSink::default());
@@ -688,7 +684,7 @@ async fn an_empty_prepared_reply_is_skipped() {
     let digest = tokio::time::timeout(
         Duration::from_secs(5),
         run_reply_speech(
-            queue,
+            synth,
             speech_settings(),
             "*sigh*".to_owned(),
             None,
@@ -755,6 +751,22 @@ fn record_turn_stores_the_reply_emotion() {
     record_turn(&mut stores, &record, 42);
     assert_eq!(stores.session.history[0].emotion, "");
     assert_eq!(stores.session.history[1].emotion, "happy");
+}
+
+#[test]
+fn a_replayed_reply_is_paired_with_the_line_it_answers() {
+    let mut stores = stores_from(&ready_snapshot());
+    let record = JsTurnRecord {
+        user_text: "Did you sleep?".to_owned(),
+        reply_text: "I'm fine.".to_owned(),
+        completed: true,
+        ..JsTurnRecord::default()
+    };
+    let (ids, _) = record_turn(&mut stores, &record, 42);
+    let (entry, player_text) =
+        reply_with_prompt(&stores.session.history, &ids.reply_id).expect("reply");
+    assert_eq!(entry.text, "I'm fine.");
+    assert_eq!(player_text, "Did you sleep?");
 }
 
 #[test]

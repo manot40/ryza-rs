@@ -1,6 +1,6 @@
-// The four independent language selectors shared by the Settings "Language"
-// tab and the quick language sheet: UI strings, recorded voices, Ryza's reply
-// text and TTS speech. Callers own the values and persistence.
+// The four independent language selectors used by the Settings "Language" tab:
+// UI strings, recorded voices, Ryza's reply text and TTS speech. Callers own
+// the values and persistence.
 import { Text, View } from 'nsh';
 import { t } from '../i18n';
 import { Button } from '../ui';

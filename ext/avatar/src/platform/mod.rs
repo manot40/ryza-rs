@@ -24,7 +24,7 @@ use crate::types::{HitZone, MaxFps};
 #[derive(Debug, Clone, PartialEq)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent TSX boolean stage props (rimEnabled, interactive, hidden, lowRamTextureCap)"
+    reason = "independent TSX boolean stage props (rimEnabled, interactive, hidden, asmr, lowRamTextureCap)"
 )]
 pub struct StageProps {
     /// Skin id (`skinId`), e.g. `crf_skn_002_0001_99` or an imported `.crf` id.
@@ -49,6 +49,8 @@ pub struct StageProps {
     pub interactive: bool,
     /// Character hidden (`hidden`): no avatar draw, rim, or taps.
     pub hidden: bool,
+    /// ASMR mode (`asmr`): softer expressions and a close-up camera.
+    pub asmr: bool,
     /// Downscale atlas pages to 2048 px (`lowRamTextureCap`, default `false`; low-RAM
     /// Android `< 6 GiB` also auto-enables the 2048 px cap natively).
     pub low_ram_texture_cap: bool,
@@ -68,6 +70,7 @@ impl Default for StageProps {
             max_fps: MaxFps::platform_default(),
             interactive: true,
             hidden: false,
+            asmr: false,
             low_ram_texture_cap: false,
         }
     }
@@ -75,7 +78,7 @@ impl Default for StageProps {
 
 impl StageProps {
     /// TSX prop names this component reads.
-    pub const NAMES: [&'static str; 12] = [
+    pub const NAMES: [&'static str; 13] = [
         "skinId",
         "sceneKey",
         "atlasVariant",
@@ -87,6 +90,7 @@ impl StageProps {
         "maxFps",
         "interactive",
         "hidden",
+        "asmr",
         "lowRamTextureCap",
     ];
 
@@ -134,6 +138,10 @@ impl StageProps {
             ),
             "hidden" => replace(
                 &mut self.hidden,
+                value.and_then(Value::as_bool).unwrap_or_default(),
+            ),
+            "asmr" => replace(
+                &mut self.asmr,
                 value.and_then(Value::as_bool).unwrap_or_default(),
             ),
             "lowRamTextureCap" => replace(

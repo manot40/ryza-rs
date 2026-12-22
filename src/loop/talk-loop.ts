@@ -34,7 +34,7 @@ export interface TalkBackend {
   abortTurn(turnId: string): Promise<boolean>;
   applyState(stateJson: string): Promise<string[]>;
   finishTurn(record: JsTurnRecord): Promise<JsTurnIds>;
-  speakReply(turnId: string, text: string, emotion: string): Promise<number>;
+  speakReply(turnId: string, userText: string, text: string, emotion: string): Promise<number>;
   stopSpeech(): void;
 }
 
@@ -45,7 +45,7 @@ export const rustTalkBackend: TalkBackend = {
   abortTurn: (turnId) => RyzaAi.abortTurn(turnId),
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
-  speakReply: (turnId, text, emotion) => RyzaTalk.speakReply(turnId, text, emotion),
+  speakReply: (turnId, userText, text, emotion) => RyzaTalk.speakReply(turnId, userText, text, emotion),
   stopSpeech: () => RyzaTalk.stopSpeech(),
 };
 
@@ -244,7 +244,9 @@ export class TalkLoop {
     let stop = () => {};
     try {
       stop = await this.#backend.onStream((event) => turn.events.push(event));
+      // The reply keeps the avatar's current tags unless its own tag line changes them.
       const { emotion, attitude } = this.#screen();
+      turn.patch({ emotion, attitude });
       const started = await this.#backend.beginTurn(id, userText, emotion, attitude);
       if (turn.events.closed) {
         // Aborted while pending: stop a late start so Rust does not stream on.
@@ -306,11 +308,12 @@ export class TalkLoop {
             turn.patch({ status: 'streaming', thinking: turn.state().thinking + (event.text ?? '') });
             break;
           case 'tags': {
-            const emotion = event.emotion ?? '';
-            const attitude = event.attitude ?? '';
-            this.#lastEmotion = emotion || 'neutral';
+            const current = this.#screen();
+            const emotion = event.emotion || current.emotion;
+            const attitude = event.attitude || current.attitude;
+            this.#lastEmotion = emotion;
             this.#lastAttitude = attitude;
-            this.#stage.set({ emotion: emotion || 'neutral', attitude });
+            this.#stage.set({ emotion, attitude });
             turn.patch({ status: 'streaming', emotion, attitude });
             break;
           }
@@ -347,7 +350,7 @@ export class TalkLoop {
     if (end.kind === 'done') {
       const spoken = turn.reply.trim();
       const durationMs = spoken
-        ? await this.#backend.speakReply(turn.id, spoken, live.emotion).catch(() => 0)
+        ? await this.#backend.speakReply(turn.id, live.userText, spoken, live.emotion).catch(() => 0)
         : 0;
       turn.patch({ status: 'done' });
       if (turn.reply) {

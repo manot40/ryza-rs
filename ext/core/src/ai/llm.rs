@@ -5,11 +5,12 @@
 //! Gemini `streamGenerateContent` SSE, and Ollama NDJSON all funnel into
 //! [`crate::ai::parsers::StreamParser`], so TSX receives the
 //! same incremental events (`ThinkingDelta`, `FirstLineTags`, `TextDelta`,
-//! `SentenceReady`, `StateDelta`) the legacy AI SDK pipeline produced.
-//! When a provider rejects streaming (HTTP 400/405/422) or answers with
-//! plain `application/json`, the client automatically retries as a
-//! non-streaming completion (legacy `streaming.ts` fallback), feeding the
-//! full text through the parser in one push.
+//! `StateDelta`) the legacy AI SDK pipeline produced. The provider wire
+//! formats live in `wire`.
+//! When a provider rejects streaming (HTTP 400/405/422) or streams nothing,
+//! the client retries as a non-streaming completion (legacy `streaming.ts`
+//! fallback); a plain `application/json` answer is used as is. Either way
+//! the full text goes through the parser in one push.
 //!
 //! # Threading model
 //!
@@ -23,21 +24,26 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::TryStreamExt;
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::state::world::WorldData;
+use crate::diag::HttpTrace;
 
 use super::parsers::{StreamEvent, StreamParser};
 use super::providers::ProviderKind;
+
+mod wire;
+
+use wire::{
+    Decoded, LineDecoder, StreamChunk, build_body, extract_non_stream_text, http_error, request_url,
+};
 
 /// Default whole-request timeout (connect + send + body read), matching
 /// the legacy transport defaults in `legacy/src/lib/api/http.ts`.
@@ -55,6 +61,10 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// Streaming-rejection statuses that trigger the non-streaming fallback
 /// (legacy `streaming.ts`: dispatch failure falls back to `chat()`).
 const STREAM_FALLBACK_STATUSES: [u16; 3] = [400, 405, 422];
+
+/// Tags around a synthetic reasoning span (see [`TurnFeed::push_chunk`]).
+const OPEN_THINK: &str = "<think>";
+const CLOSE_THINK: &str = "</think>";
 
 /// Failures of the streaming LLM client.
 #[derive(Debug, Error, PartialEq)]
@@ -81,6 +91,18 @@ pub enum LlmError {
     InvalidRequest(String),
 }
 
+/// Transport failures; timeouts get the legacy hint text from
+/// `legacy/src/lib/api/http.ts`.
+impl From<reqwest::Error> for LlmError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Transport(if error.is_timeout() {
+            format!("timed out: the endpoint never answered ({error})")
+        } else {
+            error.to_string()
+        })
+    }
+}
+
 /// One prior conversation message (`user` or `assistant`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -97,6 +119,50 @@ impl ChatMessage {
         Self {
             role: role.to_owned(),
             content: content.to_owned(),
+        }
+    }
+}
+
+/// How much a model may think before it answers. Providers without a switch
+/// ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reasoning {
+    /// Send no reasoning setting.
+    ProviderDefault,
+    /// Do not think.
+    Off,
+    /// Think as little as possible.
+    Minimal,
+    /// Think briefly.
+    Low,
+    /// Think moderately.
+    Medium,
+    /// Think at length.
+    High,
+}
+
+impl Reasoning {
+    /// Parses a settings value; unknown values mean [`Self::Low`].
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "provider-default" => Self::ProviderDefault,
+            "none" => Self::Off,
+            "minimal" => Self::Minimal,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            _ => Self::Low,
+        }
+    }
+
+    /// Effort name and thinking-token budget; `None` when no amount is asked for.
+    pub(crate) fn effort(self) -> Option<(&'static str, u32)> {
+        match self {
+            Self::ProviderDefault | Self::Off => None,
+            Self::Minimal => Some(("minimal", 512)),
+            Self::Low => Some(("low", 1024)),
+            Self::Medium => Some(("medium", 2048)),
+            Self::High => Some(("high", 4096)),
         }
     }
 }
@@ -127,9 +193,8 @@ pub struct ChatRequest {
     pub temperature: f64,
     /// Max output tokens (`0` = [`DEFAULT_MAX_TOKENS`]).
     pub max_tokens: u32,
-    /// Ask the provider not to think before answering (Ollama `think: false`);
-    /// ignored by providers without a switch.
-    pub disable_reasoning: bool,
+    /// How much to think before answering.
+    pub reasoning: Reasoning,
 }
 
 impl ChatRequest {
@@ -155,7 +220,7 @@ impl ChatRequest {
 }
 
 /// Resolves a settings-style provider id to a [`ProviderKind`], falling
-/// back to URL/model detection for empty or unknown ids.
+/// back to URL/model detection for an empty id.
 ///
 /// # Errors
 ///
@@ -180,9 +245,9 @@ pub fn provider_kind_from_id(
 /// One event delivered to TSX subscribers.
 ///
 /// A flat struct (not an enum) because NSH's `#[derive(JsObject)]` applies
-/// to structs; `kind` discriminates: `thinking`, `tags`, `text`,
-/// `sentence`, `state`, `done`, `error`, `cancelled`. Payload fields are
-/// `null` unless the kind carries them.
+/// to structs; `kind` discriminates: `thinking`, `tags`, `text`, `state`,
+/// `done`, `error`, `cancelled`. Payload fields are `null` unless the kind
+/// carries them.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct JsStreamEvent {
     /// Event discriminator (see the struct docs).
@@ -191,9 +256,9 @@ pub struct JsStreamEvent {
     pub turn_id: String,
     /// Thinking chunk or dialogue chunk.
     pub text: Option<String>,
-    /// Emotion tag (`tags` events).
+    /// New emotion (`tags` events); absent when the reply keeps the current one.
     pub emotion: Option<String>,
-    /// Attitude tag (`tags` events).
+    /// New attitude (`tags` events); absent when the reply keeps the current one.
     pub attitude: Option<String>,
     /// Serialized `<state>` JSON delta (`state` events).
     pub state_json: Option<String>,
@@ -211,31 +276,39 @@ impl JsStreamEvent {
         }
     }
 
+    /// Builds the terminal event of a failed turn (`cancelled` or `error`).
+    fn failure(turn_id: &str, error: &LlmError) -> Self {
+        let kind = match error {
+            LlmError::Cancelled => "cancelled",
+            _ => "error",
+        };
+        Self {
+            error: Some(error.to_string()),
+            ..Self::bare(kind, turn_id)
+        }
+    }
+
     /// Projects one [`StreamEvent`] into its TS-facing shape by
     /// moving owned fields instead of cloning on the per-token path.
     fn from_stream_event(turn_id: &str, event: StreamEvent) -> Self {
         match event {
-            StreamEvent::ThinkingDelta(text) => {
-                let mut out = Self::bare("thinking", turn_id);
-                out.text = Some(text);
-                out
-            }
-            StreamEvent::FirstLineTags { emotion, attitude } => {
-                let mut out = Self::bare("tags", turn_id);
-                out.emotion = Some(emotion.to_string());
-                out.attitude = Some(attitude.to_string());
-                out
-            }
-            StreamEvent::TextDelta(text) => {
-                let mut out = Self::bare("text", turn_id);
-                out.text = Some(text);
-                out
-            }
-            StreamEvent::StateDelta(delta) => {
-                let mut out = Self::bare("state", turn_id);
-                out.state_json = Some(delta.to_json_value().to_string());
-                out
-            }
+            StreamEvent::ThinkingDelta(text) => Self {
+                text: Some(text),
+                ..Self::bare("thinking", turn_id)
+            },
+            StreamEvent::FirstLineTags { emotion, attitude } => Self {
+                emotion: emotion.map(str::to_owned),
+                attitude: attitude.map(str::to_owned),
+                ..Self::bare("tags", turn_id)
+            },
+            StreamEvent::TextDelta(text) => Self {
+                text: Some(text),
+                ..Self::bare("text", turn_id)
+            },
+            StreamEvent::StateDelta(delta) => Self {
+                state_json: Some(delta.to_json_value().to_string()),
+                ..Self::bare("state", turn_id)
+            },
         }
     }
 }
@@ -278,11 +351,12 @@ impl JsChatRequest {
     ///
     /// Returns [`LlmError::InvalidRequest`] for an unknown provider id or
     /// malformed `history_json`.
-    pub fn to_chat_request(&self) -> Result<ChatRequest, LlmError> {
-        let history: Vec<ChatMessage> = if self.history_json.trim().is_empty() {
+    pub fn into_chat_request(self) -> Result<ChatRequest, LlmError> {
+        let history_json = self.history_json.trim();
+        let history = if history_json.is_empty() {
             Vec::new()
         } else {
-            serde_json::from_str(self.history_json.trim()).map_err(|error| {
+            serde_json::from_str(history_json).map_err(|error| {
                 LlmError::InvalidRequest(format!("history_json is not valid JSON: {error}"))
             })?
         };
@@ -292,12 +366,12 @@ impl JsChatRequest {
             base_url: self.base_url.trim().to_owned(),
             api_key: self.api_key.trim().to_owned(),
             model: self.model.trim().to_owned(),
-            system_prompt: self.system_prompt.clone(),
+            system_prompt: self.system_prompt,
             history,
-            user_text: self.user_text.clone(),
+            user_text: self.user_text,
             temperature: self.temperature,
             max_tokens: self.max_tokens,
-            disable_reasoning: false,
+            reasoning: Reasoning::ProviderDefault,
         })
     }
 }
@@ -306,7 +380,6 @@ impl JsChatRequest {
 #[derive(Debug, Clone)]
 pub struct LlmClient {
     http: reqwest::Client,
-    timeout: Duration,
 }
 
 impl LlmClient {
@@ -321,30 +394,18 @@ impl LlmClient {
         let http = reqwest::Client::builder()
             .timeout(timeout)
             .connect_timeout(timeout.min(Duration::from_secs(30)))
-            .build()
-            .map_err(|error| LlmError::Transport(error.to_string()))?;
-        Ok(Self { http, timeout })
-    }
-
-    /// Wraps an existing `reqwest::Client` (tests, custom TLS config).
-    #[must_use]
-    pub fn with_http_client(http: reqwest::Client, timeout: Duration) -> Self {
-        Self { http, timeout }
-    }
-
-    /// The configured whole-request timeout.
-    #[must_use]
-    pub fn timeout(&self) -> Duration {
-        self.timeout
+            .build()?;
+        Ok(Self { http })
     }
 
     /// Runs one streaming turn, forwarding projected [`JsStreamEvent`]s
     /// to `tx` as they are parsed.
     ///
     /// Falls back to a non-streaming completion when the provider rejects
-    /// streaming (HTTP 400/405/422) or answers `application/json`.
-    /// `world`/`sailed` feed the parser's structural validation when a
-    /// world hierarchy is loaded.
+    /// streaming (HTTP 400/405/422), and accepts a plain
+    /// `application/json` answer. `<state>` deltas are only checked
+    /// structurally here; `RyzaTalk.applyState` validates them against the
+    /// loaded world.
     ///
     /// # Errors
     ///
@@ -356,55 +417,21 @@ impl LlmClient {
     pub async fn stream_turn(
         &self,
         request: &ChatRequest,
-        world: Option<&WorldData>,
-        sailed: bool,
         cancel: &CancellationToken,
         tx: &mpsc::Sender<JsStreamEvent>,
     ) -> Result<(), LlmError> {
-        if cancel.is_cancelled() {
-            send_simple(tx, "cancelled", &request.turn_id, "cancelled").await;
-            return Err(LlmError::Cancelled);
-        }
-        let mut parser = StreamParser::new();
-        let mut think_open = false;
-        let outcome = self
-            .run_turn(
-                request,
-                &mut parser,
-                &mut think_open,
-                world,
-                sailed,
-                cancel,
-                tx,
-            )
-            .await;
-        match outcome {
+        let mut feed = TurnFeed::new(&request.turn_id, tx);
+        let outcome = self.run_turn(request, cancel, &mut feed).await;
+        let terminal = match &outcome {
             Ok(()) => {
-                if think_open {
-                    feed_text(
-                        &mut parser,
-                        tx,
-                        &request.turn_id,
-                        CLOSE_THINK,
-                        world,
-                        sailed,
-                    )
-                    .await;
-                }
-                let events = parser.finish_with_world(world, sailed);
-                send_events(tx, &request.turn_id, events).await;
-                send_simple(tx, "done", &request.turn_id, "").await;
-                Ok(())
+                feed.finish().await;
+                JsStreamEvent::bare("done", &request.turn_id)
             }
-            Err(LlmError::Cancelled) => {
-                send_simple(tx, "cancelled", &request.turn_id, "cancelled").await;
-                Err(LlmError::Cancelled)
-            }
-            Err(error) => {
-                send_simple(tx, "error", &request.turn_id, &error.to_string()).await;
-                Err(error)
-            }
-        }
+            Err(error) => JsStreamEvent::failure(&request.turn_id, error),
+        };
+        // A closed channel only means nobody listens anymore.
+        let _ = tx.send(terminal).await;
+        outcome
     }
 
     /// Runs a non-streaming completion and returns the full reply text.
@@ -418,859 +445,264 @@ impl LlmClient {
         request: &ChatRequest,
         cancel: &CancellationToken,
     ) -> Result<String, LlmError> {
-        let url = request_url(request.kind, &request.base_url, &request.model, false);
-        let body = build_body(request, false);
-        let (response, trace) = self
-            .send_json(&url, request, &body, cancel, "application/json")
+        let body = self
+            .post(request, false, cancel)
+            .await?
+            .read_text(cancel)
             .await?;
-        let status = response.status();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map_or_default(ToOwned::to_owned);
-        let text = match read_body_text(response, cancel).await {
-            Ok(text) => text,
-            Err(LlmError::Cancelled) => {
-                trace.finish_cancelled();
-                return Err(LlmError::Cancelled);
-            }
-            Err(error) => {
-                trace.finish_error(&error.to_string());
-                return Err(error);
-            }
-        };
-        trace.finish_text(status.as_u16(), &content_type, &text);
-        if !status.is_success() {
-            let ctx = format!("model={}", request.model);
-            crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
-            return Err(http_error(status.as_u16(), &text));
-        }
-        extract_non_stream_text(request.kind, &text)
+        extract_non_stream_text(request.kind, &body)
     }
 
-    /// Executes the streaming request (or its fallback) into `parser`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal turn helper threading parser, world, cancellation, and channel"
-    )]
+    /// Executes the streaming request (or its fallback) into `feed`.
     async fn run_turn(
         &self,
         request: &ChatRequest,
-        parser: &mut StreamParser,
-        think_open: &mut bool,
-        world: Option<&WorldData>,
-        sailed: bool,
         cancel: &CancellationToken,
-        tx: &mpsc::Sender<JsStreamEvent>,
+        feed: &mut TurnFeed<'_>,
     ) -> Result<(), LlmError> {
-        let url = request_url(request.kind, &request.base_url, &request.model, true);
-        let body = build_body(request, true);
-        let accept = if request.kind == ProviderKind::Ollama {
-            "application/x-ndjson"
+        let reply = self.post(request, true, cancel).await?;
+        if STREAM_FALLBACK_STATUSES.contains(&reply.status.as_u16()) {
+            reply.trace.finish_text(
+                reply.status.as_u16(),
+                &reply.content_type,
+                "<fallback to non-stream>",
+            );
+        } else if !reply.status.is_success()
+            || (request.kind != ProviderKind::Ollama
+                && reply.content_type.contains("application/json"))
+        {
+            // Either a rejection (`read_text` fails), or the endpoint ignored
+            // `stream: true` and answered one JSON completion.
+            let body = reply.read_text(cancel).await?;
+            let text = extract_non_stream_text(request.kind, &body)?;
+            feed.push_text(&text).await;
+            return Ok(());
         } else {
-            "text/event-stream"
+            reply.stream_into(feed, request.kind, cancel).await?;
+            if feed.emitted {
+                return Ok(());
+            }
+        }
+        // Streaming was rejected, or the 200 stream had no parsable chunk:
+        // retry as a plain completion (legacy `streamChat` → `chat()`).
+        let text = self.chat_once(request, cancel).await?;
+        feed.push_text(&text).await;
+        Ok(())
+    }
+
+    /// Sends one JSON POST with the provider's auth headers and returns the
+    /// open reply, whatever its status.
+    async fn post(
+        &self,
+        request: &ChatRequest,
+        streaming: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Reply, LlmError> {
+        let url = request_url(request.kind, &request.base_url, &request.model, streaming);
+        let body = build_body(request, streaming);
+        let accept = match request.kind {
+            _ if !streaming => "application/json",
+            ProviderKind::Ollama => "application/x-ndjson",
+            _ => "text/event-stream",
         };
-        let (response, trace) = self.send_json(&url, request, &body, cancel, accept).await?;
-        let status = response.status();
+        let auth_headers = request.kind.auth_headers(&request.api_key);
+        let headers: Vec<(&str, &str)> = [("accept", accept), ("content-type", "application/json")]
+            .into_iter()
+            .chain(
+                auth_headers
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_str())),
+            )
+            .collect();
+        let trace = HttpTrace::start_json("llm", "POST", &url, &headers, &body);
+        let builder = headers
+            .iter()
+            .fold(self.http.post(&url), |builder, (name, value)| {
+                builder.header(*name, *value)
+            });
+        let response = until_cancelled(cancel, builder.json(&body).send())
+            .await
+            .inspect_err(|error| trace_failure(&trace, error))?;
         let content_type = response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
-            .map_or_default(ToOwned::to_owned);
-        if STREAM_FALLBACK_STATUSES.contains(&status.as_u16()) {
-            trace.finish_text(status.as_u16(), &content_type, "<fallback to non-stream>");
-            // Streaming rejected: retry as a plain completion (legacy
-            // `streamChat` → `chat()` fallback).
-            let text = self.chat_once(request, cancel).await?;
-            feed_text(parser, tx, &request.turn_id, &text, world, sailed).await;
-            return Ok(());
-        }
-        if !status.is_success() {
-            let text = read_body_text(response, cancel).await?;
-            trace.finish_text(status.as_u16(), &content_type, &text);
-            let ctx = format!("model={}, stream=true", request.model);
-            crate::diag::log_http_error("llm", "POST", &url, status.as_u16(), &ctx, &text);
-            return Err(http_error(status.as_u16(), &text));
-        }
-        if request.kind != ProviderKind::Ollama && content_type.contains("application/json") {
-            // The endpoint ignored `stream: true` (or Gemini returned a
-            // non-SSE JSON array stream): extract all text from the JSON body.
-            let text = read_body_text(response, cancel).await?;
-            trace.finish_text(status.as_u16(), &content_type, &text);
-            let reply = extract_non_stream_text(request.kind, &text)?;
-            feed_text(parser, tx, &request.turn_id, &reply, world, sailed).await;
-            return Ok(());
-        }
-        trace.finish_stream_open(status.as_u16(), &content_type);
-        let received_any = match self
-            .consume_stream(
-                response, request, parser, think_open, world, sailed, cancel, tx, &trace,
-            )
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Reply {
+            status: response.status(),
+            content_type,
+            context: format!("model={}, stream={streaming}", request.model),
+            url,
+            response,
+            trace,
+        })
+    }
+}
+
+/// An open provider response and the trace its body must close.
+struct Reply {
+    url: String,
+    /// Request details for the HTTP error log.
+    context: String,
+    status: reqwest::StatusCode,
+    content_type: String,
+    response: reqwest::Response,
+    trace: HttpTrace,
+}
+
+impl Reply {
+    /// Reads the whole body; a non-success status becomes [`LlmError::Http`].
+    async fn read_text(self, cancel: &CancellationToken) -> Result<String, LlmError> {
+        let body = until_cancelled(cancel, self.response.text())
             .await
-        {
-            Ok(any) => any,
-            Err(LlmError::Cancelled) => {
-                trace.finish_cancelled();
-                return Err(LlmError::Cancelled);
-            }
-            Err(error) => {
-                trace.finish_error(&error.to_string());
-                return Err(error);
-            }
-        };
-        if !received_any {
-            // 200 stream yielded no parsable chunks (legacy `streaming.ts`
-            // `if (!fullText) return chat(...)` fallback parity).
-            let text = self.chat_once(request, cancel).await?;
-            feed_text(parser, tx, &request.turn_id, &text, world, sailed).await;
+            .inspect_err(|error| trace_failure(&self.trace, error))?;
+        let status = self.status.as_u16();
+        self.trace.finish_text(status, &self.content_type, &body);
+        if !self.status.is_success() {
+            crate::diag::log_http_error("llm", "POST", &self.url, status, &self.context, &body);
+            return Err(http_error(status, &body));
         }
+        Ok(body)
+    }
+
+    /// Streams the body into `feed` until the provider signals completion.
+    async fn stream_into(
+        self,
+        feed: &mut TurnFeed<'_>,
+        kind: ProviderKind,
+        cancel: &CancellationToken,
+    ) -> Result<(), LlmError> {
+        self.trace
+            .finish_stream_open(self.status.as_u16(), &self.content_type);
+        let bytes = pump_lines(self.response, feed, kind, cancel)
+            .await
+            .inspect_err(|error| trace_failure(&self.trace, error))?;
+        self.trace.finish_stream_done(bytes);
         Ok(())
     }
-
-    /// Pumps a streaming response body line-by-line into the parser,
-    /// returning `true` if at least one text or thinking chunk was emitted.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal streaming loop threading parser, world, cancellation, and channel"
-    )]
-    async fn consume_stream(
-        &self,
-        response: reqwest::Response,
-        request: &ChatRequest,
-        parser: &mut StreamParser,
-        think_open: &mut bool,
-        world: Option<&WorldData>,
-        sailed: bool,
-        cancel: &CancellationToken,
-        tx: &mpsc::Sender<JsStreamEvent>,
-        trace: &crate::diag::HttpTrace,
-    ) -> Result<bool, LlmError> {
-        let mut stream = response.bytes_stream();
-        let mut pending: Vec<u8> = Vec::new();
-        let mut event_name = String::new();
-        let mut received_any = false;
-        let mut total_bytes: usize = 0;
-        loop {
-            let chunk = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(LlmError::Cancelled),
-                next = stream.next() => next,
-            };
-            let Some(chunk) = chunk else {
-                break;
-            };
-            let bytes = chunk.map_err(|error| transport_error(&error))?;
-            total_bytes += bytes.len();
-            pending.extend_from_slice(&bytes);
-            let mut start = 0;
-            for index in 0..pending.len() {
-                if pending[index] == b'\n' {
-                    let line = String::from_utf8_lossy(&pending[start..index]).into_owned();
-                    start = index + 1;
-                    match process_line(
-                        request.kind,
-                        &request.turn_id,
-                        &line,
-                        &mut event_name,
-                        parser,
-                        think_open,
-                        world,
-                        sailed,
-                        tx,
-                    )
-                    .await?
-                    {
-                        LineOutcome::Continue => {}
-                        LineOutcome::Emitted => received_any = true,
-                        LineOutcome::EmittedAndDone => {
-                            trace.finish_stream_done(total_bytes);
-                            return Ok(true);
-                        }
-                        LineOutcome::Done => {
-                            trace.finish_stream_done(total_bytes);
-                            return Ok(received_any);
-                        }
-                    }
-                }
-            }
-            pending.drain(..start);
-        }
-        if !pending.is_empty() {
-            let line = String::from_utf8_lossy(&pending).into_owned();
-            match process_line(
-                request.kind,
-                &request.turn_id,
-                &line,
-                &mut event_name,
-                parser,
-                think_open,
-                world,
-                sailed,
-                tx,
-            )
-            .await?
-            {
-                LineOutcome::Emitted | LineOutcome::EmittedAndDone => received_any = true,
-                LineOutcome::Continue | LineOutcome::Done => {}
-            }
-        }
-        trace.finish_stream_done(total_bytes);
-        Ok(received_any)
-    }
-
-    /// Sends one JSON POST with the provider's auth headers.
-    async fn send_json(
-        &self,
-        url: &str,
-        request: &ChatRequest,
-        body: &Value,
-        cancel: &CancellationToken,
-        accept: &str,
-    ) -> Result<(reqwest::Response, crate::diag::HttpTrace), LlmError> {
-        let auth_headers = request.kind.auth_headers(&request.api_key);
-        let mut trace_headers: Vec<(&str, &str)> = Vec::with_capacity(auth_headers.len() + 2);
-        trace_headers.push(("accept", accept));
-        trace_headers.push(("content-type", "application/json"));
-        for (name, value) in &auth_headers {
-            trace_headers.push((name, value.as_str()));
-        }
-        let trace = crate::diag::HttpTrace::start_json("llm", "POST", url, &trace_headers, body);
-        let mut builder = self
-            .http
-            .post(url)
-            .header(reqwest::header::ACCEPT, accept)
-            .header(reqwest::header::CONTENT_TYPE, "application/json");
-        for (name, value) in auth_headers {
-            builder = builder.header(name, value);
-        }
-        let pending = builder.json(body).send();
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => {
-                trace.finish_cancelled();
-                Err(LlmError::Cancelled)
-            }
-            result = pending => match result {
-                Ok(response) => Ok((response, trace)),
-                Err(error) => {
-                    let mapped = transport_error(&error);
-                    trace.finish_error(&mapped.to_string());
-                    Err(mapped)
-                }
-            },
-        }
-    }
 }
 
-/// Closing tag used to end a synthetic `<think>` span (see
-/// [`feed_chunk`]).
-const CLOSE_THINK: &str = "</think>";
-
-/// One extracted text fragment from a provider payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StreamChunk {
-    /// Visible dialogue text.
-    Text(String),
-    /// Reasoning text from a structured field (wrapped in synthetic
-    /// `<think>` tags for the parser).
-    Thinking(String),
-}
-
-/// What one raw wire line produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineOutcome {
-    /// Keep reading (no text chunk emitted on this line).
-    Continue,
-    /// Emitted a text/thinking chunk; keep reading.
-    Emitted,
-    /// Emitted a text/thinking chunk and provider signalled completion.
-    EmittedAndDone,
-    /// Provider signalled completion (`[DONE]`, Ollama `done: true`).
-    Done,
-}
-
-/// Feeds raw reply text through the parser and forwards the events.
-async fn feed_text(
-    parser: &mut StreamParser,
-    tx: &mpsc::Sender<JsStreamEvent>,
-    turn_id: &str,
-    text: &str,
-    world: Option<&WorldData>,
-    sailed: bool,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let events = parser.push_with_world(text, world, sailed);
-    send_events(tx, turn_id, events).await;
-}
-
-/// Feeds one extracted chunk, wrapping structured reasoning in synthetic
-/// `<think>` tags (legacy `extractReasoningMiddleware` parity).
-async fn feed_chunk(
-    parser: &mut StreamParser,
-    tx: &mpsc::Sender<JsStreamEvent>,
-    turn_id: &str,
-    chunk: &StreamChunk,
-    think_open: &mut bool,
-    world: Option<&WorldData>,
-    sailed: bool,
-) {
-    match chunk {
-        StreamChunk::Thinking(text) => {
-            if !*think_open {
-                feed_text(parser, tx, turn_id, "<think>", world, sailed).await;
-                *think_open = true;
-            }
-            feed_text(parser, tx, turn_id, text, world, sailed).await;
-        }
-        StreamChunk::Text(text) => {
-            if *think_open {
-                feed_text(parser, tx, turn_id, CLOSE_THINK, world, sailed).await;
-                *think_open = false;
-            }
-            feed_text(parser, tx, turn_id, text, world, sailed).await;
-        }
-    }
-}
-
-/// Sends parser events to `tx` projected as [`JsStreamEvent`]s without
-/// cloning per-token strings.
-async fn send_events(tx: &mpsc::Sender<JsStreamEvent>, turn_id: &str, events: Vec<StreamEvent>) {
-    for event in events {
-        let _ = tx
-            .send(JsStreamEvent::from_stream_event(turn_id, event))
-            .await;
-    }
-}
-
-/// Sends a bare terminal event (`done`/`error`/`cancelled`).
-async fn send_simple(tx: &mpsc::Sender<JsStreamEvent>, kind: &str, turn_id: &str, error: &str) {
-    let mut event = JsStreamEvent::bare(kind, turn_id);
-    if !error.is_empty() {
-        event.error = Some(error.to_owned());
-    }
-    let _ = tx.send(event).await;
-}
-
-/// Processes one raw wire line (SSE framing or Ollama NDJSON).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal line parser threading provider, event name, parser, and channel"
-)]
-async fn process_line(
-    kind: ProviderKind,
-    turn_id: &str,
-    line: &str,
-    event_name: &mut String,
-    parser: &mut StreamParser,
-    think_open: &mut bool,
-    world: Option<&WorldData>,
-    sailed: bool,
-    tx: &mpsc::Sender<JsStreamEvent>,
-) -> Result<LineOutcome, LlmError> {
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    if line.is_empty() {
-        event_name.clear();
-        return Ok(LineOutcome::Continue);
-    }
-    if kind == ProviderKind::Ollama {
-        return match extract_stream_chunk(kind, "", line)? {
-            ExtractOutcome::Chunk(chunk) => {
-                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::Emitted)
-            }
-            ExtractOutcome::ChunkAndDone(chunk) => {
-                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::EmittedAndDone)
-            }
-            ExtractOutcome::Done => Ok(LineOutcome::Done),
-            ExtractOutcome::None => Ok(LineOutcome::Continue),
-        };
-    }
-    if let Some(value) = line.strip_prefix("event:") {
-        event_name.clear();
-        event_name.push_str(value.trim());
-        return Ok(LineOutcome::Continue);
-    }
-    if let Some(payload) = line.strip_prefix("data:") {
-        let payload = payload.trim();
-        if payload == "[DONE]" {
-            return Ok(LineOutcome::Done);
-        }
-        return match extract_stream_chunk(kind, event_name, payload)? {
-            ExtractOutcome::Chunk(chunk) => {
-                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::Emitted)
-            }
-            ExtractOutcome::ChunkAndDone(chunk) => {
-                feed_chunk(parser, tx, turn_id, &chunk, think_open, world, sailed).await;
-                Ok(LineOutcome::EmittedAndDone)
-            }
-            ExtractOutcome::Done => Ok(LineOutcome::Done),
-            ExtractOutcome::None => Ok(LineOutcome::Continue),
-        };
-    }
-    Ok(LineOutcome::Continue)
-}
-
-/// Outcome of extracting one provider payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ExtractOutcome {
-    /// A text/reasoning fragment.
-    Chunk(StreamChunk),
-    /// A final text/reasoning fragment accompanied by a completion marker
-    /// (e.g. Ollama `done: true` with non-empty `message.content`).
-    ChunkAndDone(StreamChunk),
-    /// The provider signalled the final payload (Ollama `done: true`
-    /// after its content).
-    Done,
-    /// Nothing to emit (keep-alive, role-only delta, ping).
-    None,
-}
-
-/// Request URL for one provider/mode. Gemini's non-streaming endpoint
-/// differs from its SSE endpoint, so it is adjusted here.
-fn request_url(kind: ProviderKind, base_url: &str, model: &str, streaming: bool) -> String {
-    let url = kind.endpoint_url(base_url, model);
-    if streaming || kind != ProviderKind::Gemini {
-        return url;
-    }
-    url.replacen(":streamGenerateContent?alt=sse", ":generateContent", 1)
-}
-
-/// Builds the JSON request body for one provider/mode.
-fn build_body(request: &ChatRequest, streaming: bool) -> Value {
-    let temperature = request.effective_temperature();
-    let max_tokens = request.effective_max_tokens();
-    match request.kind {
-        ProviderKind::OpenAiCompatible => {
-            let mut messages = openai_messages(request);
-            if !request.system_prompt.trim().is_empty() {
-                messages.insert(
-                    0,
-                    json!({ "role": "system", "content": request.system_prompt }),
-                );
-            }
-            let mut body = json!({
-                "model": request.model,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "stream": streaming,
-            });
-            if request.disable_reasoning
-                && request
-                    .base_url
-                    .to_ascii_lowercase()
-                    .contains("openrouter.ai")
-            {
-                body["reasoning"] = json!({ "enabled": false });
-            }
-            body
-        }
-        ProviderKind::Anthropic => {
-            let mut body = json!({
-                "model": request.model,
-                "max_tokens": max_tokens,
-                "temperature": temperature,
-                "stream": streaming,
-                "messages": anthropic_messages(request),
-            });
-            if !request.system_prompt.trim().is_empty() {
-                body["system"] = json!(request.system_prompt);
-            }
-            body
-        }
-        ProviderKind::Gemini => {
-            let mut generation_config = json!({
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens,
-            });
-            if request.disable_reasoning {
-                generation_config["thinkingConfig"] = json!({ "thinkingBudget": 0 });
-            }
-            let mut body = json!({
-                "contents": gemini_contents(request),
-                "generationConfig": generation_config,
-            });
-            if !request.system_prompt.trim().is_empty() {
-                body["systemInstruction"] = json!({ "parts": [{ "text": request.system_prompt }] });
-            }
-            body
-        }
-        ProviderKind::Ollama => {
-            let mut messages = openai_messages(request);
-            if !request.system_prompt.trim().is_empty() {
-                messages.insert(
-                    0,
-                    json!({ "role": "system", "content": request.system_prompt }),
-                );
-            }
-            let mut body = json!({
-                "model": request.model,
-                "messages": messages,
-                "stream": streaming,
-                "options": {
-                    "temperature": temperature,
-                    "num_predict": max_tokens,
-                },
-            });
-            if request.disable_reasoning {
-                body["think"] = json!(false);
-            }
-            body
-        }
-    }
-}
-
-/// OpenAI/Ollama message list (system inserted by the caller).
-fn openai_messages(request: &ChatRequest) -> Vec<Value> {
-    let mut messages: Vec<Value> = request
-        .history
-        .iter()
-        .map(|message| json!({ "role": message.role, "content": message.content }))
-        .collect();
-    messages.push(json!({ "role": "user", "content": request.user_text }));
-    messages
-}
-
-/// Anthropic message list (system is a top-level field there).
-fn anthropic_messages(request: &ChatRequest) -> Vec<Value> {
-    let mut messages: Vec<Value> = request
-        .history
-        .iter()
-        .map(|message| {
-            json!({
-                "role": if message.role == "assistant" { "assistant" } else { "user" },
-                "content": message.content,
-            })
-        })
-        .collect();
-    messages.push(json!({ "role": "user", "content": request.user_text }));
-    messages
-}
-
-/// Gemini `contents` list (`assistant` maps to `model`).
-fn gemini_contents(request: &ChatRequest) -> Vec<Value> {
-    let mut contents: Vec<Value> = request
-        .history
-        .iter()
-        .map(|message| {
-            json!({
-                "role": if message.role == "assistant" { "model" } else { "user" },
-                "parts": [{ "text": message.content }],
-            })
-        })
-        .collect();
-    contents.push(json!({
-        "role": "user",
-        "parts": [{ "text": request.user_text }],
-    }));
-    contents
-}
-
-/// Extracts the text fragment (if any) from one streaming payload.
-///
-/// # Errors
-///
-/// Returns [`LlmError::InvalidResponse`] when the payload carries a
-/// provider `error` object.
-fn extract_stream_chunk(
-    kind: ProviderKind,
-    event_name: &str,
-    payload: &str,
-) -> Result<ExtractOutcome, LlmError> {
-    let value: Value = match serde_json::from_str(payload) {
-        Ok(value) => value,
-        Err(_) => return Ok(ExtractOutcome::None),
-    };
-    if let Some(message) = provider_error_message(&value) {
-        return Err(LlmError::InvalidResponse(message));
-    }
-    let chunk = match kind {
-        ProviderKind::OpenAiCompatible => openai_stream_chunk(&value),
-        ProviderKind::Anthropic => anthropic_stream_chunk(&value, event_name),
-        ProviderKind::Gemini => gemini_text(&value).map(StreamChunk::Text),
-        ProviderKind::Ollama => ollama_stream_chunk(&value),
-    };
-    let ollama_done =
-        kind == ProviderKind::Ollama && value.get("done").and_then(Value::as_bool) == Some(true);
-    Ok(match chunk {
-        Some(StreamChunk::Text(text)) if text.is_empty() => {
-            if ollama_done {
-                ExtractOutcome::Done
-            } else {
-                ExtractOutcome::None
-            }
-        }
-        Some(StreamChunk::Thinking(text)) if text.is_empty() => {
-            if ollama_done {
-                ExtractOutcome::Done
-            } else {
-                ExtractOutcome::None
-            }
-        }
-        Some(chunk) if ollama_done => ExtractOutcome::ChunkAndDone(chunk),
-        Some(chunk) => ExtractOutcome::Chunk(chunk),
-        None => {
-            if ollama_done {
-                ExtractOutcome::Done
-            } else {
-                ExtractOutcome::None
-            }
-        }
-    })
-}
-
-/// OpenAI-compatible streaming delta (`choices[0].delta.*`).
-fn openai_stream_chunk(value: &Value) -> Option<StreamChunk> {
-    let delta = value
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("delta").or_else(|| choice.get("message")))?;
-    if let Some(content) = delta.get("content")
-        && let Some(text) = content_text(content)
-        && !text.is_empty()
-    {
-        return Some(StreamChunk::Text(text));
-    }
-    let reasoning = delta
-        .get("reasoning_content")
-        .or_else(|| delta.get("reasoning"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if !reasoning.is_empty() {
-        return Some(StreamChunk::Thinking(reasoning.to_owned()));
-    }
-    value
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("text"))
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
-        .map(|text| StreamChunk::Text(text.to_owned()))
-}
-
-/// Anthropic streaming delta (`content_block_delta` text/thinking).
-fn anthropic_stream_chunk(value: &Value, event_name: &str) -> Option<StreamChunk> {
-    let payload_type = value.get("type").and_then(Value::as_str).unwrap_or("");
-    if payload_type != "content_block_delta" && event_name != "content_block_delta" {
-        return None;
-    }
-    let delta = value.get("delta")?;
-    if let Some(text) = delta.get("text").and_then(Value::as_str) {
-        return Some(StreamChunk::Text(text.to_owned()));
-    }
-    if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
-        return Some(StreamChunk::Thinking(thinking.to_owned()));
-    }
-    None
-}
-
-/// Ollama NDJSON chunk (`message.content` until `done: true`).
-fn ollama_stream_chunk(value: &Value) -> Option<StreamChunk> {
-    let text = value
-        .get("message")
-        .and_then(|message| message.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if text.is_empty() {
-        return None;
-    }
-    Some(StreamChunk::Text(text.to_owned()))
-}
-
-/// Gemini candidate text (`candidates[0].content.parts[].text`).
-fn gemini_text(value: &Value) -> Option<String> {
-    let parts = value
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|candidates| candidates.first())
-        .and_then(|candidate| candidate.get("content"))
-        .and_then(|content| content.get("parts"))
-        .and_then(Value::as_array)?;
-    let mut text = String::new();
-    for part in parts {
-        if let Some(fragment) = part.get("text").and_then(Value::as_str) {
-            text.push_str(fragment);
-        }
-    }
-    (!text.is_empty()).then_some(text)
-}
-
-/// String content or the text parts of a content-part array.
-fn content_text(value: &Value) -> Option<String> {
-    if let Some(text) = value.as_str() {
-        return Some(text.to_owned());
-    }
-    let parts = value.as_array()?;
-    let mut text = String::new();
-    for part in parts {
-        if let Some(fragment) = part.get("text").and_then(Value::as_str) {
-            text.push_str(fragment);
-        }
-    }
-    Some(text)
-}
-
-/// Extracts the full reply text from a non-streaming completion body.
-///
-/// # Errors
-///
-/// Returns [`LlmError::InvalidResponse`] for provider `error` payloads
-/// or bodies without extractable text.
-fn extract_non_stream_text(kind: ProviderKind, body: &str) -> Result<String, LlmError> {
-    let value: Value = serde_json::from_str(body)
-        .map_err(|error| LlmError::InvalidResponse(format!("not JSON: {error}")))?;
-    if let Some(message) = provider_error_message(&value) {
-        return Err(LlmError::InvalidResponse(message));
-    }
-    let text = match kind {
-        ProviderKind::OpenAiCompatible => value
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| {
-                // Never fall back to `reasoning` / `reasoning_content`: when a
-                // reasoning model hits `max_tokens` during thinking, `content`
-                // is null and returning the chain-of-thought would leak raw
-                // internal reasoning into spoken TTS lines.
-                message
-                    .get("content")
-                    .and_then(content_text)
-                    .filter(|text| !text.trim().is_empty())
-            })
-            .or_else(|| {
-                value
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|choices| choices.first())
-                    .and_then(|choice| choice.get("text"))
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            }),
-        ProviderKind::Anthropic => value
-            .get("content")
-            .and_then(Value::as_array)
-            .map(|blocks| {
-                let mut text = String::new();
-                for block in blocks {
-                    if block.get("type").and_then(Value::as_str) == Some("text")
-                        && let Some(fragment) = block.get("text").and_then(Value::as_str)
-                    {
-                        text.push_str(fragment);
-                    }
-                }
-                text
-            })
-            .filter(|text| !text.is_empty()),
-        ProviderKind::Gemini => {
-            if let Some(items) = value.as_array() {
-                // Gemini `streamGenerateContent` without `alt=sse` returns a
-                // JSON array of candidate objects.
-                let mut combined = String::new();
-                for item in items {
-                    if let Some(message) = provider_error_message(item) {
-                        return Err(LlmError::InvalidResponse(message));
-                    }
-                    if let Some(fragment) = gemini_text(item) {
-                        combined.push_str(&fragment);
-                    }
-                }
-                (!combined.is_empty()).then_some(combined)
-            } else {
-                gemini_text(&value)
-            }
-        }
-        ProviderKind::Ollama => value
-            .get("message")
-            .and_then(|message| message.get("content"))
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                value
-                    .get("response")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned)
-            })
-            .filter(|text| !text.is_empty()),
-    };
-    text.ok_or_else(|| LlmError::InvalidResponse("completion contained no text".to_owned()))
-}
-
-/// Provider error message from a JSON body, legacy `apiErrorMessage` parity
-/// (`legacy/src/lib/api/http.ts`).
-fn provider_error_message(value: &Value) -> Option<String> {
-    let error = value.get("error")?;
-    if let Some(text) = error.as_str() {
-        if !text.is_empty() {
-            return Some(text.to_owned());
-        }
-        return None;
-    }
-    let message = error
-        .get("message")
-        .or_else(|| error.get("msg"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let code = error
-        .get("code")
-        .or_else(|| error.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if message.is_empty() {
-        None
-    } else if code.is_empty() {
-        Some(message.to_owned())
-    } else {
-        Some(format!("{code}: {message}"))
-    }
-}
-
-/// Builds an [`LlmError::Http`] from a status + raw body.
-fn http_error(status: u16, body: &str) -> LlmError {
-    let message = serde_json::from_str::<Value>(body)
-        .ok()
-        .and_then(|value| provider_error_message(&value))
-        .map_or_else(
-            || {
-                let snippet = crate::diag::lean_http_message(body);
-                if snippet.is_empty() {
-                    format!("HTTP {status}")
-                } else {
-                    format!("HTTP {status}: {snippet}")
-                }
-            },
-            |msg| crate::diag::summarize_message(&msg),
-        );
-    LlmError::Http { status, message }
-}
-
-/// Maps a `reqwest` failure to [`LlmError::Transport`] (timeouts get the
-/// legacy hint text from `legacy/src/lib/api/http.ts`).
-fn transport_error(error: &reqwest::Error) -> LlmError {
-    if error.is_timeout() {
-        LlmError::Transport(format!("timed out: the endpoint never answered ({error})"))
-    } else {
-        LlmError::Transport(error.to_string())
-    }
-}
-
-/// Reads a response body to text, honouring cancellation.
-async fn read_body_text(
+/// Pumps a streaming body line by line into `feed`; returns the bytes read.
+async fn pump_lines(
     response: reqwest::Response,
+    feed: &mut TurnFeed<'_>,
+    kind: ProviderKind,
     cancel: &CancellationToken,
-) -> Result<String, LlmError> {
-    let pending = response.text();
+) -> Result<usize, LlmError> {
+    let mut stream = response.bytes_stream();
+    let mut decoder = LineDecoder::new(kind);
+    // Bytes, not `String`: a chunk may end inside a UTF-8 sequence.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut total_bytes = 0;
+    while let Some(bytes) = until_cancelled(cancel, stream.try_next()).await? {
+        total_bytes += bytes.len();
+        pending.extend_from_slice(&bytes);
+        let mut start = 0;
+        while let Some(length) = pending[start..].iter().position(|&byte| byte == b'\n') {
+            let line = String::from_utf8_lossy(&pending[start..start + length]);
+            start += length + 1;
+            if feed.push_line(decoder.decode(&line)?).await {
+                return Ok(total_bytes);
+            }
+        }
+        pending.drain(..start);
+    }
+    // The last line may lack its newline.
+    let line = String::from_utf8_lossy(&pending);
+    feed.push_line(decoder.decode(&line)?).await;
+    Ok(total_bytes)
+}
+
+/// Awaits a `reqwest` operation unless `cancel` fires first.
+async fn until_cancelled<T>(
+    cancel: &CancellationToken,
+    operation: impl Future<Output = reqwest::Result<T>>,
+) -> Result<T, LlmError> {
     tokio::select! {
         biased;
         () = cancel.cancelled() => Err(LlmError::Cancelled),
-        result = pending => result.map_err(|error| transport_error(&error)),
+        result = operation => Ok(result?),
+    }
+}
+
+/// Closes `trace` with the failure that ended its request.
+fn trace_failure(trace: &HttpTrace, error: &LlmError) {
+    match error {
+        LlmError::Cancelled => trace.finish_cancelled(),
+        error => trace.finish_error(&error.to_string()),
+    }
+}
+
+/// One turn's parser and the channel its events go to.
+struct TurnFeed<'a> {
+    turn_id: &'a str,
+    tx: &'a mpsc::Sender<JsStreamEvent>,
+    parser: StreamParser,
+    /// A synthetic `<think>` span is open.
+    think_open: bool,
+    /// At least one streamed chunk arrived.
+    emitted: bool,
+}
+
+impl<'a> TurnFeed<'a> {
+    fn new(turn_id: &'a str, tx: &'a mpsc::Sender<JsStreamEvent>) -> Self {
+        Self {
+            turn_id,
+            tx,
+            parser: StreamParser::new(),
+            think_open: false,
+            emitted: false,
+        }
+    }
+
+    /// Feeds one decoded line; `true` when it completed the stream.
+    async fn push_line(&mut self, line: Decoded) -> bool {
+        if let Some(chunk) = line.chunk {
+            self.push_chunk(&chunk).await;
+        }
+        line.done
+    }
+
+    /// Feeds one chunk, wrapping structured reasoning in synthetic `<think>`
+    /// tags (legacy `extractReasoningMiddleware` parity).
+    async fn push_chunk(&mut self, chunk: &StreamChunk) {
+        let (text, thinking) = match chunk {
+            StreamChunk::Text(text) => (text, false),
+            StreamChunk::Thinking(text) => (text, true),
+        };
+        if thinking != self.think_open {
+            self.think_open = thinking;
+            self.push_text(if thinking { OPEN_THINK } else { CLOSE_THINK })
+                .await;
+        }
+        self.push_text(text).await;
+        self.emitted = true;
+    }
+
+    /// Feeds raw reply text through the parser and forwards its events.
+    async fn push_text(&mut self, text: &str) {
+        let events = self.parser.push(text);
+        self.send(events).await;
+    }
+
+    /// Closes an open `<think>` span and flushes the parser.
+    async fn finish(mut self) {
+        if self.think_open {
+            self.push_text(CLOSE_THINK).await;
+        }
+        let events = self.parser.finish();
+        self.send(events).await;
+    }
+
+    async fn send(&self, events: Vec<StreamEvent>) {
+        for event in events {
+            // A closed channel only means nobody listens anymore.
+            let _ = self
+                .tx
+                .send(JsStreamEvent::from_stream_event(self.turn_id, event))
+                .await;
+        }
     }
 }
 
@@ -1278,8 +710,8 @@ async fn read_body_text(
 
 /// In-flight turn tokens by turn id, with a generation counter so a
 /// restarted turn is not unregistered by its predecessor's cleanup.
-static TURN_TOKENS: std::sync::LazyLock<Mutex<HashMap<String, (CancellationToken, u64)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static TURN_TOKENS: LazyLock<Mutex<HashMap<String, (CancellationToken, u64)>>> =
+    LazyLock::new(Mutex::default);
 /// Next turn generation.
 static NEXT_TURN_GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -1312,11 +744,8 @@ fn unregister_turn(turn_id: &str, generation: u64) {
 
 /// Locks the turn registry, recovering from a poisoned lock (records are
 /// plain tokens; a panic elsewhere must not wedge every later turn).
-fn lock_turn_tokens() -> std::sync::MutexGuard<'static, HashMap<String, (CancellationToken, u64)>> {
-    match TURN_TOKENS.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+fn lock_turn_tokens() -> MutexGuard<'static, HashMap<String, (CancellationToken, u64)>> {
+    TURN_TOKENS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Live `on_stream` subscribers: `(id, sender)`.
@@ -1326,11 +755,8 @@ static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Locks the subscriber list (poison-recovering, see
 /// [`lock_turn_tokens`]).
-fn lock_subscribers() -> std::sync::MutexGuard<'static, Vec<(u64, mpsc::Sender<JsStreamEvent>)>> {
-    match SUBSCRIBERS.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+fn lock_subscribers() -> MutexGuard<'static, Vec<(u64, mpsc::Sender<JsStreamEvent>)>> {
+    SUBSCRIBERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Removes one subscriber (its channel closes, ending its engine task).
@@ -1373,23 +799,20 @@ fn broadcast_sync(event: JsStreamEvent) {
 /// The shared Tokio runtime streaming tasks run on. Lazily built on first
 /// turn so `nsh check` describe builds never spawn threads.
 pub(crate) fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
-    static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .ok()
-        })
-        .as_ref()
+    static RUNTIME: LazyLock<Option<tokio::runtime::Runtime>> = LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .ok()
+    });
+    RUNTIME.as_ref()
 }
 
 /// The shared [`LlmClient`] used by the NSH module.
 pub(crate) fn shared_client() -> Option<&'static LlmClient> {
-    static CLIENT: OnceLock<Option<LlmClient>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| LlmClient::new(DEFAULT_TIMEOUT).ok())
-        .as_ref()
+    static CLIENT: LazyLock<Option<LlmClient>> =
+        LazyLock::new(|| LlmClient::new(DEFAULT_TIMEOUT).ok());
+    CLIENT.as_ref()
 }
 
 /// Starts one turn from a TS request: registers its cancellation token,
@@ -1402,28 +825,26 @@ pub(crate) fn start_turn_inner(request: JsChatRequest) -> bool {
         return false;
     }
     let (token, generation) = register_turn(&turn_id);
-    let fail = |message: &str| {
+    let fail = |message: String| {
         unregister_turn(&turn_id, generation);
-        let mut event = JsStreamEvent::bare("error", &turn_id);
-        event.error = Some(message.to_owned());
-        broadcast_sync(event);
+        broadcast_sync(JsStreamEvent {
+            error: Some(message),
+            ..JsStreamEvent::bare("error", &turn_id)
+        });
         false
     };
-    let chat_request = match request.to_chat_request() {
+    let chat_request = match request.into_chat_request() {
         Ok(parsed) => parsed,
-        Err(error) => return fail(&error.to_string()),
+        Err(error) => return fail(error.to_string()),
     };
     let (Some(runtime), Some(client)) = (shared_runtime(), shared_client()) else {
-        return fail("LLM runtime unavailable");
+        return fail("LLM runtime unavailable".to_owned());
     };
-    let client = client.clone();
     let (tx, mut rx) = mpsc::channel::<JsStreamEvent>(EVENT_CHANNEL_CAPACITY);
-    let stream_turn_id = turn_id.clone();
     runtime.spawn(async move {
-        let _ = client
-            .stream_turn(&chat_request, None, false, &token, &tx)
-            .await;
-        unregister_turn(&stream_turn_id, generation);
+        // The outcome already reached subscribers as the terminal event.
+        let _ = client.stream_turn(&chat_request, &token, &tx).await;
+        unregister_turn(&turn_id, generation);
     });
     runtime.spawn(async move {
         while let Some(event) = rx.recv().await {
@@ -1443,7 +864,7 @@ pub struct RyzaAi;
 impl RyzaAi {
     /// Subscribes to streaming turn events.
     ///
-    /// The callback receives `thinking`/`tags`/`text`/`sentence`/`state`
+    /// The callback receives `thinking`/`tags`/`text`/`state`
     /// events live, then a terminal `done`/`error`/`cancelled` event per
     /// turn. Returns a function that stops listening; it also runs when
     /// the subscribing component unmounts or the module reloads (HMR).
@@ -1495,776 +916,4 @@ impl RyzaAi {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
-    use tokio::time::{Duration, timeout};
-
-    /// One scripted HTTP response: body chunks are flushed one by one,
-    /// with `delay_before_last` slept before the final chunk (cancellation
-    /// tests use it to hold the stream open).
-    #[derive(Clone)]
-    struct MockResponse {
-        status: u16,
-        content_type: &'static str,
-        chunks: Vec<String>,
-        delay_before_last: Duration,
-    }
-
-    impl MockResponse {
-        fn new(status: u16, content_type: &'static str, chunks: Vec<String>) -> Self {
-            Self {
-                status,
-                content_type,
-                chunks,
-                delay_before_last: Duration::ZERO,
-            }
-        }
-
-        fn text_response(status: u16, content_type: &'static str, body: &str) -> Self {
-            Self::new(status, content_type, vec![body.to_owned()])
-        }
-    }
-
-    /// Starts a mock HTTP server answering `responses` in order.
-    /// Returns `(base_url, recorded_requests, server_task)`.
-    async fn start_mock_server(
-        responses: Vec<MockResponse>,
-    ) -> (
-        String,
-        Arc<std::sync::Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
-        let addr = listener.local_addr().expect("mock addr");
-        let requests: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
-        let recorded = requests.clone();
-        let handle = tokio::spawn(async move {
-            for response in responses {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let request = read_http_request(&mut socket).await;
-                recorded
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push(request);
-                write_response(&mut socket, &response).await;
-            }
-        });
-        (format!("http://{addr}"), requests, handle)
-    }
-
-    /// Reads one HTTP request (headers + `Content-Length` body).
-    async fn read_http_request(socket: &mut tokio::net::TcpStream) -> String {
-        let mut buf: Vec<u8> = Vec::new();
-        let mut chunk = [0_u8; 4096];
-        let header_end = loop {
-            let read = timeout(Duration::from_secs(5), socket.read(&mut chunk))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(0);
-            if read == 0 {
-                break buf.len();
-            }
-            buf.extend_from_slice(&chunk[..read]);
-            if let Some(position) = find_subsequence(&buf, b"\r\n\r\n") {
-                break position + 4;
-            }
-        };
-        let headers = String::from_utf8_lossy(&buf[..header_end.min(buf.len())]).into_owned();
-        let content_length = headers
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once(':')?;
-                name.trim()
-                    .eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        while buf.len() < header_end + content_length {
-            let read = timeout(Duration::from_secs(5), socket.read(&mut chunk))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(0);
-            if read == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..read]);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    }
-
-    fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-        haystack
-            .windows(needle.len())
-            .position(|window| window == needle)
-    }
-
-    /// Writes a close-delimited HTTP/1.1 response, chunk by chunk.
-    async fn write_response(socket: &mut tokio::net::TcpStream, response: &MockResponse) {
-        let reason = if response.status == 200 {
-            "OK"
-        } else {
-            "Error"
-        };
-        let head = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
-            response.status, reason, response.content_type
-        );
-        let _ = socket.write_all(head.as_bytes()).await;
-        let last = response.chunks.len().saturating_sub(1);
-        for (index, chunk) in response.chunks.iter().enumerate() {
-            if index == last && response.delay_before_last > Duration::ZERO {
-                tokio::time::sleep(response.delay_before_last).await;
-            }
-            let _ = socket.write_all(chunk.as_bytes()).await;
-            let _ = socket.flush().await;
-        }
-        let _ = socket.shutdown().await;
-    }
-
-    /// A short-timeout client for mock tests.
-    fn test_client() -> LlmClient {
-        LlmClient::new(Duration::from_secs(10)).expect("client")
-    }
-
-    fn request_for(kind: ProviderKind, base_url: &str) -> ChatRequest {
-        ChatRequest {
-            turn_id: "turn-1".to_owned(),
-            kind,
-            base_url: base_url.to_owned(),
-            api_key: "test-key".to_owned(),
-            model: "test-model".to_owned(),
-            system_prompt: "You are Ryza.".to_owned(),
-            history: vec![ChatMessage::new("user", "hello")],
-            user_text: "hi Ryza".to_owned(),
-            temperature: 0.7,
-            max_tokens: 128,
-            disable_reasoning: false,
-        }
-    }
-
-    /// Drains events until the terminal `done` event (with a guard timeout).
-    async fn collect_until_done(rx: &mut mpsc::Receiver<JsStreamEvent>) -> Vec<JsStreamEvent> {
-        let mut events = Vec::new();
-        loop {
-            let event = timeout(Duration::from_secs(10), rx.recv())
-                .await
-                .expect("event timeout")
-                .expect("channel closed before done");
-            let done = event.kind == "done";
-            events.push(event);
-            if done {
-                return events;
-            }
-        }
-    }
-
-    fn kinds(events: &[JsStreamEvent]) -> Vec<&str> {
-        events.iter().map(|event| event.kind.as_str()).collect()
-    }
-
-    fn joined_text(events: &[JsStreamEvent], kind: &str) -> String {
-        events
-            .iter()
-            .filter(|event| event.kind == kind)
-            .filter_map(|event| event.text.as_deref())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn openai_sse_streams_think_tags_text_sentence_and_state() {
-        // The reply text is split mid-tag/mid-sentence across SSE events to
-        // prove incremental parsing (legacy `streaming.ts` + `tags.ts`).
-        let pieces = [
-            "<think>plan",
-            "ning</think>\n[emotion:happy|att",
-            "itude:agree]\nHello there. ",
-            "Second sentence here!<state>{\"stamina_delta\":-2}</state>",
-        ];
-        let sse: Vec<String> = pieces
-            .iter()
-            .map(|piece| {
-                format!(
-                    "data: {}\n\n",
-                    json!({ "choices": [{ "delta": { "content": piece } }] })
-                )
-            })
-            .collect();
-        let mut chunks = sse;
-        chunks.push("data: [DONE]\n\n".to_owned());
-        let (base, requests, server) =
-            start_mock_server(vec![MockResponse::new(200, "text/event-stream", chunks)]).await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::OpenAiCompatible, &base);
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "thinking"), "planning");
-        let tags = events
-            .iter()
-            .find(|event| event.kind == "tags")
-            .expect("tags");
-        assert_eq!(tags.emotion.as_deref(), Some("happy"));
-        assert_eq!(tags.attitude.as_deref(), Some("agree"));
-        assert_eq!(
-            joined_text(&events, "text"),
-            "Hello there. Second sentence here!"
-        );
-        let state = events
-            .iter()
-            .find(|event| event.kind == "state")
-            .expect("state");
-        let state_json: Value =
-            serde_json::from_str(state.state_json.as_deref().expect("state_json"))
-                .expect("state json");
-        assert_eq!(state_json["stamina_delta"], -2);
-        assert!(events.iter().all(|event| event.turn_id == "turn-1"));
-        assert_eq!(events.last().map(|event| event.kind.as_str()), Some("done"));
-
-        let recorded = requests.lock().expect("requests");
-        assert_eq!(recorded.len(), 1);
-        assert!(recorded[0].contains("/chat/completions"), "{}", recorded[0]);
-        assert!(recorded[0].contains("\"stream\":true"), "{}", recorded[0]);
-        assert!(recorded[0].contains("Bearer test-key"), "{}", recorded[0]);
-    }
-
-    #[tokio::test]
-    async fn anthropic_sse_streams_content_block_deltas() {
-        let body = concat!(
-            "event: message_start\n",
-            "data: {\"type\":\"message_start\"}\n\n",
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"ponder\"}}\n\n",
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"[emotion:shy attitude:question]\\n\"}}\n\n",
-            "event: content_block_delta\n",
-            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Ehm, hello!\"}}\n\n",
-            "event: message_stop\n",
-            "data: {\"type\":\"message_stop\"}\n\n",
-        );
-        let (base, requests, server) = start_mock_server(vec![MockResponse::text_response(
-            200,
-            "text/event-stream",
-            body,
-        )])
-        .await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::Anthropic, &base);
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "thinking"), "ponder");
-        assert_eq!(joined_text(&events, "text"), "Ehm, hello!");
-        let tags = events
-            .iter()
-            .find(|event| event.kind == "tags")
-            .expect("tags");
-        assert_eq!(tags.emotion.as_deref(), Some("shy"));
-
-        let recorded = requests.lock().expect("requests");
-        let sent = &recorded[0];
-        assert!(sent.contains("/messages"), "{sent}");
-        assert!(sent.contains("x-api-key: test-key"), "{sent}");
-        assert!(sent.contains("anthropic-version: 2023-06-01"), "{sent}");
-        // Anthropic carries the system prompt as a top-level field.
-        assert!(sent.contains("\"system\":\"You are Ryza.\""), "{sent}");
-        assert!(sent.contains("\"stream\":true"), "{sent}");
-    }
-
-    #[tokio::test]
-    async fn gemini_sse_streams_candidate_parts() {
-        let body = concat!(
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"[emotion:happy attitude:agree]\\n\"}]}}]}\n\n",
-            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini says hi.\"}]}}]}\n\n",
-        );
-        let (base, requests, server) = start_mock_server(vec![MockResponse::text_response(
-            200,
-            "text/event-stream",
-            body,
-        )])
-        .await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let mut request = request_for(ProviderKind::Gemini, &base);
-        request
-            .history
-            .push(ChatMessage::new("assistant", "previous reply"));
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "text"), "Gemini says hi.");
-        assert!(kinds(&events).contains(&"tags"));
-
-        let recorded = requests.lock().expect("requests");
-        let sent = &recorded[0];
-        assert!(
-            sent.contains("/models/test-model:streamGenerateContent?alt=sse"),
-            "{sent}"
-        );
-        assert!(sent.contains("x-goog-api-key: test-key"), "{sent}");
-        assert!(sent.contains("\"role\":\"model\""), "{sent}");
-        assert!(sent.contains("\"systemInstruction\""), "{sent}");
-    }
-
-    #[tokio::test]
-    async fn ollama_ndjson_streams_message_content() {
-        let body = concat!(
-            "{\"model\":\"test-model\",\"message\":{\"role\":\"assistant\",\"content\":\"[emotion:laughing attitude:agree]\\n\"},\"done\":false}\n",
-            "{\"model\":\"test-model\",\"message\":{\"role\":\"assistant\",\"content\":\"Ollama reply.\"},\"done\":false}\n",
-            "{\"model\":\"test-model\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n",
-        );
-        let (base, requests, server) = start_mock_server(vec![MockResponse::text_response(
-            200,
-            "application/x-ndjson",
-            body,
-        )])
-        .await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::Ollama, &base);
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "text"), "Ollama reply.");
-        let tags = events
-            .iter()
-            .find(|event| event.kind == "tags")
-            .expect("tags");
-        assert_eq!(tags.emotion.as_deref(), Some("laughing"));
-
-        let recorded = requests.lock().expect("requests");
-        let sent = &recorded[0];
-        assert!(sent.contains("/api/chat"), "{sent}");
-        assert!(sent.contains("\"stream\":true"), "{sent}");
-    }
-
-    #[tokio::test]
-    async fn cancellation_mid_stream_stops_the_turn_promptly() {
-        // First chunk arrives, then the server holds the stream open; the
-        // registry token cancels the turn (the `abort_turn` path).
-        let first = format!(
-            "data: {}\n\n",
-            json!({ "choices": [{ "delta": { "content": "[emotion:happy attitude:agree]\nFirst bit. " } }] })
-        );
-        let mut response = MockResponse::new(
-            200,
-            "text/event-stream",
-            vec![first, "data: [DONE]\n\n".to_owned()],
-        );
-        response.delay_before_last = Duration::from_secs(60);
-        let (base, _requests, server) = start_mock_server(vec![response]).await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::OpenAiCompatible, &base);
-        let (token, generation) = register_turn("turn-1");
-        let turn =
-            tokio::spawn(
-                async move { client.stream_turn(&request, None, false, &token, &tx).await },
-            );
-
-        // Wait until the first dialogue chunk landed, then abort.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let mut saw_text = false;
-        while tokio::time::Instant::now() < deadline {
-            let event = timeout(Duration::from_secs(10), rx.recv())
-                .await
-                .expect("recv timeout")
-                .expect("channel closed early");
-            if event.kind == "text" {
-                saw_text = true;
-                break;
-            }
-        }
-        assert!(saw_text, "first text chunk should arrive before abort");
-
-        assert!(cancel_turn("turn-1"), "turn should be registered");
-        let outcome = timeout(Duration::from_secs(5), turn)
-            .await
-            .expect("turn did not stop after cancel")
-            .expect("turn task panicked");
-        assert!(
-            matches!(outcome, Err(LlmError::Cancelled)),
-            "expected Cancelled, got {outcome:?}"
-        );
-        unregister_turn("turn-1", generation);
-
-        // A cancelled terminal event follows, never `done`.
-        let mut saw_cancelled = false;
-        while let Ok(Some(event)) = timeout(Duration::from_secs(2), rx.recv()).await {
-            if event.kind == "cancelled" {
-                saw_cancelled = true;
-            }
-            assert_ne!(event.kind, "done");
-        }
-        assert!(saw_cancelled, "cancelled terminal event expected");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn streaming_rejection_falls_back_to_non_streaming_completion() {
-        let rejection = MockResponse::text_response(
-            400,
-            "application/json",
-            "{\"error\":{\"message\":\"stream not supported\",\"code\":\"bad_request\"}}",
-        );
-        let completion = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"[emotion:happy attitude:agree]\\nFallback reply.\"}}]}";
-        let (base, requests, server) = start_mock_server(vec![
-            rejection,
-            MockResponse::text_response(200, "application/json", completion),
-        ])
-        .await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::OpenAiCompatible, &base);
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "text"), "Fallback reply.");
-        assert!(kinds(&events).contains(&"tags"));
-        assert_eq!(events.last().map(|event| event.kind.as_str()), Some("done"));
-
-        let recorded = requests.lock().expect("requests");
-        assert_eq!(recorded.len(), 2, "stream attempt + fallback: {recorded:?}");
-        assert!(recorded[0].contains("\"stream\":true"), "{}", recorded[0]);
-        assert!(recorded[1].contains("\"stream\":false"), "{}", recorded[1]);
-    }
-
-    #[tokio::test]
-    async fn json_response_to_streaming_request_is_treated_as_completion() {
-        // Some compatible endpoints ignore `stream: true` and answer plain
-        // JSON; the client must still produce the full reply (legacy
-        // `handleStreamingResponse` fallback parity).
-        let completion = "{\"choices\":[{\"message\":{\"content\":\"[emotion:neutral attitude:agree]\\nPlain JSON.\"}}]}";
-        let (base, requests, server) = start_mock_server(vec![MockResponse::text_response(
-            200,
-            "application/json",
-            completion,
-        )])
-        .await;
-
-        let (tx, mut rx) = mpsc::channel(64);
-        let client = test_client();
-        let request = request_for(ProviderKind::OpenAiCompatible, &base);
-        let cancel = CancellationToken::new();
-        let outcome = timeout(
-            Duration::from_secs(10),
-            client.stream_turn(&request, None, false, &cancel, &tx),
-        )
-        .await
-        .expect("turn timeout");
-        assert_eq!(outcome, Ok(()));
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-
-        assert_eq!(joined_text(&events, "text"), "Plain JSON.");
-        let recorded = requests.lock().expect("requests");
-        assert_eq!(recorded.len(), 1, "no second request needed: {recorded:?}");
-    }
-
-    #[test]
-    fn request_urls_match_each_provider_mode() {
-        assert_eq!(
-            request_url(
-                ProviderKind::Gemini,
-                "https://g/v1beta/",
-                "gemini-2.5-flash",
-                true
-            ),
-            "https://g/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
-        );
-        assert_eq!(
-            request_url(
-                ProviderKind::Gemini,
-                "https://g/v1beta/",
-                "gemini-2.5-flash",
-                false
-            ),
-            "https://g/v1beta/models/gemini-2.5-flash:generateContent"
-        );
-        assert_eq!(
-            request_url(
-                ProviderKind::Ollama,
-                "http://127.0.0.1:11434/",
-                "llama3.2",
-                false
-            ),
-            "http://127.0.0.1:11434/api/chat"
-        );
-    }
-
-    #[test]
-    fn non_stream_extraction_covers_all_provider_shapes() {
-        let openai = extract_non_stream_text(
-            ProviderKind::OpenAiCompatible,
-            "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}]}",
-        )
-        .expect("openai extract");
-        assert_eq!(openai, "hi");
-
-        let anthropic = extract_non_stream_text(
-            ProviderKind::Anthropic,
-            "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"x\"},{\"type\":\"text\",\"text\":\"yo\"}]}",
-        )
-        .expect("anthropic extract");
-        assert_eq!(anthropic, "yo");
-
-        let gemini = extract_non_stream_text(
-            ProviderKind::Gemini,
-            "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"g\"},{\"text\":\"m\"}]}}]}",
-        )
-        .expect("gemini extract");
-        assert_eq!(gemini, "gm");
-
-        let ollama = extract_non_stream_text(
-            ProviderKind::Ollama,
-            "{\"message\":{\"content\":\"ol\"},\"done\":true}",
-        )
-        .expect("ollama extract");
-        assert_eq!(ollama, "ol");
-
-        let rejected = extract_non_stream_text(
-            ProviderKind::OpenAiCompatible,
-            "{\"error\":{\"message\":\"nope\",\"code\":\"x\"}}",
-        );
-        assert!(matches!(rejected, Err(LlmError::InvalidResponse(_))));
-    }
-
-    #[test]
-    fn js_request_parses_history_and_detects_provider() {
-        let js = JsChatRequest {
-            turn_id: "t-9".to_owned(),
-            provider: String::new(),
-            base_url: "http://127.0.0.1:11434".to_owned(),
-            api_key: String::new(),
-            model: "llama3.2".to_owned(),
-            system_prompt: "sys".to_owned(),
-            user_text: "hey".to_owned(),
-            history_json:
-                "[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"assistant\",\"content\":\"b\"}]"
-                    .to_owned(),
-            temperature: 0.0,
-            max_tokens: 0,
-        };
-        let parsed = js.to_chat_request().expect("parse");
-        assert_eq!(parsed.kind, ProviderKind::Ollama);
-        assert_eq!(parsed.history.len(), 2);
-        assert_eq!(parsed.history[1].content, "b");
-        assert_eq!(parsed.effective_temperature(), DEFAULT_TEMPERATURE);
-        assert_eq!(parsed.effective_max_tokens(), DEFAULT_MAX_TOKENS);
-
-        let bad_history = JsChatRequest {
-            history_json: "not json".to_owned(),
-            ..js.clone()
-        };
-        assert!(matches!(
-            bad_history.to_chat_request(),
-            Err(LlmError::InvalidRequest(_))
-        ));
-
-        let mut bad_provider = js;
-        bad_provider.provider = "carrier-pigeon".to_owned();
-        assert!(matches!(
-            bad_provider.to_chat_request(),
-            Err(LlmError::InvalidRequest(_))
-        ));
-    }
-
-    #[test]
-    fn turn_registry_registers_cancels_and_unregisters() {
-        let (token, generation) = register_turn("registry-turn");
-        assert!(!token.is_cancelled());
-        assert!(cancel_turn("registry-turn"));
-        assert!(token.is_cancelled());
-        unregister_turn("registry-turn", generation);
-        assert!(!cancel_turn("registry-turn"));
-    }
-
-    #[test]
-    fn stream_extraction_handles_reasoning_and_done() {
-        let reasoning = extract_stream_chunk(
-            ProviderKind::OpenAiCompatible,
-            "",
-            "{\"choices\":[{\"delta\":{\"reasoning_content\":\"deep thought\"}}]}",
-        )
-        .expect("extract");
-        assert_eq!(
-            reasoning,
-            ExtractOutcome::Chunk(StreamChunk::Thinking("deep thought".to_owned()))
-        );
-
-        let ollama_done = extract_stream_chunk(
-            ProviderKind::Ollama,
-            "",
-            "{\"message\":{\"content\":\"\"},\"done\":true}",
-        )
-        .expect("extract");
-        assert_eq!(ollama_done, ExtractOutcome::Done);
-
-        let ping = extract_stream_chunk(ProviderKind::Anthropic, "ping", "{\"type\":\"ping\"}")
-            .expect("extract");
-        assert_eq!(ping, ExtractOutcome::None);
-
-        let ollama_chunk_done = extract_stream_chunk(
-            ProviderKind::Ollama,
-            "",
-            "{\"message\":{\"content\":\"final\"},\"done\":true}",
-        )
-        .expect("extract");
-        assert_eq!(
-            ollama_chunk_done,
-            ExtractOutcome::ChunkAndDone(StreamChunk::Text("final".to_owned()))
-        );
-    }
-
-    #[test]
-    fn gemini_non_sse_json_array_stream_extracts_all_candidates() {
-        let body = r#"[
-            {"candidates":[{"content":{"parts":[{"text":"[emotion:happy attitude:agree]\nHello "}]}}]},
-            {"candidates":[{"content":{"parts":[{"text":"Kurken!"}]}}]}
-        ]"#;
-        let text = extract_non_stream_text(ProviderKind::Gemini, body).expect("extract");
-        assert_eq!(text, "[emotion:happy attitude:agree]\nHello Kurken!");
-    }
-
-    #[tokio::test]
-    async fn empty_200_stream_falls_back_to_chat_once() {
-        let fallback_body = r#"{"choices":[{"message":{"content":"[emotion:happy attitude:agree]\nFallback ok!"}}]}"#;
-        let (base, requests, server) = start_mock_server(vec![
-            MockResponse::text_response(200, "text/event-stream", "data: [DONE]\n\n"),
-            MockResponse::text_response(200, "application/json", fallback_body),
-        ])
-        .await;
-
-        let client = test_client();
-        let mut req = request_for(ProviderKind::OpenAiCompatible, &base);
-        req.turn_id = "empty-stream-fallback".to_owned();
-        let (tx, mut rx) = mpsc::channel(32);
-        let cancel = CancellationToken::new();
-
-        client
-            .stream_turn(&req, None, false, &cancel, &tx)
-            .await
-            .expect("fallback succeeds");
-        let events = collect_until_done(&mut rx).await;
-        server.await.expect("server");
-        assert_eq!(joined_text(&events, "text"), "Fallback ok!");
-        assert_eq!(events.last().map(|ev| ev.kind.as_str()), Some("done"));
-        let recorded = requests.lock().expect("requests");
-        assert_eq!(recorded.len(), 2);
-        assert!(recorded[1].contains("\"stream\":false"), "{}", recorded[1]);
-    }
-
-    #[test]
-    fn disable_reasoning_sets_provider_switches_and_leaves_generic_openai_alone() {
-        let mut request = request_for(ProviderKind::Ollama, "http://localhost:11434");
-        request.disable_reasoning = true;
-        assert_eq!(
-            build_body(&request, false)["think"],
-            serde_json::json!(false)
-        );
-        request.disable_reasoning = false;
-        assert!(
-            build_body(&request, false).get("think").is_none(),
-            "no think key by default"
-        );
-
-        let mut openrouter = request_for(
-            ProviderKind::OpenAiCompatible,
-            "https://openrouter.ai/api/v1",
-        );
-        openrouter.disable_reasoning = true;
-        assert_eq!(
-            build_body(&openrouter, false)["reasoning"],
-            serde_json::json!({ "enabled": false })
-        );
-        openrouter.disable_reasoning = false;
-        assert!(
-            build_body(&openrouter, false).get("reasoning").is_none(),
-            "no reasoning key by default"
-        );
-
-        let mut gemini = request_for(
-            ProviderKind::Gemini,
-            "https://generativelanguage.googleapis.com",
-        );
-        gemini.disable_reasoning = true;
-        assert_eq!(
-            build_body(&gemini, false)["generationConfig"]["thinkingConfig"]["thinkingBudget"],
-            serde_json::json!(0)
-        );
-
-        let mut openai = request_for(ProviderKind::OpenAiCompatible, "http://localhost:1234/v1");
-        openai.disable_reasoning = true;
-        assert!(
-            build_body(&openai, false).get("think").is_none(),
-            "generic OpenAI bodies unchanged"
-        );
-        assert!(
-            build_body(&openai, false).get("reasoning").is_none(),
-            "generic OpenAI bodies omit OpenRouter reasoning object"
-        );
-    }
-
-    #[test]
-    fn non_stream_extract_never_returns_reasoning_when_content_is_null() {
-        let body = r#"{"choices":[{"finish_reason":"length","message":{"content":null,"reasoning":"internal chain of thought"}}]}"#;
-        let err = extract_non_stream_text(ProviderKind::OpenAiCompatible, body)
-            .expect_err("null content with reasoning must not leak reasoning");
-        assert!(matches!(err, LlmError::InvalidResponse(_)));
-    }
-}
+mod tests;

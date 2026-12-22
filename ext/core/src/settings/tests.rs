@@ -50,7 +50,7 @@ fn base_llm_input() -> LlmSettingsInput {
         max_tokens: 800,
         history_turns: 16,
         context_window: 32_000,
-        reasoning: "high".to_owned(),
+        translator_reasoning: "high".to_owned(),
         translator_base_url: " https://translate.example/v1 ".to_owned(),
         translator_api_key: " sk-trans ".to_owned(),
         translator_clear_api_key: false,
@@ -74,7 +74,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
     assert_eq!(settings.llm.max_tokens, 800);
     assert_eq!(settings.llm.history_turns, 16);
     assert_eq!(settings.llm.context_window, 32_000);
-    assert_eq!(settings.llm.reasoning, "high");
+    assert_eq!(settings.translator_llm.reasoning, "high");
     assert_eq!(settings.translator_llm.api_key, "sk-trans");
     assert!(!settings.memory.enabled);
     assert_eq!(settings.memory.turns_per_session, 12);
@@ -91,7 +91,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
         memory_turns_per_session: 0,
         memory_session_cap: 0,
         memory_summary_cap: 500,
-        reasoning: "xhigh".to_owned(),
+        translator_reasoning: "xhigh".to_owned(),
         ..base_llm_input()
     };
     apply_llm(&mut settings, &keep);
@@ -106,7 +106,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
     assert_eq!(settings.memory.turns_per_session, 2);
     assert_eq!(settings.memory.session_cap, 1);
     assert_eq!(settings.memory.summary_cap, 50);
-    assert_eq!(settings.llm.reasoning, "provider-default");
+    assert_eq!(settings.translator_llm.reasoning, "low");
 
     let clamp_high = LlmSettingsInput {
         temperature: 99.0,
@@ -115,7 +115,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
         memory_turns_per_session: 999,
         memory_session_cap: 999,
         memory_summary_cap: 0,
-        reasoning: "minimal".to_owned(),
+        translator_reasoning: "minimal".to_owned(),
         ..base_llm_input()
     };
     apply_llm(&mut settings, &clamp_high);
@@ -125,7 +125,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
     assert_eq!(settings.memory.turns_per_session, 50);
     assert_eq!(settings.memory.session_cap, 50);
     assert_eq!(settings.memory.summary_cap, 1);
-    assert_eq!(settings.llm.reasoning, "minimal");
+    assert_eq!(settings.translator_llm.reasoning, "minimal");
 
     let clear = LlmSettingsInput {
         api_key: "sk-ignored".to_owned(),
@@ -493,7 +493,6 @@ fn save_lang_and_audio_through_runtime_persist_and_publish_signals() {
     assert_eq!(saved.voice.lang, "ja");
     assert_eq!(saved.llm.lang, "ja");
     assert_eq!(saved.tts.lang, "ja");
-    assert_eq!(global::<String>().with(Clone::clone), "ja");
     assert_eq!(
         global::<ConfigSnapshot>().with(|config| config.lang.clone()),
         "ja"
@@ -620,7 +619,6 @@ fn reset_all_state_restores_defaults_and_republishes_every_signal() {
         GameState::default(),
         "the Game store is default"
     );
-    assert_eq!(global::<String>().with(Clone::clone), "en");
     let config = global::<ConfigSnapshot>().with(Clone::clone);
     assert_eq!(config.lang, "en");
     assert!(!config.cheat);
@@ -667,4 +665,17 @@ fn reset_all_state_restores_defaults_and_republishes_every_signal() {
     assert_eq!(saved, Settings::default());
     let saved_game: GameState = store.load("game").expect("load game").expect("game.json");
     assert_eq!(saved_game, GameState::default());
+}
+
+#[test]
+fn llm_requests_use_the_stored_key_of_the_connection_they_name() {
+    let mut settings = Settings::default();
+    settings.llm.api_key = "sk-main".to_owned();
+    settings.translator_llm.api_key = "sk-trans".to_owned();
+    let resolve = |typed: &str, saved: &str| resolve_llm_key(&settings, typed, saved);
+
+    assert_eq!(resolve("", "llm"), "sk-main");
+    assert_eq!(resolve("", "translator"), "sk-trans");
+    assert_eq!(resolve("", ""), "");
+    assert_eq!(resolve(" sk-typed ", "llm"), "sk-typed");
 }

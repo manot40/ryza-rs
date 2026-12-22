@@ -1,8 +1,8 @@
 //! Spine 4.2 mesh batching and the premultiplied two-color `wgpu` pipelines.
 //!
 //! [`SpineBatcher`] turns per-frame drawables (positions, UVs, light/dark tint, `u16`
-//! indices, blend mode, atlas page) into one interleaved vertex stream plus `u32` index
-//! stream, merging contiguous drawables that share rig layer, atlas page, and blend mode.
+//! indices, blend mode) into one interleaved vertex stream plus `u32` index
+//! stream, merging contiguous drawables that share rig layer and blend mode.
 //! [`SpinePass`] uploads that stream into grow-only GPU buffers and records the draws.
 //!
 //! Every Spine blend mode uses premultiplied-alpha blend factors because
@@ -18,13 +18,14 @@ use rusty_spine::BlendMode;
 use rusty_spine::draw::CombinedRenderable;
 use thiserror::Error;
 
-use crate::types::CamParams;
+use super::rim::RIM_TEXTURE_FORMAT;
+use super::{FrameSnapshot, RendererConfig};
 
 /// WGSL source of the Spine two-color tint shader.
 ///
 /// `group(0)` holds [`SpineUniforms`]; `group(1)` is the atlas layout from
-/// [`super::texture::atlas_bind_group_layout`].
-pub const SPINE_SHADER: &str = include_str!("spine_pass.wgsl");
+/// [`super::texture::AtlasTextureUploader::layout`].
+pub(super) const SPINE_SHADER: &str = include_str!("spine_pass.wgsl");
 
 /// Initial GPU vertex buffer capacity (vertices) before the first grow.
 const INITIAL_VERTEX_CAPACITY: u64 = 4096;
@@ -61,70 +62,37 @@ pub enum BatchError {
     VertexOverflow,
 }
 
-/// Spine slot blend mode, mapped to premultiplied-alpha `wgpu` blend factors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SpineBlendMode {
-    /// Source-over.
-    Normal,
-    /// Additive.
-    Additive,
-    /// Multiply.
-    Multiply,
-    /// Screen.
-    Screen,
-}
+/// Every Spine blend mode, in pipeline-table order (`mode as usize`).
+pub(super) const BLEND_MODES: [BlendMode; 4] = [
+    BlendMode::Normal,
+    BlendMode::Additive,
+    BlendMode::Multiply,
+    BlendMode::Screen,
+];
 
-impl SpineBlendMode {
-    /// All four modes in pipeline-table order.
-    pub const ALL: [Self; 4] = [Self::Normal, Self::Additive, Self::Multiply, Self::Screen];
-
-    /// Index into a four-entry pipeline table.
-    #[must_use]
-    pub const fn index(self) -> usize {
-        match self {
-            Self::Normal => 0,
-            Self::Additive => 1,
-            Self::Multiply => 2,
-            Self::Screen => 3,
-        }
-    }
-
-    /// Premultiplied-alpha blend state for this mode.
-    ///
-    /// Mirrors spine-webgl's PMA table (`srcRgbPma`, `dstRgb`, `srcAlpha = ONE`,
-    /// `dstAlpha = dstRgb`).
-    #[must_use]
-    pub const fn blend_state(self) -> wgpu::BlendState {
-        use wgpu::BlendFactor as F;
-        let (src_color, dst_color, dst_alpha) = match self {
-            Self::Normal => (F::One, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
-            Self::Additive => (F::One, F::One, F::One),
-            Self::Multiply => (F::Dst, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
-            Self::Screen => (F::One, F::OneMinusSrc, F::OneMinusSrcAlpha),
-        };
-        wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: src_color,
-                dst_factor: dst_color,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: F::One,
-                dst_factor: dst_alpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        }
-    }
-}
-
-impl From<BlendMode> for SpineBlendMode {
-    fn from(mode: BlendMode) -> Self {
-        match mode {
-            BlendMode::Normal => Self::Normal,
-            BlendMode::Additive => Self::Additive,
-            BlendMode::Multiply => Self::Multiply,
-            BlendMode::Screen => Self::Screen,
-        }
+/// Premultiplied-alpha blend state for `mode`.
+///
+/// Mirrors spine-webgl's PMA table (`srcRgbPma`, `dstRgb`, `srcAlpha = ONE`,
+/// `dstAlpha = dstRgb`).
+pub(super) const fn blend_state(mode: BlendMode) -> wgpu::BlendState {
+    use wgpu::BlendFactor as F;
+    let (src_color, dst_color, dst_alpha) = match mode {
+        BlendMode::Normal => (F::One, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
+        BlendMode::Additive => (F::One, F::One, F::One),
+        BlendMode::Multiply => (F::Dst, F::OneMinusSrcAlpha, F::OneMinusSrcAlpha),
+        BlendMode::Screen => (F::One, F::OneMinusSrc, F::OneMinusSrcAlpha),
+    };
+    wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: src_color,
+            dst_factor: dst_color,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: F::One,
+            dst_factor: dst_alpha,
+            operation: wgpu::BlendOperation::Add,
+        },
     }
 }
 
@@ -207,21 +175,13 @@ pub fn view_projection(left: f32, bottom: f32, world_w: f32, world_h: f32) -> Ma
     Mat4::orthographic_rh(left, left + w, bottom, bottom + h, -1.0, 1.0)
 }
 
-/// [`view_projection`] for a posture's [`CamParams`] framing.
-#[must_use]
-pub fn view_projection_for(cam: &CamParams) -> Mat4 {
-    view_projection(cam.left, cam.bottom, cam.world_w, cam.world_h)
-}
-
-/// A contiguous index range sharing rig layer, atlas page, and blend mode.
+/// A contiguous index range sharing rig layer and blend mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpineBatch {
     /// Owning rig.
     pub layer: RigLayer,
-    /// Atlas page index within the rig.
-    pub page: u32,
     /// Blend mode for the whole range.
-    pub blend: SpineBlendMode,
+    pub blend: BlendMode,
     /// Range into [`SpineBatcher::indices`].
     pub indices: Range<u32>,
 }
@@ -289,17 +249,7 @@ impl SpineBatcher {
         self.batches.iter().any(|batch| batch.layer == layer)
     }
 
-    /// Current `(vertex, index, batch)` capacities, for allocation-reuse checks.
-    #[must_use]
-    pub fn capacities(&self) -> (usize, usize, usize) {
-        (
-            self.vertices.capacity(),
-            self.indices.capacity(),
-            self.batches.capacity(),
-        )
-    }
-
-    /// Appends one drawable, merging it into the previous batch when layer, page, and
+    /// Appends one drawable, merging it into the previous batch when layer and
     /// blend mode match.
     ///
     /// # Errors
@@ -309,8 +259,7 @@ impl SpineBatcher {
     pub fn push_mesh(
         &mut self,
         layer: RigLayer,
-        page: u32,
-        blend: SpineBlendMode,
+        blend: BlendMode,
         mesh: MeshInput<'_>,
     ) -> Result<(), BatchError> {
         let vertex_count = mesh.positions.len();
@@ -369,7 +318,6 @@ impl SpineBatcher {
         match self.batches.last_mut() {
             Some(last)
                 if last.layer == layer
-                    && last.page == page
                     && last.blend == blend
                     && last.indices.end == index_start =>
             {
@@ -377,7 +325,6 @@ impl SpineBatcher {
             }
             _ => self.batches.push(SpineBatch {
                 layer,
-                page,
                 blend,
                 indices: index_start..index_end,
             }),
@@ -387,16 +334,10 @@ impl SpineBatcher {
 
     /// Appends `rusty_spine` combined renderables for one rig.
     ///
-    /// `page_of` maps a renderable's atlas renderer object to the rig's page index.
     /// Malformed renderables are skipped (and logged) rather than aborting the frame.
-    pub fn push_combined<F>(
-        &mut self,
-        layer: RigLayer,
-        renderables: &[CombinedRenderable],
-        mut page_of: F,
-    ) where
-        F: FnMut(&CombinedRenderable) -> u32,
-    {
+    /// ponytail: one atlas per rig (every bundled atlas has one page and `.crf` import
+    /// rejects more); key batches by `attachment_renderer_object` if that ever changes.
+    pub fn push_combined(&mut self, layer: RigLayer, renderables: &[CombinedRenderable]) {
         for renderable in renderables {
             let mesh = MeshInput {
                 positions: &renderable.vertices,
@@ -405,8 +346,7 @@ impl SpineBatcher {
                 dark_colors: &renderable.dark_colors,
                 indices: &renderable.indices,
             };
-            let page = page_of(renderable);
-            if let Err(err) = self.push_mesh(layer, page, renderable.blend_mode.into(), mesh) {
+            if let Err(err) = self.push_mesh(layer, renderable.blend_mode, mesh) {
                 tracing::warn!(?layer, %err, "skipping malformed spine renderable");
             }
         }
@@ -429,65 +369,45 @@ pub fn pack_unorm8x4(color: &[f32; 4]) -> [u8; 4] {
     })
 }
 
-/// The four blend-mode pipelines for one `(format, sample_count)` target.
-#[derive(Debug)]
-pub struct SpinePipelines {
-    pipelines: [wgpu::RenderPipeline; 4],
-}
-
-impl SpinePipelines {
-    /// The pipeline for `blend`.
-    #[must_use]
-    pub fn get(&self, blend: SpineBlendMode) -> &wgpu::RenderPipeline {
-        &self.pipelines[blend.index()]
-    }
-
-    fn new(
-        device: &wgpu::Device,
-        layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
-        format: wgpu::TextureFormat,
-        sample_count: u32,
-        label: &str,
-    ) -> Self {
-        let pipelines = SpineBlendMode::ALL.map(|blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(SpineVertex::layout())],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    // Spine meshes may be mirrored by negative bone scale; never cull.
-                    cull_mode: None,
-                    ..wgpu::PrimitiveState::default()
-                },
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState {
-                    count: sample_count,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend.blend_state()),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-        Self { pipelines }
-    }
+/// One pipeline per [`BLEND_MODES`] entry for a `(format, sample_count)` target.
+fn blend_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    config: RendererConfig,
+    label: &str,
+) -> [wgpu::RenderPipeline; 4] {
+    BLEND_MODES.map(|blend| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(SpineVertex::layout())],
+            },
+            // The default never culls: Spine meshes may be mirrored by negative bone scale.
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: config.sample_count,
+                ..wgpu::MultisampleState::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: config.target_format,
+                    blend: Some(blend_state(blend)),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
 }
 
 /// Which target a Spine draw is recorded into.
@@ -508,13 +428,12 @@ pub struct SpinePass {
     vertex_capacity: u64,
     index_buffer: wgpu::Buffer,
     index_capacity: u64,
-    main: SpinePipelines,
-    silhouette: SpinePipelines,
+    main: [wgpu::RenderPipeline; 4],
+    silhouette: [wgpu::RenderPipeline; 4],
 }
 
 impl SpinePass {
-    /// Builds pipelines for the main target (`main_format`, `sample_count`) and the
-    /// single-sample `silhouette_format` rim target.
+    /// Builds pipelines for the `main_config` target and the single-sample rim silhouette.
     ///
     /// `atlas_layout` must be the layout atlas bind groups were created with
     /// (`AtlasTextureUploader::layout`).
@@ -522,9 +441,7 @@ impl SpinePass {
     pub fn new(
         device: &wgpu::Device,
         atlas_layout: &wgpu::BindGroupLayout,
-        main_format: wgpu::TextureFormat,
-        sample_count: u32,
-        silhouette_format: wgpu::TextureFormat,
+        main_config: RendererConfig,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ryza-spine-shader"),
@@ -562,22 +479,14 @@ impl SpinePass {
             bind_group_layouts: &[Some(&uniform_layout), Some(atlas_layout)],
             immediate_size: 0,
         });
-        let main = SpinePipelines::new(
-            device,
-            &pipeline_layout,
-            &shader,
-            main_format,
-            sample_count,
-            "ryza-spine-main",
-        );
-        let silhouette = SpinePipelines::new(
-            device,
-            &pipeline_layout,
-            &shader,
-            silhouette_format,
-            1,
-            "ryza-spine-silhouette",
-        );
+        let silhouette_config = RendererConfig {
+            target_format: RIM_TEXTURE_FORMAT,
+            sample_count: 1,
+        };
+        let pipelines =
+            |config, label| blend_pipelines(device, &pipeline_layout, &shader, config, label);
+        let main = pipelines(main_config, "ryza-spine-main");
+        let silhouette = pipelines(silhouette_config, "ryza-spine-silhouette");
         let vertex_capacity = INITIAL_VERTEX_CAPACITY;
         let index_capacity = INITIAL_INDEX_CAPACITY;
         Self {
@@ -590,21 +499,6 @@ impl SpinePass {
             main,
             silhouette,
         }
-    }
-
-    /// Pipelines for `target`.
-    #[must_use]
-    pub fn pipelines(&self, target: SpineTarget) -> &SpinePipelines {
-        match target {
-            SpineTarget::Main => &self.main,
-            SpineTarget::Silhouette => &self.silhouette,
-        }
-    }
-
-    /// Current GPU `(vertex, index)` buffer capacities in elements.
-    #[must_use]
-    pub fn buffer_capacities(&self) -> (u64, u64) {
-        (self.vertex_capacity, self.index_capacity)
     }
 
     /// Writes the view-projection uniform and uploads the batcher's vertex/index streams,
@@ -647,48 +541,38 @@ impl SpinePass {
         }
     }
 
-    /// Records every uploaded batch whose layer passes `include` into `pass`.
+    /// Records `frame`'s uploaded batches for `target` into `pass`.
     ///
-    /// Batches whose atlas bind group is missing (textures evicted or not yet uploaded)
-    /// are skipped.
-    pub fn draw<'g, B, I>(
+    /// Batches whose atlas is missing (evicted or not yet uploaded) are skipped.
+    pub fn draw(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
-        batcher: &SpineBatcher,
         target: SpineTarget,
-        mut include: I,
-        mut bind_group_for: B,
-    ) where
-        I: FnMut(RigLayer) -> bool,
-        B: FnMut(RigLayer, u32) -> Option<&'g wgpu::BindGroup>,
-    {
-        if batcher.indices().is_empty() {
-            return;
-        }
-        let pipelines = self.pipelines(target);
+        frame: &FrameSnapshot,
+    ) {
+        let pipelines = match target {
+            SpineTarget::Main => &self.main,
+            SpineTarget::Silhouette => &self.silhouette,
+        };
         pass.set_bind_group(0, &self.uniform_bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        let mut bound: Option<SpineBlendMode> = None;
-        for batch in batcher.batches() {
-            if !include(batch.layer) {
+        for batch in frame.batcher.batches() {
+            if target == SpineTarget::Silhouette && batch.layer != RigLayer::Avatar {
                 continue;
             }
-            let Some(bind_group) = bind_group_for(batch.layer, batch.page) else {
+            let Some(atlas) = frame.atlas(batch.layer) else {
                 continue;
             };
-            if bound != Some(batch.blend) {
-                pass.set_pipeline(pipelines.get(batch.blend));
-                bound = Some(batch.blend);
-            }
-            pass.set_bind_group(1, bind_group, &[]);
-            pass.draw_indexed(batch.indices.start..batch.indices.end, 0, 0..1);
+            pass.set_pipeline(&pipelines[batch.blend as usize]);
+            pass.set_bind_group(1, atlas, &[]);
+            pass.draw_indexed(batch.indices.clone(), 0, 0..1);
         }
     }
 }
 
 fn grown_capacity(required: u64) -> u64 {
-    required.checked_next_power_of_two().unwrap_or(required)
+    required.next_power_of_two()
 }
 
 fn create_vertex_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {

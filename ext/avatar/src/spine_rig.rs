@@ -12,9 +12,7 @@ use rusty_spine::{
 use shared::{AssetError, AssetStore, AtlasVariant};
 use thiserror::Error;
 
-use crate::renderer::texture::{
-    AtlasTextureSlot, AtlasTextureUploader, TextureError, decode_png_premultiplied,
-};
+use crate::renderer::texture::{AtlasTextureUploader, TextureError, decode_png_premultiplied};
 
 /// Scene bone that anchors the avatar root (legacy `sceneCharaRootBone`).
 pub const SCENE_CHARA_ROOT_BONE: &str = "chara_root";
@@ -61,22 +59,14 @@ pub enum VariantSwapResult {
     },
 }
 
-/// One loaded atlas page and its GPU texture slot.
+/// One loaded atlas page and its GPU texture.
 pub struct RigTexturePage {
     /// Page image name declared in the `.atlas` (e.g. `crf_skn_002_0001_99.png`).
     pub page_name: String,
     /// Decoded (and optionally capped) pixel dimensions.
     pub dimensions: [u32; 2],
-    /// GPU texture + bind group; empty when the rig was loaded without an uploader.
-    pub slot: AtlasTextureSlot,
-}
-
-impl RigTexturePage {
-    /// The page's active GPU bind group, if textures were uploaded.
-    #[must_use]
-    pub fn bind_group(&self) -> Option<&wgpu::BindGroup> {
-        self.slot.bind_group()
-    }
+    /// GPU texture bind group; `None` while evicted or loaded without an uploader.
+    pub bind_group: Option<wgpu::BindGroup>,
 }
 
 #[derive(Clone)]
@@ -280,15 +270,14 @@ impl SpineRig {
             let png_bytes = source.read_required(&page_name)?;
             let image = decode_png_premultiplied(&png_bytes, decode_cap)?;
             let dimensions = [image.width, image.height];
-            let mut slot = AtlasTextureSlot::new();
-            if let Some(uploader) = &options.uploader {
-                let label = format!("ryza-rig:{id}:{page_name}");
-                slot.upload(uploader, &label, &image);
-            }
+            let bind_group = options
+                .uploader
+                .as_ref()
+                .map(|uploader| uploader.upload(&format!("ryza-rig:{id}:{page_name}"), &image));
             pages.push(RigTexturePage {
                 page_name,
                 dimensions,
-                slot,
+                bind_group,
             });
         }
 
@@ -399,19 +388,10 @@ impl SpineRig {
         self.skeleton_data.slots_count()
     }
 
-    /// Active bind group for the named atlas page, if textures are resident.
-    #[must_use]
-    pub fn page_bind_group(&self, page_name: &str) -> Option<&wgpu::BindGroup> {
-        self.pages
-            .iter()
-            .find(|page| page.page_name == page_name)
-            .and_then(|page| page.slot.bind_group())
-    }
-
     /// Drops every resident GPU texture and bind group (strict single-outfit eviction).
     pub fn evict_textures(&mut self) {
         for page in &mut self.pages {
-            page.slot.evict();
+            page.bind_group = None;
         }
     }
 
@@ -440,12 +420,6 @@ impl SpineRig {
         before_world(&mut controller.skeleton);
         controller.skeleton.update(delta_seconds);
         controller.skeleton.update_world_transform(physics);
-    }
-
-    /// The skeleton data hash, lower-cased (legacy `skelHash`, keys measured mix poses).
-    #[must_use]
-    pub fn skeleton_hash(&self) -> String {
-        self.skeleton_data.hash().to_lowercase()
     }
 
     /// Shared handle to the skeleton data (pose-distance measurement).
@@ -510,7 +484,7 @@ impl SpineRig {
         variant: AtlasVariant,
     ) -> Result<VariantSwapResult, SpineRigError> {
         let textures_resident =
-            self.uploader.is_none() || self.pages.iter().all(|page| page.slot.is_occupied());
+            self.uploader.is_none() || self.pages.iter().all(|page| page.bind_group.is_some());
         if self.active_variant == variant && textures_resident {
             return Ok(VariantSwapResult::Swapped);
         }
@@ -547,12 +521,12 @@ impl SpineRig {
 
         // Evict every outgoing texture/bind group before allocating incoming ones.
         for page in &mut self.pages {
-            page.slot.evict();
+            page.bind_group = None;
         }
         if let Some(uploader) = &self.uploader {
             for (page, image) in self.pages.iter_mut().zip(&images) {
                 let label = format!("ryza-rig:{}:{}", self.id, page.page_name);
-                page.slot.upload(uploader, &label, image);
+                page.bind_group = Some(uploader.upload(&label, image));
             }
         }
         for (page, image) in self.pages.iter_mut().zip(&images) {
@@ -892,7 +866,7 @@ mod tests {
         assert_eq!(rig.pages().len(), 1);
         assert_eq!(rig.pages()[0].page_name, "crf_custom_01.png");
         assert_eq!(rig.pages()[0].dimensions, [4, 2]);
-        assert!(!rig.pages()[0].slot.is_occupied());
+        assert!(rig.pages()[0].bind_group.is_none());
         assert!(rig.gesture().is_some());
         assert_eq!(rig.active_variant(), AtlasVariant::Default);
         assert!(!Bone::is_y_down(), "Spine rigs must use Y-up coordinates");

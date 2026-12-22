@@ -18,12 +18,16 @@ pub const DEFAULT_SITTING_ID: &str = "sitting_normal";
 // Lenient number parsing
 // ---------------------------------------------------------------------------
 
+fn value_to_f64(value: &serde_json::Value) -> Option<f64> {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 fn value_to_f32(value: &serde_json::Value) -> Option<f32> {
-    let raw = match value {
-        serde_json::Value::Number(n) => n.as_f64()?,
-        serde_json::Value::String(s) => s.trim().parse::<f64>().ok()?,
-        _ => return None,
-    };
+    let raw = value_to_f64(value)?;
     #[expect(
         clippy::cast_possible_truncation,
         reason = "gesture numbers are small config values; f32 precision matches the runtime"
@@ -42,6 +46,21 @@ fn value_to_f32(value: &serde_json::Value) -> Option<f32> {
 pub fn loose_f32<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(deserializer)?;
     Ok(value.as_ref().and_then(value_to_f32))
+}
+
+/// Deserializes a packed 32-bit colour leniently. It must never pass through `f32`, whose
+/// 24-bit mantissa rounds the blue channel away.
+fn loose_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "wraps like legacy `Number(x) >>> 0`"
+    )]
+    Ok(value
+        .as_ref()
+        .and_then(value_to_f64)
+        .map(|n| n as i64 as u32))
 }
 
 /// Deserializes a `{ key: number }` map, dropping entries that are not numeric.
@@ -555,10 +574,13 @@ pub struct PoseTypeSet {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MixDurationPoses {
-    /// Skeleton hash the poses were measured against.
+    /// Height of the measured rig.
+    #[serde(default, deserialize_with = "loose_f32")]
+    pub bounds_height: Option<f32>,
+    /// Bone → `[x, y]` position at rest.
     #[serde(default)]
-    pub source_hash: Option<String>,
-    /// Animation → bone → `[x, y]` world position.
+    pub setup_pose: HashMap<String, Vec<f32>>,
+    /// Animation → bone → `[x, y]` position, for the bones the animation keys.
     #[serde(default)]
     pub anim_poses: HashMap<String, HashMap<String, Vec<f32>>>,
 }
@@ -609,6 +631,9 @@ pub struct LookDriverSpec {
     /// Leading bone chain.
     #[serde(default)]
     pub driver: Option<LookDriverKind>,
+    /// Keep the eyes on the user while the head turns.
+    #[serde(default)]
+    pub look_at_user: bool,
     /// Minimum yaw.
     #[serde(default, deserialize_with = "loose_f32")]
     pub yaw_min: Option<f32>,
@@ -978,15 +1003,15 @@ impl EmotionProfile {
 // ---------------------------------------------------------------------------
 
 /// Scene rim-light configuration (`config.light`).
-#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LightConfig {
     /// Rim light on (`None` → on).
     #[serde(default)]
     pub rim_enabled: Option<bool>,
-    /// Rim colour as `0xRRGGBB`.
-    #[serde(default, deserialize_with = "loose_f32")]
-    pub color: Option<f32>,
+    /// Rim colour as `0xAARRGGBB` (alpha unused).
+    #[serde(default, deserialize_with = "loose_color")]
+    pub color: Option<u32>,
     /// Light direction in degrees.
     #[serde(default, deserialize_with = "loose_f32")]
     pub direction: Option<f32>,
@@ -1016,9 +1041,9 @@ pub struct SceneConfigBody {
     /// Rim light.
     #[serde(default)]
     pub light: Option<LightConfig>,
-    /// Constraint name → raw overrides (applied by the stage loader).
+    /// Postures the scene is staged for (`midgroundPostures`), main one first.
     #[serde(default)]
-    pub constraint_overrides: HashMap<String, serde_json::Value>,
+    pub midground_postures: Vec<String>,
 }
 
 /// Scene config document.
@@ -1195,7 +1220,7 @@ mod tests {
                         ] } } }
                     }
                 },
-                "MixDurationPoses": { "sourceHash": "d57e54cde24854da", "animPoses": { "a": { "b": [1.0, 2.0] } } }
+                "MixDurationPoses": { "boundsHeight": 3616.3, "animPoses": { "a": { "b": [1.0, 2.0] } } }
             }
         });
         let gesture = GestureData::from_value(&json).unwrap();
@@ -1242,6 +1267,13 @@ mod tests {
         assert_eq!(MaxFps::Native.min_frame_interval(), None);
         let parsed: MaxFps = serde_json::from_str("\"60\"").unwrap();
         assert_eq!(parsed, MaxFps::Fps60);
+    }
+
+    #[test]
+    fn scene_colour_keeps_every_channel() {
+        // The bundled night scenes; as `f32` this rounds to `0xff2b_8f00` (no blue).
+        let light: LightConfig = serde_json::from_str(r#"{"color": 4281044680}"#).unwrap();
+        assert_eq!(light.color, Some(0xff2b_8ec8));
     }
 
     #[test]

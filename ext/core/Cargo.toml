@@ -32,6 +32,8 @@ futures-util = "0.3"
 cpal = "0.18"
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "pcm", "wav", "ogg", "vorbis"] }
 sha2 = "0.10"
+# Same version `reqwest` already pulls in.
+base64 = "0.22"
 ringbuf = "0.4"
 
 [dev-dependencies]

@@ -12,6 +12,7 @@
 pub mod blinking;
 pub mod camera;
 pub mod distance_mix;
+pub mod effects;
 pub mod gaze;
 pub mod lipsync;
 pub mod motion;
@@ -84,63 +85,6 @@ pub fn pad3(n: f64) -> String {
     )]
     let int = floored as i64;
     format!("{int:03}")
-}
-
-/// Normalizes a skeleton hash to 16 lowercase hex chars (legacy `hashHex`).
-///
-/// Accepts plain hex, signed-half form (`-2a81ab33-1db7ab26`), or separated bytes; returns
-/// `""` for empty or hex-free input.
-#[must_use]
-pub fn hash_hex(raw: &str) -> String {
-    let s = raw.trim().to_ascii_lowercase();
-    if s.is_empty() {
-        return String::new();
-    }
-    if let Some(signed) = parse_signed_halves(&s) {
-        return signed;
-    }
-    let hex: String = s.chars().filter(char::is_ascii_hexdigit).collect();
-    if hex.is_empty() {
-        return String::new();
-    }
-    if hex.len() >= 16 {
-        hex[hex.len() - 16..].to_owned()
-    } else {
-        format!("{hex:0>16}")
-    }
-}
-
-/// `^(-?)([0-9a-f]{8})(-?)([0-9a-f]{8})$` → two's-complement unsigned halves.
-fn parse_signed_halves(s: &str) -> Option<String> {
-    let (neg_a, rest) = s.strip_prefix('-').map_or((false, s), |r| (true, r));
-    let half_a = rest.get(..8)?;
-    let rest = rest.get(8..)?;
-    let (neg_b, half_b) = rest.strip_prefix('-').map_or((false, rest), |r| (true, r));
-    if half_b.len() != 8
-        || !half_a.bytes().all(|b| b.is_ascii_hexdigit())
-        || !half_b.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    let mut va = u32::from_str_radix(half_a, 16).ok()?;
-    let mut vb = u32::from_str_radix(half_b, 16).ok()?;
-    if neg_a {
-        va = 0u32.wrapping_sub(va);
-    }
-    if neg_b {
-        vb = 0u32.wrapping_sub(vb);
-    }
-    Some(format!("{va:08x}{vb:08x}"))
-}
-
-/// Swaps the two 8-char halves of a normalized hash (legacy `swapHashHalves`).
-#[must_use]
-pub fn swap_hash_halves(raw: &str) -> String {
-    let h = hash_hex(raw);
-    if h.len() < 16 {
-        return h;
-    }
-    format!("{}{}", &h[8..], &h[..8])
 }
 
 /// Source of uniform random numbers in `0.0..1.0` (legacy `Math.random`).
@@ -392,8 +336,6 @@ pub trait SkeletonBones {
     fn bone_world(&self, name: &str) -> Option<Vec2>;
     /// Adds `(dx, dy)` to bone `name`'s local translation; `false` when missing.
     fn offset_bone(&mut self, name: &str, dx: f32, dy: f32) -> bool;
-    /// Adds `degrees` to bone `name`'s local rotation; `false` when missing.
-    fn rotate_bone(&mut self, name: &str, degrees: f32) -> bool;
 }
 
 fn is_empty_anim_name(name: &str) -> bool {
@@ -511,15 +453,6 @@ impl SkeletonBones for Skeleton {
         let (x, y) = (bone.x(), bone.y());
         bone.set_x(x + dx);
         bone.set_y(y + dy);
-        true
-    }
-
-    fn rotate_bone(&mut self, name: &str, degrees: f32) -> bool {
-        let Some(mut bone) = self.find_bone_mut(name) else {
-            return false;
-        };
-        let rotation = bone.rotation();
-        bone.set_rotation(rotation + degrees);
         true
     }
 }
@@ -691,12 +624,11 @@ pub(crate) mod test_support {
         }
     }
 
-    /// Bone table with accumulated offsets/rotations.
+    /// Bone table with accumulated offsets.
     #[derive(Default)]
     pub struct FakeBones {
         pub world: HashMap<String, Vec2>,
         pub offsets: HashMap<String, Vec2>,
-        pub rotations: HashMap<String, f32>,
     }
 
     impl FakeBones {
@@ -705,7 +637,6 @@ pub(crate) mod test_support {
             for name in names {
                 bones.world.insert((*name).to_owned(), Vec2::ZERO);
                 bones.offsets.insert((*name).to_owned(), Vec2::ZERO);
-                bones.rotations.insert((*name).to_owned(), 0.0);
             }
             bones
         }
@@ -720,16 +651,6 @@ pub(crate) mod test_support {
             match self.offsets.get_mut(name) {
                 Some(offset) => {
                     *offset += Vec2::new(dx, dy);
-                    true
-                }
-                None => false,
-            }
-        }
-
-        fn rotate_bone(&mut self, name: &str, degrees: f32) -> bool {
-            match self.rotations.get_mut(name) {
-                Some(rotation) => {
-                    *rotation += degrees;
                     true
                 }
                 None => false,
@@ -821,47 +742,6 @@ mod tests {
     }
 
     // ---- util.test.ts: hashHex / swapHashHalves ----
-
-    #[test]
-    fn hash_hex_returns_empty_for_blank_input() {
-        assert_eq!(hash_hex(""), "");
-        assert_eq!(hash_hex("   "), "");
-        assert_eq!(hash_hex("xyz"), "");
-    }
-
-    #[test]
-    fn hash_hex_passes_plain_hex_through() {
-        assert_eq!(hash_hex("d57e54cde24854da"), "d57e54cde24854da");
-    }
-
-    #[test]
-    fn hash_hex_converts_signed_halves() {
-        assert_eq!(hash_hex("-2a81ab33-1db7ab26"), "d57e54cde24854da");
-        assert_eq!(hash_hex("-2a81ab33e24854da"), "d57e54cde24854da");
-    }
-
-    #[test]
-    fn hash_hex_strips_separators_and_lowercases() {
-        assert_eq!(hash_hex("D5 7E 54 CD E2 48 54 DA"), "d57e54cde24854da");
-        assert_eq!(hash_hex("d5:7e:54:cd:e2:48:54:da"), "d57e54cde24854da");
-    }
-
-    #[test]
-    fn hash_hex_left_pads_short_hex() {
-        assert_eq!(hash_hex("abc"), "0000000000000abc");
-        assert_eq!(hash_hex("ff"), "00000000000000ff");
-    }
-
-    #[test]
-    fn swap_hash_halves_swaps_normalized_halves() {
-        assert_eq!(swap_hash_halves("d57e54cde24854da"), "e24854dad57e54cd");
-        assert_eq!(swap_hash_halves("-2a81ab33-1db7ab26"), "e24854dad57e54cd");
-        assert_eq!(
-            swap_hash_halves("D5 7E 54 CD E2 48 54 DA"),
-            "e24854dad57e54cd"
-        );
-        assert_eq!(swap_hash_halves(""), "");
-    }
 
     // ---- util.test.ts: weighted ----
 

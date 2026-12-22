@@ -1,8 +1,18 @@
-use super::*;
-use futures_util::future::BoxFuture;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
+
+use futures_util::future::BoxFuture;
+use serde_json::json;
+use shared::AssetStore;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use super::backend::*;
+use super::emotion::*;
+use super::profiles::*;
+use super::providers::*;
+use super::request::*;
+use super::*;
+use crate::state::config::TtsConfig;
 
 fn preset_config(provider: &str) -> TtsConfig {
     TtsConfig {
@@ -165,6 +175,23 @@ fn voicevox_strategy_maps_emotion_to_acoustic_parameters() {
 }
 
 #[test]
+fn asmr_lines_that_already_carry_cues_stay_whispered() {
+    let asmr = |text| format_drama3_text(text, Some("happy"), Some("asmr"));
+    assert_eq!(
+        asmr("[sleepy] good night"),
+        "[sleepy] <whisper>good night</whisper>"
+    );
+    assert_eq!(
+        asmr("<whisper>good</whisper> night"),
+        "<whisper>good</whisper> night"
+    );
+    assert_eq!(
+        format_drama3_text("[sleepy] hi", Some("happy"), Some("chat")),
+        "[sleepy] hi"
+    );
+}
+
+#[test]
 fn drama3_and_minimax_strategies_adapt_text_and_payload() {
     let drama_context = EmotionContext {
         text: "say hi",
@@ -287,6 +314,11 @@ fn provider_url_helpers_match_legacy_tts_ts() {
         "longanhuan_v3.6"
     );
     assert_eq!(qwen_default_voice("qwen3-tts-flash", ""), "Cherry");
+    assert_eq!(
+        qwen_default_voice("qwen3-tts-flash", "longanhuan_v3.6"),
+        "Cherry"
+    );
+    assert_eq!(qwen_default_voice("qwen3-tts-flash", "Serena"), "Serena");
     assert!(!qwen_wants_instructions("qwen3-tts-flash"));
     assert!(qwen_wants_instructions("qwen3-tts-instruct-flash"));
 
@@ -328,26 +360,14 @@ fn pcm_to_wav_writes_valid_header() {
 }
 
 #[test]
-fn base64_roundtrips_various_lengths_and_rejects_garbage() {
-    for payload in [
-        b"".as_slice(),
-        b"a".as_slice(),
-        b"ab".as_slice(),
-        b"abc".as_slice(),
-        b"hello world".as_slice(),
-    ] {
-        let encoded = base64_encode(payload);
-        assert_eq!(base64_decode(&encoded).expect("decode"), payload);
+fn decode_base64_tolerates_line_breaks_and_rejects_garbage() {
+    assert_eq!(decode_base64("UklG\r\nRg==\n").expect("decode"), b"RIFF");
+    for garbage in ["!!!not-base64!!!", "abc"] {
+        assert!(
+            matches!(decode_base64(garbage), Err(TtsError::InvalidResponse(_))),
+            "{garbage}"
+        );
     }
-    assert_eq!(base64_encode(b"Man"), "TWFu");
-    assert!(matches!(
-        base64_decode("!!!not-base64!!!"),
-        Err(TtsError::InvalidResponse(_))
-    ));
-    assert!(matches!(
-        base64_decode("abc"),
-        Err(TtsError::InvalidResponse(_))
-    ));
 }
 
 #[test]
@@ -386,7 +406,7 @@ fn prepare_openai_speech_builds_speech_request() {
             assert!(
                 http.headers
                     .iter()
-                    .any(|(name, value)| name == "Authorization" && value == "Bearer test-key")
+                    .any(|(name, value)| *name == "Authorization" && value == "Bearer test-key")
             );
         }
         other => panic!("expected HTTP request, got {other:?}"),
@@ -445,7 +465,7 @@ fn prepare_qwen_and_fish_requests() {
             assert!(
                 http.headers
                     .iter()
-                    .any(|(name, value)| name == "model" && value == "s2.1-pro-free")
+                    .any(|(name, value)| *name == "model" && value == "s2.1-pro-free")
             );
         }
         other => panic!("expected HTTP request, got {other:?}"),
@@ -774,31 +794,12 @@ fn irodori_v4_request_keeps_legacy_audio_cpp_options() {
 
 #[tokio::test]
 async fn probe_openai_tts_models_reads_models_and_allows_local_blank_key() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind mock");
-    let addr = listener.local_addr().expect("mock addr");
-    let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
-        let mut buffer = vec![0_u8; 2048];
-        let read = socket.read(&mut buffer).await.expect("read request");
-        let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let body = r#"{"data":[{"id":"irodori-tts-v5","owned_by":"engine","family":"irodori_tts_v5"},{"id":"chatterbox","owned_by":"engine"}]}"#;
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket
-            .write_all(response.as_bytes())
-            .await
-            .expect("write response");
-        request
-    });
-    let result = probe_openai_tts_models(&format!("http://{addr}/v1"), "")
+    let body = br#"{"data":[{"id":"irodori-tts-v5","owned_by":"engine","family":"irodori_tts_v5"},{"id":"chatterbox","owned_by":"engine"}]}"#;
+    let (base, server) = serve(vec![(200, "application/json", body.to_vec())]).await;
+    let result = probe_openai_tts_models(&format!("{base}/v1"), "")
         .await
         .expect("probe");
-    let request = server.await.expect("server task");
+    let request = server.await.expect("server task").remove(0);
     assert!(
         request.starts_with("GET /v1/models "),
         "request line: {request}"
@@ -829,154 +830,242 @@ async fn probe_rejects_blank_key_on_remote_endpoints_and_empty_base_url() {
     ));
 }
 
-/// Mock backend emitting a start notification for each sentence and
-/// returning deterministic pseudo-audio bytes.
+/// Backend that records each spoken input and answers `audio:<input>`, or
+/// fails on an input of `boom`.
+#[derive(Default)]
 struct MockBackend {
-    calls: Arc<Mutex<Vec<String>>>,
-    started: mpsc::UnboundedSender<String>,
+    calls: Mutex<Vec<String>>,
 }
 
 impl TtsBackend for MockBackend {
-    fn synthesize<'a>(&'a self, request: TtsRequest) -> BoxFuture<'a, Result<Vec<u8>, TtsError>> {
+    fn synthesize(&self, request: TtsRequest) -> BoxFuture<'_, TtsResult<Vec<u8>>> {
         Box::pin(async move {
-            let text = match request {
-                TtsRequest::Http(http) => http
-                    .body
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .or_else(|| {
-                        http.body
-                            .pointer("/messages/1/content")
-                            .and_then(Value::as_str)
-                    })
-                    .unwrap_or_default()
-                    .to_owned(),
-                TtsRequest::Voicevox { text, .. } => text,
+            let TtsRequest::Http(http) = request else {
+                panic!("expected HTTP request");
             };
-            let _ = self.started.send(text.clone());
+            let text = http.body["input"].as_str().unwrap_or_default().to_owned();
             self.calls.lock().expect("calls lock").push(text.clone());
+            if text == "boom" {
+                return Err(TtsError::InvalidResponse(text));
+            }
             Ok(format!("audio:{text}").into_bytes())
         })
     }
 }
 
 #[tokio::test]
-async fn sentence_queue_synthesizes_next_while_previous_plays_in_order() {
+async fn repeated_lines_are_served_from_the_disk_cache() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(MockBackend::default());
     let cache = Arc::new(VoiceCache::new(dir.path()));
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let (started_tx, mut started_rx) = mpsc::unbounded_channel();
-    let backend = Arc::new(MockBackend {
-        calls: Arc::clone(&calls),
-        started: started_tx,
-    });
-    let queue = SentenceTtsQueue::new(backend).with_cache(cache);
-    let turn = TtsTurn {
-        tts: preset_config("openai"),
-        lang: "en".to_owned(),
-        mode: "chat".to_owned(),
-        sentences: vec![
-            TtsSentence::new(0, "one", None),
-            TtsSentence::new(1, "two", Some("happy")),
-            TtsSentence::new(2, "three", None),
-        ],
-    };
+    let synth = SpeechSynth::new(backend.clone()).with_cache(cache.clone());
+    let tts = preset_config("openai");
 
-    let mut rx = queue.clone().spawn(turn.clone(), 2);
-    let first = rx.recv().await.expect("channel open").expect("sentence 0");
-    assert_eq!(first.index, 0);
+    let first = synth
+        .synthesize(&tts, "one", "en", "chat", None)
+        .await
+        .expect("first");
+    let again = synth
+        .synthesize(&tts, "one", "en", "chat", None)
+        .await
+        .expect("again");
+
     assert_eq!(first.audio, b"audio:one");
-    assert!(!first.from_cache);
-
-    // While sentence 0 is "playing" (we hold off consuming sentence 1),
-    // the queue must already have started synthesizing sentence 1.
-    let started_one = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
-        .await
-        .expect("started timeout")
-        .expect("started channel");
-    assert_eq!(started_one, "one");
-    let started_two = tokio::time::timeout(Duration::from_secs(2), started_rx.recv())
-        .await
-        .expect("started timeout")
-        .expect("started channel");
-    assert_eq!(started_two, "two");
-
-    let second = rx.recv().await.expect("open").expect("sentence 1");
-    assert_eq!(second.index, 1);
-    assert_eq!(second.audio, b"audio:two");
-    let third = rx.recv().await.expect("open").expect("sentence 2");
-    assert_eq!(third.index, 2);
-    assert_eq!(third.audio, b"audio:three");
-    assert!(
-        rx.recv().await.is_none(),
-        "queue closes after last sentence"
-    );
-    drop(started_rx);
-
-    assert_eq!(
-        *calls.lock().expect("calls lock"),
-        vec!["one", "two", "three"]
-    );
-
-    // A second identical turn is served entirely from the SHA-256 cache.
-    let mut cached_rx = queue.spawn(turn, 2);
-    let mut cached = Vec::new();
-    while let Some(item) = cached_rx.recv().await {
-        cached.push(item.expect("cached sentence"));
-    }
-    assert_eq!(cached.len(), 3);
-    assert!(cached.iter().all(|item| item.from_cache));
-    assert_eq!(cached[0].audio, b"audio:one");
-    assert_eq!(cached[2].audio, b"audio:three");
-    assert_eq!(
-        calls.lock().expect("calls lock").len(),
-        3,
-        "cache hits must not call the backend"
-    );
+    assert_eq!(again, first);
+    assert_eq!(*backend.calls.lock().expect("calls lock"), ["one"]);
+    assert!(cache.contains_digest(&first.digest));
 }
 
 #[tokio::test]
-async fn sentence_queue_surfaces_errors_in_order() {
-    struct FailingBackend {
-        counter: AtomicUsize,
+async fn backend_failures_are_returned_and_not_cached() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(MockBackend::default());
+    let synth = SpeechSynth::new(backend.clone()).with_cache(Arc::new(VoiceCache::new(dir.path())));
+    let tts = preset_config("openai");
+
+    for _ in 0..2 {
+        assert_eq!(
+            synth.synthesize(&tts, "boom", "en", "chat", None).await,
+            Err(TtsError::InvalidResponse("boom".to_owned()))
+        );
     }
-    impl TtsBackend for FailingBackend {
-        fn synthesize<'a>(
-            &'a self,
-            _request: TtsRequest,
-        ) -> BoxFuture<'a, Result<Vec<u8>, TtsError>> {
-            Box::pin(async move {
-                let call = self.counter.fetch_add(1, Ordering::Relaxed);
-                if call == 1 {
-                    Err(TtsError::InvalidResponse("boom".to_owned()))
-                } else {
-                    Ok(format!("audio:{call}").into_bytes())
-                }
-            })
+    assert_eq!(backend.calls.lock().expect("calls lock").len(), 2);
+}
+
+/// Serves one canned `(status, content type, body)` reply per connection and
+/// returns the requests it saw.
+async fn serve(
+    replies: Vec<(u16, &'static str, Vec<u8>)>,
+) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock");
+    let base = format!("http://{}", listener.local_addr().expect("mock addr"));
+    let own_base = base.clone();
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (status, content_type, body) in replies {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            requests.push(read_request(&mut socket).await);
+            // Lets a reply link back to this server.
+            let body = match String::from_utf8(body) {
+                Ok(text) => text.replace("{base}", &own_base).into_bytes(),
+                Err(error) => error.into_bytes(),
+            };
+            let head = format!(
+                "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).await.expect("write head");
+            socket.write_all(&body).await.expect("write body");
+        }
+        requests
+    });
+    (base, server)
+}
+
+/// Reads one request: its head and `Content-Length` body.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+    let mut request = String::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let read = socket.read(&mut buffer).await.expect("read request");
+        request.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        let Some((head, body)) = request.split_once("\r\n\r\n") else {
+            continue;
+        };
+        let length = head
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: ")?.parse().ok())
+            .unwrap_or(0);
+        if read == 0 || body.len() >= length {
+            return request;
         }
     }
-    let backend = Arc::new(FailingBackend {
-        counter: AtomicUsize::new(0),
-    });
-    let queue = SentenceTtsQueue::new(backend);
-    let turn = TtsTurn {
-        tts: preset_config("openai"),
-        lang: "en".to_owned(),
-        mode: "chat".to_owned(),
-        sentences: vec![
-            TtsSentence::new(0, "zero", None),
-            TtsSentence::new(1, "one", None),
-            TtsSentence::new(2, "two", None),
-        ],
-    };
-    let mut rx = queue.spawn(turn, 2);
-    let first = rx.recv().await.expect("open").expect("sentence 0");
-    assert_eq!(first.index, 0);
-    let second = rx.recv().await.expect("open");
-    assert!(matches!(second, Err(TtsError::InvalidResponse(_))));
-    let third = rx.recv().await.expect("open").expect("sentence 2");
-    assert_eq!(third.index, 2);
-    assert_eq!(third.audio, b"audio:2");
+}
+
+async fn synthesize_over_http(tts: &TtsConfig) -> TtsResult<Vec<u8>> {
+    let prepared = prepare_tts_request(tts, "hi", "en", "chat", Some("happy"), None)?;
+    HttpTtsBackend::new()?.synthesize(prepared.request).await
+}
+
+#[tokio::test]
+async fn a_rejected_audio_format_is_retried_until_one_is_accepted() {
+    let (base, server) = serve(vec![
+        (
+            400,
+            "text/plain",
+            b"unsupported response_format wav".to_vec(),
+        ),
+        (
+            422,
+            "text/plain",
+            b"unsupported response_format mp3".to_vec(),
+        ),
+        (200, "audio/pcm", vec![1, 0, 2, 0]),
+    ])
+    .await;
+    let mut tts = preset_config("openai");
+    tts.base_url = base;
+
+    let audio = synthesize_over_http(&tts).await.expect("audio");
+
+    assert_eq!(audio, pcm_to_wav(&[1, 0, 2, 0], 24_000, 1, 16));
+    let requests = server.await.expect("server");
+    for (request, format) in requests.iter().zip(["wav", "mp3", "pcm"]) {
+        let field = format!(r#""response_format":"{format}""#);
+        assert!(request.contains(&field), "{request}");
+        let content_types = request
+            .to_ascii_lowercase()
+            .matches("content-type:")
+            .count();
+        assert_eq!(content_types, 1, "{request}");
+    }
+}
+
+#[tokio::test]
+async fn other_rejections_are_not_retried() {
+    let (base, server) = serve(vec![(401, "text/plain", b"bad format of key".to_vec())]).await;
+    let mut tts = preset_config("openai");
+    tts.base_url = base;
+
+    let error = synthesize_over_http(&tts).await.expect_err("rejected");
+
+    assert!(
+        matches!(error, TtsError::Http { status: 401, .. }),
+        "{error}"
+    );
+    assert_eq!(server.await.expect("server").len(), 1);
+}
+
+#[tokio::test]
+async fn an_empty_audio_body_is_an_error() {
+    let (base, _server) = serve(vec![(200, "audio/wav", Vec::new())]).await;
+    let mut tts = preset_config("openai");
+    tts.base_url = base;
+
+    assert!(matches!(
+        synthesize_over_http(&tts).await,
+        Err(TtsError::InvalidResponse(_))
+    ));
+}
+
+#[tokio::test]
+async fn chat_audio_replies_are_decoded_from_base64() {
+    let body = br#"{"choices":[{"message":{"audio":{"data":"UklGRg=="}}}]}"#;
+    let (base, _server) = serve(vec![(200, "application/json", body.to_vec())]).await;
+    let mut tts = preset_config("openai");
+    tts.base_url = base;
+    tts.wire_style = "chat-audio".to_owned();
+
+    assert_eq!(synthesize_over_http(&tts).await, Ok(b"RIFF".to_vec()));
+}
+
+#[tokio::test]
+async fn qwen_replies_with_a_link_are_downloaded() {
+    let body = br#"{"output":{"audio":{"data":"","url":"{base}/clip.wav"}}}"#;
+    let (base, server) = serve(vec![
+        (200, "application/json", body.to_vec()),
+        (200, "audio/wav", b"RIFF".to_vec()),
+    ])
+    .await;
+    let mut tts = preset_config("qwen");
+    tts.qwen_api_key = "key".to_owned();
+    tts.qwen_base_url = base;
+
+    assert_eq!(synthesize_over_http(&tts).await, Ok(b"RIFF".to_vec()));
+    let requests = server.await.expect("server");
+    assert!(requests[1].starts_with("GET /clip.wav "), "{}", requests[1]);
+}
+
+#[tokio::test]
+async fn voicevox_sends_the_adjusted_query_to_synthesis() {
+    let (base, server) = serve(vec![
+        (200, "application/json", br#"{"speedScale":1.0}"#.to_vec()),
+        (200, "audio/wav", b"RIFF".to_vec()),
+    ])
+    .await;
+    let mut tts = preset_config("voicevox");
+    tts.voicevox_base_url = base;
+
+    assert_eq!(synthesize_over_http(&tts).await, Ok(b"RIFF".to_vec()));
+    let requests = server.await.expect("server");
+    assert!(
+        requests[0].starts_with("POST /audio_query?text=hi&speaker=0 "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /synthesis?speaker=0 "),
+        "{}",
+        requests[1]
+    );
+    assert!(
+        requests[1].contains(r#""speedScale":1.03999"#),
+        "{}",
+        requests[1]
+    );
 }
 
 #[test]
@@ -996,6 +1085,10 @@ fn openai_speech_url_normalizes_trailing_audio_segments() {
         ),
         (
             "https://openrouter.ai/api/v1/audio/speech",
+            "https://openrouter.ai/api/v1/audio/speech",
+        ),
+        (
+            "https://openrouter.ai/api/v1/chat/completions",
             "https://openrouter.ai/api/v1/audio/speech",
         ),
     ] {

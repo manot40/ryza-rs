@@ -18,7 +18,7 @@ use nsh_core::prelude::*;
 use serde_json::Value;
 
 use crate::SaveSnapshot;
-use crate::audio::mixer::Bus;
+use crate::audio::mixer::{VoiceSink, mixer_control};
 use crate::nsh_exports::{
     TtsProbeSnapshot, ensure_initialized, reset_all_stores, transact, tts_cache_dir,
 };
@@ -60,14 +60,14 @@ pub struct SettingsFormSnapshot {
     pub history_turns: u32,
     /// Primary LLM context window (`0` = provider default).
     pub context_window: u32,
-    /// Primary LLM reasoning effort.
-    pub reasoning: String,
     /// Optional translator LLM base URL.
     pub translator_base_url: String,
     /// A translator LLM API key is stored.
     pub has_translator_api_key: bool,
     /// Optional translator LLM model id.
     pub translator_model: String,
+    /// Translator reasoning effort (`provider-default`, `none`, `minimal`, `low`, `medium`, `high`).
+    pub translator_reasoning: String,
     /// Memory summaries enabled.
     pub memory_enabled: bool,
     /// Turns per session card.
@@ -195,10 +195,10 @@ impl From<&Settings> for SettingsFormSnapshot {
             max_tokens: settings.llm.max_tokens,
             history_turns: settings.llm.history_turns,
             context_window: settings.llm.context_window,
-            reasoning: settings.llm.reasoning.clone(),
             translator_base_url: settings.translator_llm.base_url.clone(),
             has_translator_api_key: has(&settings.translator_llm.api_key),
             translator_model: settings.translator_llm.model.clone(),
+            translator_reasoning: settings.translator_llm.reasoning.clone(),
             memory_enabled: settings.memory.enabled,
             memory_turns_per_session: settings.memory.turns_per_session,
             memory_session_cap: u32::try_from(settings.memory.session_cap).unwrap_or(u32::MAX),
@@ -279,8 +279,6 @@ pub struct LlmSettingsInput {
     pub history_turns: u32,
     /// Provider context window (`0` = provider default).
     pub context_window: u32,
-    /// Reasoning effort.
-    pub reasoning: String,
     /// Translator LLM base URL.
     pub translator_base_url: String,
     /// A new translator API key (empty keeps the stored key).
@@ -289,6 +287,8 @@ pub struct LlmSettingsInput {
     pub translator_clear_api_key: bool,
     /// Translator model id.
     pub translator_model: String,
+    /// Translator reasoning effort (unknown values become `low`).
+    pub translator_reasoning: String,
     /// Enable memory summaries.
     pub memory_enabled: bool,
     /// Turns per session (clamped `2..=50`).
@@ -475,7 +475,7 @@ fn normalize_reasoning(raw: &str) -> String {
     let value = raw.trim().to_ascii_lowercase();
     match value.as_str() {
         "provider-default" | "none" | "minimal" | "low" | "medium" | "high" => value,
-        _ => "provider-default".to_owned(),
+        _ => "low".to_owned(),
     }
 }
 
@@ -524,7 +524,6 @@ fn apply_llm(settings: &mut Settings, input: &LlmSettingsInput) {
     llm.max_tokens = input.max_tokens.clamp(64, 32_768);
     llm.history_turns = input.history_turns.clamp(1, 100);
     llm.context_window = input.context_window;
-    llm.reasoning = normalize_reasoning(&input.reasoning);
 
     let translator = &mut settings.translator_llm;
     input
@@ -540,6 +539,7 @@ fn apply_llm(settings: &mut Settings, input: &LlmSettingsInput) {
         .translator_model
         .trim()
         .clone_into(&mut translator.model);
+    translator.reasoning = normalize_reasoning(&input.translator_reasoning);
 
     let memory = &mut settings.memory;
     memory.enabled = input.memory_enabled;
@@ -684,24 +684,19 @@ fn apply_lang(settings: &mut Settings, input: &LangSettingsInput) -> Result<(), 
     Ok(())
 }
 
-fn apply_live_volumes(input: &AudioSettingsInput) {
-    if let Some(control) = crate::talk::live_mixer_control() {
-        control.set_master_volume(unit_gain(input.volume));
-        control.set_volume(Bus::Bgm, unit_gain(input.bgm));
-        control.set_volume(Bus::Ambient, unit_gain(input.ambient));
-        control.set_volume(Bus::Voice, unit_gain(input.voice_volume));
-        control.set_volume(Bus::Sfx, unit_gain(input.se));
-    }
-}
-
 /// Resolves the API key for an LLM request: an explicit non-empty key wins,
-/// else the stored `llm.api_key` when `use_saved_key` is set.
-fn resolve_llm_key(api_key: &str, use_saved_key: bool) -> String {
+/// else the stored key named by `saved_key` (`llm` or `translator`; anything
+/// else means none).
+fn resolve_llm_key(settings: &Settings, api_key: &str, saved_key: &str) -> String {
     let trimmed = api_key.trim();
-    if !trimmed.is_empty() || !use_saved_key {
+    if !trimmed.is_empty() {
         return trimmed.to_owned();
     }
-    global::<Settings>().with(|settings| settings.llm.api_key.trim().to_owned())
+    match saved_key {
+        "llm" => settings.llm.api_key.trim().to_owned(),
+        "translator" => settings.translator_llm.api_key.trim().to_owned(),
+        _ => String::new(),
+    }
 }
 
 /// Resolves the API key for a TTS probe: an explicit non-empty key wins, else
@@ -774,6 +769,9 @@ async fn list_llm_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     let key = api_key.trim();
     if key.is_empty() && !is_local_endpoint(base) {
         return Err("missing-api-key".to_owned());
+    }
+    if crate::audio::headless() {
+        return Ok(vec!["sample-a".to_owned(), "sample-b".to_owned()]);
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -853,7 +851,10 @@ impl RyzaSettings {
         transact(|stores| {
             apply_llm(&mut stores.settings, &input);
             Ok(())
-        })
+        })?;
+        // Lines cached under the old translator model or effort are stale.
+        crate::ai::translator::shared_translator().clear_cache();
+        Ok(())
     }
 
     /// Saves the TTS settings, validating the provider, wire style and voice
@@ -888,14 +889,10 @@ impl RyzaSettings {
     ///
     /// Rejects with a storage error; the live state is then unchanged.
     pub fn save_audio(input: AudioSettingsInput, _cx: &mut ModuleCx) -> Result<(), String> {
-        let result = transact(|stores| {
+        transact(|stores| {
             apply_audio(&mut stores.settings, &input);
             Ok(())
-        });
-        if result.is_ok() {
-            apply_live_volumes(&input);
-        }
-        result
+        })
     }
 
     /// Saves the player profile, display/performance, gameplay and cheat
@@ -913,7 +910,7 @@ impl RyzaSettings {
     }
 
     /// Saves the four independent language fields (UI, recorded voice, Ryza
-    /// replies, TTS speech) and updates the `uiLanguage` signal.
+    /// replies, TTS speech).
     ///
     /// # Errors
     ///
@@ -925,8 +922,9 @@ impl RyzaSettings {
 
     /// Lists the models exposed by a chat LLM's `OpenAI`-compatible
     /// `{base_url}/models` endpoint (adding `/v1` when the base URL lacks a
-    /// version segment) as sorted ids, falling back to the saved `llm.api_key`
-    /// when `api_key` is empty and `use_saved_key` is set.
+    /// version segment) as sorted ids, falling back to the stored key named by
+    /// `saved_key` (`llm`, `translator`, or empty for none) when `api_key` is
+    /// empty. Resolves two sample ids in headless test mode.
     ///
     /// # Errors
     ///
@@ -935,16 +933,17 @@ impl RyzaSettings {
     pub async fn fetch_llm_models(
         base_url: String,
         api_key: String,
-        use_saved_key: bool,
+        saved_key: String,
     ) -> Result<Vec<String>, String> {
         ensure_initialized();
-        let key = resolve_llm_key(&api_key, use_saved_key);
+        let key =
+            global::<Settings>().with(|settings| resolve_llm_key(settings, &api_key, &saved_key));
         list_llm_models(&base_url, &key).await
     }
 
     /// Sends a minimal non-streaming completion request to verify the LLM
-    /// endpoint, credentials and model id. Resolves `"ok"` without touching
-    /// the network in headless test mode.
+    /// endpoint, credentials (as `fetch_llm_models`) and model id. Resolves
+    /// `"ok"` without touching the network in headless test mode.
     ///
     /// # Errors
     ///
@@ -953,7 +952,7 @@ impl RyzaSettings {
     pub async fn test_llm_connection(
         base_url: String,
         api_key: String,
-        use_saved_key: bool,
+        saved_key: String,
         model: String,
     ) -> Result<String, String> {
         ensure_initialized();
@@ -965,7 +964,8 @@ impl RyzaSettings {
         if model.is_empty() {
             return Err("missing-model".to_owned());
         }
-        let key = resolve_llm_key(&api_key, use_saved_key);
+        let key =
+            global::<Settings>().with(|settings| resolve_llm_key(settings, &api_key, &saved_key));
         let kind = crate::ai::providers::ProviderKind::detect(base, model);
         if kind.requires_api_key() && key.is_empty() && !is_local_endpoint(base) {
             return Err("missing-api-key".to_owned());
@@ -984,7 +984,7 @@ impl RyzaSettings {
             history: Vec::new(),
             temperature: 0.0,
             max_tokens: 256,
-            disable_reasoning: true,
+            reasoning: crate::ai::llm::Reasoning::Off,
         };
         let client = crate::ai::llm::LlmClient::new(Duration::from_secs(30))
             .map_err(|error| error.to_string())?;
@@ -1003,6 +1003,7 @@ impl RyzaSettings {
     /// Probes an `OpenAI`-compatible TTS `/models` endpoint and reports the
     /// models plus the detected wire style, falling back to the saved
     /// `tts.api_key` when `api_key` is empty and `use_saved_key` is set.
+    /// Resolves two sample models in headless test mode.
     ///
     /// # Errors
     ///
@@ -1015,6 +1016,14 @@ impl RyzaSettings {
     ) -> Result<TtsProbeSnapshot, String> {
         ensure_initialized();
         let key = resolve_tts_key(&api_key, use_saved_key);
+        if crate::audio::headless() {
+            return Ok(TtsProbeSnapshot::from(
+                &crate::tts::backend::parse_openai_tts_models(&serde_json::json!({ "data": [
+                    { "id": "sample-tts", "family": "irodori_tts_v5" },
+                    { "id": "sample-voice" },
+                ] })),
+            ));
+        }
         probe_openai_tts_models(&base_url, &key)
             .await
             .map(|result| TtsProbeSnapshot::from(&result))
@@ -1056,13 +1065,13 @@ impl RyzaSettings {
             Some(assets.as_ref()),
         )
         .map_err(|error| error.to_string())?;
-        let control = crate::talk::mixer_control().ok_or_else(|| "tts-unavailable".to_owned())?;
+        let control = mixer_control().ok_or_else(|| "tts-unavailable".to_owned())?;
         let backend = crate::tts::HttpTtsBackend::with_timeout(Duration::from_secs(60))
             .map_err(|error| error.to_string())?;
         let audio = crate::tts::TtsBackend::synthesize(&backend, prepared.request)
             .await
             .map_err(|error| error.to_string())?;
-        let clip = control.load_clip_bytes(&audio, None).map_err(|error| {
+        let clip = control.load_clip_bytes(audio).map_err(|error| {
             crate::diag::log_error("tts", "test audio decode failed", &error.to_string());
             error.to_string()
         })?;

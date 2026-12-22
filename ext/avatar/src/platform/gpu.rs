@@ -31,8 +31,6 @@ use super::{
     StageSize,
 };
 use crate::engine::{AvatarEngine, RigSource};
-#[cfg(not(target_os = "android"))]
-use crate::renderer::DESKTOP_SAMPLE_COUNT;
 use crate::renderer::texture::AtlasTextureUploader;
 use crate::renderer::{AvatarRenderer, FrameSnapshot, RendererConfig};
 use crate::types::MaxFps;
@@ -103,8 +101,7 @@ impl FrameMailbox {
     pub fn publish(&self, snapshot: FrameSnapshot) {
         let mut inner = self.lock();
         if let Some(mut old) = inner.ready.replace(snapshot) {
-            old.scene_pages.clear();
-            old.avatar_pages.clear();
+            old.release_atlases();
             if inner.spare.len() < Self::MAX_SPARE {
                 inner.spare.push(old);
             }
@@ -116,8 +113,7 @@ impl FrameMailbox {
     pub fn clear_ready(&self) {
         let mut inner = self.lock();
         if let Some(mut old) = inner.ready.take() {
-            old.scene_pages.clear();
-            old.avatar_pages.clear();
+            old.release_atlases();
             if inner.spare.len() < Self::MAX_SPARE {
                 inner.spare.push(old);
             }
@@ -137,8 +133,7 @@ impl FrameMailbox {
     /// GPU thread: returns a previously drawn snapshot for buffer reuse, clearing its
     /// `wgpu::BindGroup` handles so replaced atlases are never kept alive.
     pub fn recycle(&self, mut snapshot: FrameSnapshot) {
-        snapshot.scene_pages.clear();
-        snapshot.avatar_pages.clear();
+        snapshot.release_atlases();
         let mut inner = self.lock();
         if inner.spare.len() < Self::MAX_SPARE {
             inner.spare.push(snapshot);
@@ -652,49 +647,16 @@ impl GpuRenderer for AvatarGpuRenderer {
 
         let device = frame.device().clone();
         let queue = frame.queue().clone();
-        let format = frame.format();
-        // Desktop keeps 4× MSAA when supported; see `ANDROID_SAMPLE_COUNT` for mobile.
-        #[cfg(target_os = "android")]
-        let sample_count = crate::renderer::ANDROID_SAMPLE_COUNT;
-        #[cfg(not(target_os = "android"))]
-        let sample_count = if format
-            .guaranteed_format_features(device.features())
-            .flags
-            .sample_count_supported(DESKTOP_SAMPLE_COUNT)
-        {
-            DESKTOP_SAMPLE_COUNT
-        } else {
-            1
-        };
-
-        let needs_rebuild = self.renderer.as_ref().is_none_or(|r| {
-            r.config().target_format != format || r.config().sample_count != sample_count
-        });
-        if needs_rebuild {
+        let config = RendererConfig::for_target(&device, frame.format());
+        if self.renderer.as_ref().is_none_or(|r| r.config() != config) {
             let uploader = self
                 .uploader
                 .get_or_insert_with(|| AtlasTextureUploader::new(device.clone(), queue.clone()));
-            self.renderer = Some(AvatarRenderer::new(
-                &device,
-                uploader.layout(),
-                RendererConfig {
-                    target_format: format,
-                    sample_count,
-                },
-            ));
+            self.renderer = Some(AvatarRenderer::new(&device, uploader.layout(), config));
         }
-
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.encode_snapshot(
-                &device,
-                &queue,
-                frame.encoder(),
-                &target,
-                [width_px, height_px],
-                snapshot,
-            );
-        } else {
-            AvatarRenderer::clear_only(frame.encoder(), &target);
+            let size = [width_px, height_px];
+            renderer.encode(&device, &queue, frame.encoder(), &target, size, snapshot);
         }
     }
 }

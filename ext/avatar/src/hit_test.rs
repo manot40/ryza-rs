@@ -245,10 +245,6 @@ mod tests {
         fn offset_bone(&mut self, _: &str, _: f32, _: f32) -> bool {
             false
         }
-
-        fn rotate_bone(&mut self, _: &str, _: f32) -> bool {
-            false
-        }
     }
 
     impl HitGeometry for FakeGeometry {

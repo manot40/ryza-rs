@@ -70,7 +70,6 @@ function Harness() {
             playerName: config().playerName,
             callMe: config().callMe,
             onboardingDone: config().onboardingDone,
-            voiceLang: config().voiceLang,
           })}`}
         </Probe>
         <Probe id="probe-onboarding">{`onboarding:${onboarding().done ? 'done' : 'open'}`}</Probe>
@@ -79,7 +78,6 @@ function Harness() {
           {open('probe-open-status', 'status')}
           {open('probe-open-inv', 'inv')}
           {open('probe-open-npc', 'npc')}
-          {open('probe-open-lang', 'lang')}
           <Button
             size="sm"
             variant="outline"

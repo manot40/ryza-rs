@@ -23,6 +23,6 @@ pub use providers::{
     infer_context_window, preset, preset_for,
 };
 pub use translator::{
-    LineTask, LlmTranslationBackend, TranslationBackend, TranslationCacheKey, TranslationError,
-    TranslationFuture, TranslationRequest, Translator, shared_translator, token_quota,
+    LineTask, LlmTranslationBackend, TranslationBackend, TranslationError, TranslationFuture,
+    TranslationRequest, Translator, shared_translator, token_quota,
 };

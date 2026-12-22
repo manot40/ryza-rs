@@ -112,13 +112,12 @@ pub struct SaveSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RyzaSaveBundle {
     /// Bundle schema version ([`storage::SCHEMA_VERSION`]).
-    #[serde(default = "storage::schema_version")]
     pub schema_version: u32,
     /// Epoch milliseconds when exported.
     #[serde(rename = "exportedAt", default)]
     pub exported_at_ms: i64,
-    /// The snapshot itself.
-    #[serde(default)]
+    /// The snapshot itself. Required, like the version: with defaults, any
+    /// JSON object would import as a blank save.
     pub current: SaveSnapshot,
     /// Optional extra save slots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

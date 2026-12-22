@@ -14,8 +14,9 @@ use shared::{AtlasVariant, TimeOfDay};
 
 use super::*;
 use crate::engine::{EngineError, LoadedScene, RigSource};
+use crate::renderer::FrameSnapshot;
+use crate::renderer::test_gpu::{TestGpu, gpu};
 use crate::renderer::texture::AtlasTextureUploader;
-use crate::renderer::{FrameSnapshot, GpuContext};
 use crate::spine_rig::SpineRig;
 
 // ---------------------------------------------------------------------------
@@ -67,7 +68,7 @@ fn blank_strings_count_as_unset() {
 
 #[test]
 fn every_declared_prop_name_is_understood() {
-    let values = [
+    let values: [_; StageProps::NAMES.len()] = [
         json!("skin"),
         json!("stage"),
         json!("nsfw"),
@@ -78,6 +79,7 @@ fn every_declared_prop_name_is_understood() {
         json!(false),
         json!("120"),
         json!(false),
+        json!(true),
         json!(true),
         json!(true),
     ];
@@ -595,16 +597,11 @@ fn mailbox_hands_over_the_newest_snapshot_once() {
 #[test]
 fn mailbox_recycles_snapshots_for_the_engine_thread() {
     let mailbox = FrameMailbox::new();
-    let mut recycled = snapshot(7);
-    recycled.scene_pages.push(None);
-    recycled.avatar_pages.push(None);
 
-    mailbox.recycle(recycled);
+    mailbox.recycle(snapshot(7));
 
     let spare = mailbox.take_spare();
     assert_eq!(spare.seq, 7);
-    assert_eq!(spare.scene_pages.len(), 0);
-    assert_eq!(spare.avatar_pages.len(), 0);
     assert_eq!(mailbox.take_spare().seq, 0);
 }
 
@@ -643,16 +640,6 @@ fn mailbox_drains_events_in_fifo_order() {
 // GPU: AvatarGpuRenderer (skipped without an adapter)
 // ---------------------------------------------------------------------------
 
-fn gpu() -> Option<GpuContext> {
-    match GpuContext::new_headless() {
-        Ok(gpu) => Some(gpu),
-        Err(err) => {
-            eprintln!("skipping GPU test: {err}");
-            None
-        }
-    }
-}
-
 struct NoRigs;
 
 impl RigSource for NoRigs {
@@ -676,24 +663,11 @@ impl RigSource for NoRigs {
 
 fn render_once(
     renderer: &mut AvatarGpuRenderer,
-    gpu: &GpuContext,
+    gpu: &TestGpu,
     format: wgpu::TextureFormat,
     size: (u32, u32),
 ) -> (Vec<u8>, Vec<GpuEvent>) {
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("test-gpu-view-target"),
-        size: wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
+    let texture = gpu.output(format, size.0, size.1);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let mut encoder = gpu
         .device
@@ -714,42 +688,7 @@ fn render_once(
         renderer.render(&mut frame);
     }
 
-    let bytes_per_row = (size.0 * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("test-gpu-view-readback"),
-        size: u64::from(bytes_per_row * size.1),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(size.1),
-            },
-        },
-        wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        },
-    );
-    gpu.queue.submit([encoder.finish()]);
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        tx.send(res).unwrap();
-    });
-    gpu.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
-    rx.recv().unwrap().unwrap();
-    let pixels = slice.get_mapped_range().unwrap().to_vec();
-    staging.unmap();
-    (pixels, events)
+    (gpu.submit_and_read(encoder, &texture), events)
 }
 
 #[test]

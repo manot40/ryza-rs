@@ -6,22 +6,24 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 
+use super::render_target;
+use super::texture::{linear_sampler, sampler_layout_entry, texture_layout_entry};
 use crate::types::LightConfig;
 
 /// WGSL source of the standalone rim shader.
-pub const RIM_SHADER: &str = include_str!("rim.wgsl");
+pub(super) const RIM_SHADER: &str = include_str!("rim.wgsl");
 
 /// Format of the half-resolution silhouette target (`rim_texture`).
 pub const RIM_TEXTURE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Legacy default light direction in degrees (`RimFilter.updateLight`).
-pub const DEFAULT_RIM_DIRECTION_DEG: f32 = 220.0;
+pub(super) const DEFAULT_RIM_DIRECTION_DEG: f32 = 220.0;
 /// Legacy default glow width in logical pixels.
-pub const DEFAULT_RIM_GLOW_WIDTH: f32 = 12.0;
+pub(super) const DEFAULT_RIM_GLOW_WIDTH: f32 = 12.0;
 /// Legacy default glow falloff power.
-pub const DEFAULT_RIM_GLOW_POWER: f32 = 2.4;
+pub(super) const DEFAULT_RIM_GLOW_POWER: f32 = 2.4;
 /// Legacy default rim opacity.
-pub const DEFAULT_RIM_OPACITY: f32 = 0.7;
+pub(super) const DEFAULT_RIM_OPACITY: f32 = 0.7;
 
 /// Rim shader uniforms (48 bytes, WGSL uniform layout).
 ///
@@ -45,66 +47,31 @@ pub struct RimUniforms {
 }
 
 impl RimUniforms {
-    /// Builds uniforms exactly like legacy `RimFilter.updateLight` for a viewport of
-    /// `viewport_w × viewport_h` logical pixels.
-    ///
-    /// Missing or invalid fields fall back to legacy defaults (direction 220°, glow 12,
-    /// power 2.4, opacity 0.7); `rimEnabled == false` forces opacity 0.
+    /// Uniforms for `light` in a viewport of `viewport` logical pixels (legacy
+    /// `RimFilter.updateLight`). Missing or invalid fields fall back to the defaults.
     #[must_use]
-    pub fn from_light(viewport_w: f32, viewport_h: f32, light: Option<&LightConfig>) -> Self {
+    pub fn new(viewport: [f32; 2], light: &LightConfig) -> Self {
+        let positive = |value: Option<f32>| value.filter(|v| v.is_finite() && *v > 0.0);
         let direction = light
-            .and_then(|l| l.direction)
+            .direction
             .filter(|deg| deg.is_finite())
             .unwrap_or(DEFAULT_RIM_DIRECTION_DEG);
-        let glow = light
-            .and_then(|l| l.rim_glow_width)
-            .filter(|&w| w.is_finite() && w > 0.0)
-            .unwrap_or(DEFAULT_RIM_GLOW_WIDTH);
-        let power = light
-            .and_then(|l| l.rim_glow_power)
-            .filter(|&p| p.is_finite() && p > 0.0)
-            .unwrap_or(DEFAULT_RIM_GLOW_POWER);
-        let mut opacity = light
-            .and_then(|l| l.rim_opacity)
-            .filter(|&o| o.is_finite() && o >= 0.0)
+        let glow = positive(light.rim_glow_width).unwrap_or(DEFAULT_RIM_GLOW_WIDTH);
+        let opacity = light
+            .rim_opacity
+            .filter(|o| o.is_finite() && *o >= 0.0)
             .unwrap_or(DEFAULT_RIM_OPACITY);
-        if light.is_some_and(|l| !l.rim_on()) {
-            opacity = 0.0;
-        }
-        let rad = direction.to_radians();
+        let (sin, cos) = direction.to_radians().sin_cos();
+        let [_, r, g, b] = light.color.unwrap_or(0).to_be_bytes();
         Self {
-            u_texel: [1.0 / viewport_w.max(1.0), 1.0 / viewport_h.max(1.0)],
-            u_light: [rad.cos() * glow, rad.sin() * glow],
-            u_rim_color: rim_color_rgb(light.and_then(|l| l.color)),
+            u_texel: viewport.map(|side| 1.0 / side.max(1.0)),
+            u_light: [cos * glow, sin * glow],
+            u_rim_color: [r, g, b].map(|channel| f32::from(channel) / 255.0),
             u_rim_opacity: opacity,
-            u_glow_power: power,
+            u_glow_power: positive(light.rim_glow_power).unwrap_or(DEFAULT_RIM_GLOW_POWER),
             padding: [0.0; 3],
         }
     }
-}
-
-/// Converts a `0xRRGGBB` number to normalized RGB with JavaScript `Number(x) >>> 0`
-/// semantics (missing, NaN, or infinite → black; negatives wrap modulo 2³²).
-#[must_use]
-pub fn rim_color_rgb(color: Option<f32>) -> [f32; 3] {
-    let [_, r, g, b] = color.map_or(0, js_to_uint32).to_be_bytes();
-    [r, g, b].map(|channel| f32::from(channel) / 255.0)
-}
-
-/// ECMAScript `ToUint32`.
-fn js_to_uint32(value: f32) -> u32 {
-    if !value.is_finite() {
-        return 0;
-    }
-    let wrapped = f64::from(value).trunc().rem_euclid(4_294_967_296.0);
-    // `rem_euclid` keeps the value in [0, 2^32), so the cast is exact.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "value is reduced into 0..2^32 before the cast"
-    )]
-    let out = wrapped as u32;
-    out
 }
 
 /// Half-resolution (`0.5×`, at least 1×1) rim silhouette size for an output size.
@@ -114,22 +81,23 @@ pub fn rim_target_size(output: [u32; 2]) -> [u32; 2] {
 }
 
 /// Additive `Src = One, Dst = One` blend used by Pass 3.
-pub const RIM_BLEND: wgpu::BlendState = wgpu::BlendState {
-    color: wgpu::BlendComponent {
+const RIM_BLEND: wgpu::BlendState = {
+    let add = wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
         dst_factor: wgpu::BlendFactor::One,
         operation: wgpu::BlendOperation::Add,
-    },
-    alpha: wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation: wgpu::BlendOperation::Add,
-    },
+    };
+    wgpu::BlendState {
+        color: add,
+        alpha: add,
+    }
 };
 
-struct RimTarget {
+/// The half-resolution silhouette.
+pub(super) struct RimTarget {
     size: [u32; 2],
-    view: wgpu::TextureView,
+    /// Pass 2 attachment.
+    pub(super) view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
 
@@ -140,14 +108,6 @@ pub struct RimPass {
     sampler: wgpu::Sampler,
     uniform_buffer: wgpu::Buffer,
     target: Option<RimTarget>,
-}
-
-impl std::fmt::Debug for RimPass {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RimPass")
-            .field("target_size", &self.target_size())
-            .finish_non_exhaustive()
-    }
 }
 
 impl RimPass {
@@ -171,22 +131,8 @@ impl RimPass {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                texture_layout_entry(1),
+                sampler_layout_entry(2),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -219,16 +165,7 @@ impl RimPass {
             multiview_mask: None,
             cache: None,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("ryza-rim-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = linear_sampler(device);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ryza-rim-uniforms"),
             size: size_of::<RimUniforms>() as u64,
@@ -244,74 +181,57 @@ impl RimPass {
         }
     }
 
-    /// (Re)creates the silhouette texture when the half-resolution size changes.
-    pub fn ensure_target(&mut self, device: &wgpu::Device, output_size: [u32; 2]) {
-        let size = rim_target_size(output_size);
-        if self.target.as_ref().is_some_and(|t| t.size == size) {
-            return;
-        }
-        // Release the outgoing silhouette before allocating its replacement.
-        self.target = None;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("ryza-rim-texture"),
-            size: wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: RIM_TEXTURE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ryza-rim-bind-group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        self.target = Some(RimTarget {
-            size,
-            view,
-            bind_group,
-        });
-    }
-
-    /// Current silhouette size, if allocated.
-    #[must_use]
-    pub fn target_size(&self) -> Option<[u32; 2]> {
-        self.target.as_ref().map(|t| t.size)
-    }
-
-    /// The silhouette render view (Pass 2 attachment), if allocated.
-    #[must_use]
-    pub fn silhouette_view(&self) -> Option<&wgpu::TextureView> {
-        self.target.as_ref().map(|t| &t.view)
-    }
-
-    /// Uploads this frame's rim uniforms.
-    pub fn write_uniforms(&self, queue: &wgpu::Queue, uniforms: &RimUniforms) {
+    /// Uploads `uniforms` and returns the silhouette target for `output_size`, reallocating
+    /// it only when the size changed.
+    pub(super) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        output_size: [u32; 2],
+        uniforms: &RimUniforms,
+    ) -> &RimTarget {
         queue.write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(uniforms));
+        let size = rim_target_size(output_size);
+        // Release an outgoing silhouette before allocating its replacement.
+        self.target.take_if(|target| target.size != size);
+        self.target.get_or_insert_with(|| {
+            let view = render_target(
+                device,
+                "ryza-rim-texture",
+                size,
+                1,
+                RIM_TEXTURE_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            );
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ryza-rim-bind-group"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            RimTarget {
+                size,
+                view,
+                bind_group,
+            }
+        })
     }
 
     /// Records the full-screen additive triangle (Pass 3). No-op before
-    /// [`RimPass::ensure_target`].
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// [`RimPass::prepare`].
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(target) = &self.target else {
             return;
         };

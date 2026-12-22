@@ -96,9 +96,13 @@ test('llm tab saves connection fields, preserves a stored key and clears it on r
   expect(form.hasApiKey).toBe(true);
   expect(Math.abs(form.temperature - savedTemperature)).toBeLessThan(0.001);
 
+  expect(form.translatorReasoning).toBe('low');
+  await app.press('id:settings-translator-toggle');
+  await app.press('id:settings-translator-reasoning-medium');
   await app.press('id:settings-llm-api-key-clear');
   await app.press('id:settings-llm-save');
   form = await readForm(app);
+  expect(form.translatorReasoning).toBe('medium');
   expect(form.hasApiKey).toBe(false);
   expect(form.model).toBe('local/other');
 });
@@ -146,6 +150,63 @@ test('tts tab offers the unified providers and voice modes without openai-speech
   expect(form.ttsMode).toBe('preset');
   expect(form.ttsQwenBaseUrl).toBe('https://dashscope.example');
   expect(form.hasQwenApiKey).toBe(true);
+});
+
+test('fetched models replace the typed model field until the endpoint changes', async () => {
+  const app = await openSettings('models');
+  await typeInto(app, 'settings-llm-base-url', 'http://localhost:11434/v1');
+  await typeInto(app, 'settings-llm-model', 'my-model');
+  await app.press('id:settings-llm-fetch-models');
+  await app.waitFor('id:settings-llm-models', { timeout: 8000 });
+  expect(app.shows('id:settings-llm-model')).toBe(false);
+  // The unlisted id is kept rather than swapped for the first listed one.
+  expect(hasText(app, 'my-model')).toBe(true);
+  await app.press('id:settings-llm-models');
+  await app.press('text:sample-b');
+  await app.waitUntil(() => !hasText(app, 'my-model'), { timeout: 8000 });
+
+  // The translator's blank endpoint inherits the main one.
+  await app.press('id:settings-translator-toggle');
+  await app.waitFor('id:settings-translator-model');
+  await app.press('id:settings-translator-fetch-models');
+  await app.waitFor('id:settings-translator-models', { timeout: 8000 });
+  expect(hasText(app, 'Same as main LLM')).toBe(true);
+  await app.press('id:settings-translator-models');
+  await app.press('text:sample-a');
+  await app.press('id:settings-llm-save');
+  let form = await readForm(app);
+  expect(form.model).toBe('sample-b');
+  expect(form.translatorModel).toBe('sample-a');
+  expect(form.translatorBaseUrl).toBe('');
+
+  await app.press('id:settings-translator-models');
+  await app.press('text:Same as main LLM');
+  await app.press('id:settings-llm-save');
+  form = await readForm(app);
+  expect(form.translatorModel).toBe('');
+
+  await app.press('id:settings-translator-type-model');
+  await app.waitFor('id:settings-translator-model');
+  expect(app.shows('id:settings-translator-models')).toBe(false);
+
+  await typeInto(app, 'settings-llm-base-url', 'http://localhost:9999/v1');
+  await app.waitFor('id:settings-llm-model');
+  expect(app.shows('id:settings-llm-models')).toBe(false);
+  expect(app.value('id:settings-llm-model')).toBe('sample-b');
+
+  await app.press('id:settings-tab-tts');
+  await app.waitFor('id:settings-tts-openai-fields', { timeout: 8000 });
+  await typeInto(app, 'settings-tts-base-url', 'http://localhost:1234/v1');
+  await app.press('id:settings-tts-fetch-models');
+  await app.waitFor('id:settings-tts-models', { timeout: 8000 });
+  expect(app.shows('id:settings-tts-model')).toBe(false);
+  await app.press('id:settings-tts-models');
+  await app.press('text:sample-tts · irodori_tts_v5');
+  await app.press('id:settings-tts-save');
+  form = await readForm(app);
+  expect(form.ttsModel).toBe('sample-tts');
+  expect(form.ttsModelFamily).toBe('irodori_tts_v5');
+  expect(form.ttsWireStyle).toBe('audio-cpp');
 });
 
 test('audio tab updates voice replies and volume sliders on the config signal', async () => {
@@ -310,7 +371,6 @@ test('stt tab persists mode, endpoint, key, model and VAD switches', async () =>
   await typeInto(app, 'settings-stt-model', 'whisper-large-v3');
   await app.press('id:settings-stt-auto-send');
   await typeInto(app, 'settings-stt-auto-send-delay', '1500');
-  await app.press('id:settings-stt-barge-in');
   await app.press('id:settings-stt-save');
   await app.waitFor('id:settings-stt-api-key-status', { timeout: 8000 });
 
@@ -321,7 +381,6 @@ test('stt tab persists mode, endpoint, key, model and VAD switches', async () =>
   expect(form.sttModel).toBe('whisper-large-v3');
   expect(form.autoSend).toBe(true);
   expect(form.autoSendDelay).toBe(1500);
-  expect(form.bargeIn).toBe(true);
 
   await app.press('id:settings-stt-api-key-clear');
   await app.press('id:settings-stt-save');
