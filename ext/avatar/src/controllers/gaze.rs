@@ -292,6 +292,11 @@ impl GazeController {
         self.look.t >= self.look.transition + self.look.hold
     }
 
+    /// Drops the active repeat cycle so the next [`Self::pick_look`] rolls fresh.
+    pub fn clear_cycle(&mut self) {
+        self.cycle = None;
+    }
+
     /// Starts the next ambient look for tension `band` (legacy `pickLook`).
     ///
     /// Repeats the current driver until its count runs out, unless the emotion or band no
@@ -307,7 +312,10 @@ impl GazeController {
             .and_then(|p| p.tension(band))
             .map_or(&[][..], |t| t.ambient_bindings.as_slice());
         let repeat = self.cycle.take().filter(|cycle| {
-            cycle.left > 0 && bindings.iter().any(|b| b.driver_def_id == cycle.driver_id)
+            cycle.left > 0
+                && bindings.iter().any(|b| {
+                    b.driver_def_id == cycle.driver_id && b.weight.is_some_and(|w| w > 0.0)
+                })
         });
         self.cycle = match repeat {
             Some(cycle) => Some(LookCycle {
@@ -322,6 +330,7 @@ impl GazeController {
             .and_then(|cycle| driver_spec(gesture, &cycle.driver_id));
         let Some(spec) = spec else {
             self.look.start(LookPose::FRONT, 0.8, 2.0);
+            self.look.followers.clear();
             return;
         };
 
@@ -369,8 +378,12 @@ impl GazeController {
             .and_then(|g| g.entry.as_ref());
         let now = self.look.now;
         let distance = now.yaw.abs() + now.pitch.abs() + now.roll.abs();
+        let target = LookPose {
+            eye_gain: now.eye_gain,
+            ..LookPose::FRONT
+        };
         self.look.start(
-            LookPose::FRONT,
+            target,
             return_seconds(timing, distance),
             positive_or(hold, 3.0),
         );
@@ -416,14 +429,16 @@ impl GazeController {
         self.look_mul += (want_mul - self.look_mul) * exp_smoothing(dt, mul_tau);
 
         let delay = nonzero_or(pc.and_then(|c| c.finger_track_delay), 0.1).max(0.02);
-        self.pointer_smoothed = self.pointer.map(|css| {
+        if let Some(css) = self.pointer {
             let world = screen_to_world(css);
-            match self.pointer_smoothed {
+            self.pointer_smoothed = Some(match self.pointer_smoothed {
                 Some(smoothed) => smoothed + (world - smoothed) * exp_smoothing(dt, delay),
                 // A new pointer pulls the gaze away from the face, never from a stale spot.
                 None => center_bone_world(skeleton, pc).unwrap_or(world),
-            }
-        });
+            });
+        } else if self.pointer_weight == 0.0 {
+            self.pointer_smoothed = None;
+        }
     }
 
     /// The look `delay` seconds ago, or the oldest one known.
@@ -522,6 +537,7 @@ impl GazeController {
         self.pointer_weight += (want - self.pointer_weight) * exp_smoothing(dt, tau);
         if !engaged && self.pointer_weight < 0.004 {
             self.pointer_weight = 0.0;
+            self.pointer_smoothed = None;
         }
     }
 
@@ -542,19 +558,22 @@ impl GazeController {
         let (neck_scale, neck) = follower("neck");
         let (body_scale, body) = follower("body");
 
-        let head_gain = now.head_gain * self.look_mul;
         let pointer_gain = self.pointer_weight * self.look_mul;
-        let roll = |amount: f32| Vec2::new(amount * head_gain * AIM_UNIT, 0.0);
+        let head_gain = head.head_gain * self.look_mul;
+        let neck_gain = neck.head_gain * self.look_mul;
+        let body_gain = body.head_gain * self.look_mul;
+        let center_gain = now.head_gain * self.look_mul;
+        let roll = |amount: f32, gain: f32| Vec2::new(amount * gain * AIM_UNIT, 0.0);
         let upper_body = if lock_sitting { 0.0 } else { body.roll * 0.04 };
         [
             now.aim() * now.eye_gain * self.look_mul + pointer.eye * pointer_gain,
             head.aim() * head_gain + pointer.head * pointer_gain,
-            body.aim() * Vec2::new(1.0, 0.8) * body_scale * head_gain + pointer.body * pointer_gain,
-            now.aim() * 0.4 * head_gain + pointer.head * 0.5 * pointer_gain,
-            roll(head.roll),
-            roll(neck.roll * neck_scale * neck_scale),
-            roll(body.roll * body_scale * body_scale * 0.6),
-            roll(upper_body),
+            body.aim() * Vec2::new(1.0, 0.8) * body_scale * body_gain + pointer.body * pointer_gain,
+            now.aim() * 0.4 * center_gain + pointer.head * 0.5 * pointer_gain,
+            roll(head.roll, head_gain),
+            roll(neck.roll * neck_scale * neck_scale, neck_gain),
+            roll(body.roll * body_scale * body_scale * 0.6, body_gain),
+            roll(upper_body, body_gain),
         ]
     }
 
@@ -863,15 +882,89 @@ mod tests {
     }
 
     #[test]
-    fn released_pointer_lets_go_completely() {
+    fn released_pointer_returns_along_exit_curve_and_lets_go_completely() {
+        let pc = ProjectConfig {
+            gaze_return_to_front: Some(crate::types::GazeReturnToFront {
+                entry: None,
+                exit: Some(GazeReturnTiming {
+                    min_seconds: Some(1.0),
+                    max_seconds: Some(1.0),
+                    seconds_per_distance: Some(1.0),
+                }),
+            }),
+            ..ProjectConfig::default()
+        };
         let mut gaze = GazeController::new();
+        let mut bones = all_bones();
         gaze.set_pointer(Some(Vec2::new(300.0, 0.0)));
-        run(&mut gaze, 60, FRAME);
+        for _ in 0..120 {
+            frame(&mut gaze, &mut bones, Some(&pc), FRAME);
+        }
+        let engaged_eye = bones.offsets[EYE].x;
 
         gaze.set_pointer(None);
-        run(&mut gaze, 600, FRAME);
+        // After 0.5 s of a 1.0 s exit curve, the gaze is still easing back (not snapped in 0.12 s).
+        for _ in 0..30 {
+            frame(&mut gaze, &mut bones, Some(&pc), FRAME);
+        }
+        let mid_eye = bones.offsets[EYE].x;
+        assert!(
+            mid_eye > engaged_eye * 0.4 && mid_eye < engaged_eye * 0.9,
+            "mid_eye = {mid_eye}, engaged = {engaged_eye}"
+        );
 
+        for _ in 0..600 {
+            frame(&mut gaze, &mut bones, Some(&pc), FRAME);
+        }
         assert_eq!(gaze.pointer_weight, 0.0);
+        assert_eq!(gaze.pointer_smoothed, None);
+        assert!(bones.offsets[EYE].length() < 0.5, "{}", bones.offsets[EYE]);
+    }
+
+    #[test]
+    fn zero_weight_binding_and_fallback_drop_the_previous_cycle_and_followers() {
+        let gesture = gesture([driver("drv", "")]);
+        let mut gaze = looking("");
+        assert_eq!(gaze.look.followers.len(), 1);
+
+        let zero_weight = profile(TensionProfile {
+            ambient_bindings: vec![AmbientBinding {
+                driver_def_id: "drv".into(),
+                weight: Some(0.0),
+                repeat_min: Some(3.0),
+                repeat_max: Some(3.0),
+            }],
+            ..TensionProfile::default()
+        });
+        gaze.pick_look(
+            Some(&zero_weight),
+            "low",
+            &gesture,
+            &mut SeqRandom::constant(0.0),
+        );
+
+        assert!(gaze.cycle.is_none());
+        assert_eq!(gaze.look.followers.len(), 0);
+        assert_eq!(gaze.look.target, LookPose::FRONT);
+    }
+
+    #[test]
+    fn look_at_user_now_keeps_eyes_centred_when_returning_from_a_look_at_user_pose() {
+        let mut gaze = looking(r#","driver":"head","lookAtUser":true"#);
+        let mut bones = all_bones();
+        for _ in 0..60 {
+            frame(&mut gaze, &mut bones, None, FRAME);
+        }
+
+        gaze.look_at_user_now(None, "low", None);
+        for _ in 0..60 {
+            frame(&mut gaze, &mut bones, None, FRAME);
+            assert!(
+                bones.offsets[EYE].length() < 0.1,
+                "eye drifted to {}",
+                bones.offsets[EYE]
+            );
+        }
     }
 
     #[test]

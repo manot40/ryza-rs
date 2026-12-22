@@ -438,7 +438,8 @@ impl<S: RigSource> AvatarEngine<S> {
     /// timing for the current emotion and attitude. Without a loaded character they are only
     /// remembered.
     fn set_emotion(&mut self, emotion: &str, attitude: &str, immediate: bool) {
-        if EMOTIONS.contains(&emotion) {
+        let emotion_changed = EMOTIONS.contains(&emotion) && self.emotion != emotion;
+        if emotion_changed {
             emotion.clone_into(&mut self.emotion);
         }
         if ATTITUDES.contains(&attitude) {
@@ -467,6 +468,9 @@ impl<S: RigSource> AvatarEngine<S> {
         }
         if let Some(idle) = current_idle {
             motion.sync_additives(&idle, SyncMode::Keep, state, &ctx, rng);
+        }
+        if emotion_changed {
+            self.gaze.clear_cycle();
         }
         self.gaze.pick_look(ctx.profile, t_band, gesture, rng);
         self.blinking
@@ -920,6 +924,9 @@ impl<S: RigSource> AvatarEngine<S> {
         };
         let pc = self.gesture.as_ref().map(|g| &g.project_config);
         self.tension = step_tension(self.tension, target, tension_rate(pc, band), dt);
+        if self.band() != self.face_band {
+            self.refresh_band();
+        }
 
         if self.motion.tick_idle(dt) && self.stage.avatar.is_some() {
             self.reroll_idle();

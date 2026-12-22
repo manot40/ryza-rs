@@ -754,8 +754,14 @@ fn talking_refreshes_the_face_for_the_strong_band() {
     );
 
     engine.set_talking(true);
-
     assert_eq!(engine.face_band, "strong");
+
+    engine.set_talking(false);
+    // Tension decays from 1.0 past 0.66; the face must relax back to the normal band.
+    for _ in 0..180 {
+        engine.step(1.0 / 60.0);
+    }
+    assert_eq!(engine.face_band, "normal");
 }
 
 #[test]
