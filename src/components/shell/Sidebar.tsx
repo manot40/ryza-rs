@@ -1,5 +1,5 @@
-// One overlay navigation sidebar for every width: every view, then the
-// Inventory and Language quick sheets. `setView`/`openSheet` close it.
+// One overlay navigation sidebar for every width, listing every view.
+// `setView` closes it.
 import { cn } from 'cn';
 import { Scroll, Text } from 'nsh';
 import { t } from '../../i18n';

@@ -25,7 +25,7 @@ import { t } from '../../i18n';
 import { DEFAULT_TYPE_MS } from '../../loop/typewriter';
 import { talkLoop, type LiveTurn, type TalkLoop, type TurnFailure } from '../../loop/talk-loop';
 import { config, session } from '../../state/game-loop';
-import { chatLogOpen, openSheet, setView, showOverlay } from '../../state/views';
+import { chatLogOpen, setView, showOverlay } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, DURATION, Icon, LINE_REVEAL, TextField, type IconName } from '../../ui';
 import { HUD_GLASS, HUD_VIGNETTE } from '../shell/hud';
@@ -352,12 +352,6 @@ export function DialogueBox(props: DialogueBoxProps) {
               icon="history"
               label={t('talk.chat_log')}
               onPress={() => chatLogOpen.set(true)}
-            />
-            <HeaderButton
-              testID="sidebar-lang"
-              icon="languages"
-              label={t('drawer.language')}
-              onPress={() => openSheet('lang')}
             />
           </View>
         </View>

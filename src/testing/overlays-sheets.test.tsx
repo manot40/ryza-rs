@@ -52,7 +52,6 @@ test('every quick sheet opens with its content and closes cleanly', async () => 
     ['probe-open-status', 'sheet-status'],
     ['probe-open-inv', 'sheet-inventory'],
     ['probe-open-npc', 'sheet-npc'],
-    ['probe-open-lang', 'sheet-language'],
   ] as const;
   for (const [trigger, sheetID] of sheets) {
     await openSheetFromProbe(app, trigger, sheetID);
@@ -113,18 +112,6 @@ test("the guests sheet names its stage and lists or explains today's guests", as
   await app.waitFor('id:npc-stage');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('Guests in')), { timeout: 8000 });
   await closeSheet(app, 'sheet-npc');
-});
-
-test('the language sheet switches the UI language and persists the voice language', async () => {
-  const app = await openHarness('language');
-  await openSheetFromProbe(app, 'probe-open-lang', 'sheet-language');
-  await app.press('id:lang-sheet-ui-id');
-  await app.waitUntil(() => shellOf(app).lang === 'id', { timeout: 8000 });
-  await app.press('id:lang-sheet-voice-ja');
-  await app.waitUntil(() => configOf(app).voiceLang === 'ja', { timeout: 8000 });
-  expect(shellOf(app).lang).toBe('id');
-  await app.press('id:lang-sheet-ui-en');
-  await app.waitUntil(() => shellOf(app).lang === 'en', { timeout: 8000 });
 });
 
 test('title, prologue and onboarding flow saves the profile and finishes onboarding', async () => {
