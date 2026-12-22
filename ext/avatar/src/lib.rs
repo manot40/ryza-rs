@@ -27,21 +27,16 @@ pub use platform::{
     AvatarGpuRenderer, FrameMailbox, FramePacer, PointerInput, PointerTracker, StageCommand,
     StageEvent, StageMsg, StageProps, StageSize, send_to_stage,
 };
-pub use renderer::rim::{RIM_TEXTURE_FORMAT, RimPass, RimUniforms, rim_color_rgb, rim_target_size};
+pub use renderer::rim::{RIM_TEXTURE_FORMAT, RimPass, RimUniforms, rim_target_size};
 pub use renderer::spine_pass::{
-    BatchError, MeshInput, RigLayer, SpineBatch, SpineBatcher, SpineBlendMode, SpinePass,
-    SpineVertex, view_projection, view_projection_for,
+    BatchError, MeshInput, RigLayer, SpineBatch, SpineBatcher, SpinePass, SpineVertex,
+    view_projection,
 };
 pub use renderer::texture::{
-    ATLAS_TEXTURE_FORMAT, AtlasTextureSlot, AtlasTextureUploader, CpuTexture, MAX_ATLAS_DIM,
-    TextureError, apply_max_dim, atlas_bind_group_layout, atlas_sampler, check_atlas_dims,
-    decode_png_premultiplied, decode_png_straight_rgba8, downsample_2x2_premultiplied,
-    png_dimensions, premultiply_rgba_in_place,
+    ATLAS_TEXTURE_FORMAT, AtlasTextureUploader, CpuTexture, MAX_ATLAS_DIM, TextureError,
+    check_atlas_dims, decode_png_premultiplied, png_dimensions,
 };
-pub use renderer::{
-    AvatarRenderer, FrameParams, FrameReport, FrameSnapshot, GpuContext, RendererConfig,
-    RendererError, SCENE_BACKGROUND_RGB, SCENE_CLEAR_COLOR,
-};
+pub use renderer::{AvatarRenderer, FrameSnapshot, RendererConfig, SCENE_CLEAR_COLOR};
 pub use spine_rig::{
     DualRigStage, RigTexturePage, SCENE_CHARA_ROOT_BONE, SCENE_MID_BONE, SpineRig, SpineRigError,
     VariantSwapResult,

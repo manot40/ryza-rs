@@ -4,8 +4,8 @@
 //! then queues `eyeOpen` back (held shut for `closed` mode), and schedules the next blink
 //! from the mode's interval ± jitter.
 
-use super::{AnimationTracks, EntryParams, RandomSource, weighted};
-use crate::types::{BlinkMode, EyeModeEntry, TensionProfile, positive_or};
+use super::{AnimationTracks, EntryParams, RandomSource, random_range, weighted};
+use crate::types::{BlinkMode, TensionProfile, positive_or};
 
 /// Spine track that carries the eyelid clips.
 pub const BLINK_TRACK: usize = 2;
@@ -23,12 +23,51 @@ pub struct BlinkInputs<'a> {
     pub profile: Option<&'a TensionProfile>,
 }
 
+/// One rolled blink.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Blink {
+    mode: BlinkMode,
+    /// Seconds until the next blink.
+    gap: f32,
+    /// Seconds the eyes stay shut.
+    shut: f32,
+}
+
+/// Rolls a blink from the profile's weighted modes (legacy `nextBlinkGap`).
+fn roll_blink(profile: Option<&TensionProfile>, rng: &mut impl RandomSource) -> Blink {
+    let candidates: Vec<_> = profile
+        .map_or(&[][..], TensionProfile::eye_mode_entries)
+        .iter()
+        .filter(|e| e.weight.is_some_and(|w| w > 0.0) && e.mode != BlinkMode::Other)
+        .collect();
+    let Some(pick) = weighted(&candidates, |e| e.weight.unwrap_or(0.0), rng) else {
+        return Blink {
+            mode: BlinkMode::Blink,
+            gap: random_range(2.4, 5.6, rng),
+            shut: 0.0,
+        };
+    };
+    let (interval, jitter, scale, shut) = match pick.mode {
+        BlinkMode::BlinkFast => (1.4, 0.0, 0.55, 0.0),
+        BlinkMode::Closed => (5.5, 1.5, 1.0, positive_or(pick.duration_seconds, 1.5)),
+        BlinkMode::Blink | BlinkMode::Other => (3.0, 0.0, 1.0, 0.0),
+    };
+    let interval = positive_or(pick.interval_seconds, interval);
+    let jitter = positive_or(pick.jitter_seconds, jitter);
+    let gap = (interval + random_range(-1.0, 1.0, rng) * jitter) * scale;
+    Blink {
+        mode: pick.mode,
+        gap: gap.max(0.45),
+        shut,
+    }
+}
+
 /// Blink timer and closed-eye hold state.
 #[derive(Debug, Clone, Default)]
 pub struct BlinkingController {
-    blink_timer: f32,
-    mode: BlinkMode,
-    closed_duration: f32,
+    /// Seconds until the next blink attempt.
+    timer: f32,
+    /// Remaining closed-eye seconds; blinks are suppressed while positive.
     closed_hold: f32,
 }
 
@@ -44,137 +83,46 @@ impl BlinkingController {
         *self = Self::default();
     }
 
-    /// Seconds until the next blink attempt.
-    #[must_use]
-    pub fn blink_timer(&self) -> f32 {
-        self.blink_timer
-    }
-
-    /// Mode chosen for the most recent blink.
-    #[must_use]
-    pub fn mode(&self) -> BlinkMode {
-        self.mode
-    }
-
-    /// Remaining closed-eye hold seconds (blinks are suppressed while positive).
-    #[must_use]
-    pub fn closed_hold(&self) -> f32 {
-        self.closed_hold
-    }
-
-    /// Picks the next blink mode and returns the gap in seconds (legacy `nextBlinkGap`).
-    pub fn next_blink_gap(
-        &mut self,
-        profile: Option<&TensionProfile>,
-        rng: &mut impl RandomSource,
-    ) -> f32 {
-        let entries = profile.map_or(&[][..], TensionProfile::eye_mode_entries);
-        let candidates: Vec<&EyeModeEntry> = entries
-            .iter()
-            .filter(|e| {
-                e.weight.unwrap_or(0.0) > 0.0
-                    && matches!(
-                        e.mode,
-                        BlinkMode::Blink | BlinkMode::BlinkFast | BlinkMode::Closed
-                    )
-            })
-            .collect();
-        let pick = weighted(&candidates, |e| e.weight.unwrap_or(0.0), rng).copied();
-
-        self.mode = pick.map_or(BlinkMode::Blink, |p| p.mode);
-        self.closed_duration = match pick {
-            Some(p) if p.mode == BlinkMode::Closed => positive_or(p.duration_seconds, 1.5),
-            _ => 0.0,
-        };
-
-        let Some(pick) = pick else {
-            return 2.4 + rng.next_f32() * 3.2;
-        };
-
-        let interval = positive_or(
-            pick.interval_seconds,
-            match pick.mode {
-                BlinkMode::BlinkFast => 1.4,
-                BlinkMode::Closed => 5.5,
-                _ => 3.0,
-            },
-        );
-        let jitter = positive_or(
-            pick.jitter_seconds,
-            if pick.mode == BlinkMode::Closed {
-                1.5
-            } else {
-                0.0
-            },
-        );
-        let mut gap = interval + (rng.next_f32() * 2.0 - 1.0) * jitter;
-        if pick.mode == BlinkMode::BlinkFast {
-            gap *= 0.55;
-        }
-        gap.max(0.45)
+    /// Restarts the wait for the next blink from `profile`, so an emotion change does not
+    /// blink by itself.
+    pub fn reschedule(&mut self, profile: Option<&TensionProfile>, rng: &mut impl RandomSource) {
+        self.timer = roll_blink(profile, rng).gap;
     }
 
     /// Advances timers and, when due, queues a blink on [`BLINK_TRACK`].
     ///
-    /// `tracks` is `None` while the avatar is not ready. Blinks are skipped while a one-shot
-    /// is busy, while a closed-eye hold is active, or when either eye clip is missing.
+    /// Blinks wait while a one-shot is busy, while the eyes are held shut, or while either
+    /// eye clip is missing.
     pub fn update<T: AnimationTracks + ?Sized>(
         &mut self,
         dt: f32,
-        tracks: Option<&mut T>,
+        tracks: &mut T,
         inputs: &BlinkInputs<'_>,
         rng: &mut impl RandomSource,
     ) {
-        let BlinkInputs {
-            eye_open,
-            eye_closed,
-            one_shot_busy,
-            profile,
-        } = *inputs;
         if self.closed_hold > 0.0 {
             self.closed_hold -= dt;
         }
-        self.blink_timer -= dt;
-
-        let (Some(tracks), Some(eye_open), Some(eye_closed)) = (
-            tracks,
-            eye_open.filter(|s| !s.is_empty()),
-            eye_closed.filter(|s| !s.is_empty()),
-        ) else {
+        self.timer -= dt;
+        let (Some(eye_open), Some(eye_closed)) = (inputs.eye_open, inputs.eye_closed) else {
             return;
         };
-        if self.blink_timer > 0.0 || one_shot_busy || self.closed_hold > 0.0 {
+        if self.timer > 0.0 || self.closed_hold > 0.0 || inputs.one_shot_busy {
             return;
         }
 
-        self.blink_timer = self.next_blink_gap(profile, rng);
-        let fast = self.mode == BlinkMode::BlinkFast;
-        tracks.set_animation(
-            BLINK_TRACK,
-            eye_closed,
-            false,
-            EntryParams::mix(if fast { 0.03 } else { 0.04 }),
-        );
-
-        let shut = if self.mode == BlinkMode::Closed {
-            if self.closed_duration > 0.0 {
-                self.closed_duration
-            } else {
-                1.5
-            }
+        let Blink { mode, gap, shut } = roll_blink(inputs.profile, rng);
+        self.timer = gap;
+        let (close_mix, open_mix) = if mode == BlinkMode::BlinkFast {
+            (0.03, 0.06)
         } else {
-            0.0
+            (0.04, 0.08)
         };
-        let back_mix = if fast { 0.06 } else { 0.08 };
-        tracks.add_animation(
-            BLINK_TRACK,
-            eye_open,
-            true,
-            shut,
-            EntryParams::mix(back_mix),
-        );
+        let (close, open) = (EntryParams::mix(close_mix), EntryParams::mix(open_mix));
+        tracks.set_animation(BLINK_TRACK, eye_closed, false, close);
+        tracks.add_animation(BLINK_TRACK, eye_open, true, shut, open);
         if shut > 0.0 {
-            self.closed_hold = shut + back_mix;
+            self.closed_hold = shut + open_mix;
         }
     }
 }
@@ -183,7 +131,7 @@ impl BlinkingController {
 mod tests {
     use super::*;
     use crate::controllers::test_support::{FakeTracks, SeqRandom, TrackOp};
-    use crate::types::TensionGaze;
+    use crate::types::{EyeModeEntry, TensionGaze};
 
     fn profile(entries: Vec<EyeModeEntry>) -> TensionProfile {
         TensionProfile {
@@ -218,39 +166,60 @@ mod tests {
 
     #[test]
     fn gap_without_profile_uses_legacy_random_range() {
-        let mut blink = BlinkingController::new();
-        let gap = blink.next_blink_gap(None, &mut SeqRandom::constant(0.5));
-        assert!((gap - (2.4 + 0.5 * 3.2)).abs() < 1e-6, "gap {gap}");
-        assert_eq!(blink.mode(), BlinkMode::Blink);
+        let blink = roll_blink(None, &mut SeqRandom::constant(0.5));
+        assert!((blink.gap - (2.4 + 0.5 * 3.2)).abs() < 1e-6, "{blink:?}");
+        assert_eq!(blink.mode, BlinkMode::Blink);
     }
 
     #[test]
     fn gap_for_blink_fast_scales_default_interval() {
-        let mut blink = BlinkingController::new();
         let p = profile(vec![entry(BlinkMode::BlinkFast, 1.0)]);
-        let gap = blink.next_blink_gap(Some(&p), &mut SeqRandom::constant(0.5));
-        assert!((gap - 1.4 * 0.55).abs() < 1e-6, "gap {gap}");
+        let blink = roll_blink(Some(&p), &mut SeqRandom::constant(0.5));
+        assert!((blink.gap - 1.4 * 0.55).abs() < 1e-6, "{blink:?}");
     }
 
     #[test]
     fn gap_never_drops_below_floor() {
-        let mut blink = BlinkingController::new();
         let mut e = entry(BlinkMode::Blink, 1.0);
         e.interval_seconds = Some(0.1);
-        let gap = blink.next_blink_gap(Some(&profile(vec![e])), &mut SeqRandom::constant(0.5));
-        assert_eq!(gap, 0.45);
+        let blink = roll_blink(Some(&profile(vec![e])), &mut SeqRandom::constant(0.5));
+        assert_eq!(blink.gap, 0.45);
     }
 
     #[test]
     fn unknown_and_zero_weight_modes_are_never_picked() {
-        let mut blink = BlinkingController::new();
         let p = profile(vec![
             entry(BlinkMode::Other, 5.0),
             entry(BlinkMode::Closed, 0.0),
             entry(BlinkMode::BlinkFast, 1.0),
         ]);
-        blink.next_blink_gap(Some(&p), &mut SeqRandom::constant(0.99));
-        assert_eq!(blink.mode(), BlinkMode::BlinkFast);
+        let blink = roll_blink(Some(&p), &mut SeqRandom::constant(0.99));
+        assert_eq!(blink.mode, BlinkMode::BlinkFast);
+    }
+
+    #[test]
+    fn reschedule_delays_the_next_blink() {
+        let mut blink = BlinkingController::new();
+        let mut tracks = eyes();
+        let mut rng = SeqRandom::constant(0.5);
+        blink.reschedule(None, &mut rng);
+        blink.update(3.9, &mut tracks, &inputs(None, false), &mut rng);
+        assert_eq!(tracks.ops, Vec::new());
+        blink.update(0.2, &mut tracks, &inputs(None, false), &mut rng);
+        assert_eq!(tracks.ops.len(), 2, "{:?}", tracks.ops);
+    }
+
+    #[test]
+    fn reschedule_keeps_closed_eyes_shut() {
+        let mut blink = BlinkingController {
+            timer: 0.0,
+            closed_hold: 9.0,
+        };
+        let mut tracks = eyes();
+        let mut rng = SeqRandom::constant(0.5);
+        blink.reschedule(None, &mut rng);
+        blink.update(5.0, &mut tracks, &inputs(None, false), &mut rng);
+        assert_eq!(tracks.ops, Vec::new());
     }
 
     #[test]
@@ -259,7 +228,7 @@ mod tests {
         let mut tracks = eyes();
         blink.update(
             0.016,
-            Some(&mut tracks),
+            &mut tracks,
             &inputs(None, false),
             &mut SeqRandom::constant(0.5),
         );
@@ -291,14 +260,14 @@ mod tests {
         closed.duration_seconds = Some(2.0);
         let p = profile(vec![closed]);
         let mut rng = SeqRandom::constant(0.5);
-        blink.update(0.016, Some(&mut tracks), &inputs(Some(&p), false), &mut rng);
+        blink.update(0.016, &mut tracks, &inputs(Some(&p), false), &mut rng);
         assert!(matches!(tracks.ops[1], TrackOp::Add { delay, .. } if (delay - 2.0).abs() < 1e-6));
-        assert!((blink.closed_hold() - 2.08).abs() < 1e-6);
+        assert!((blink.closed_hold - 2.08).abs() < 1e-6);
 
         // Force the timer due; the hold must still suppress a new blink.
-        blink.blink_timer = 0.0;
+        blink.timer = 0.0;
         tracks.ops.clear();
-        blink.update(0.5, Some(&mut tracks), &inputs(Some(&p), false), &mut rng);
+        blink.update(0.5, &mut tracks, &inputs(Some(&p), false), &mut rng);
         assert_eq!(tracks.ops, Vec::new(), "ops: {:?}", tracks.ops);
     }
 
@@ -308,7 +277,7 @@ mod tests {
         let mut tracks = eyes();
         blink.update(
             0.016,
-            Some(&mut tracks),
+            &mut tracks,
             &inputs(None, true),
             &mut SeqRandom::constant(0.5),
         );
@@ -323,14 +292,9 @@ mod tests {
             eye_open: None,
             ..inputs(None, false)
         };
-        blink.update(
-            0.25,
-            Some(&mut tracks),
-            &no_open,
-            &mut SeqRandom::constant(0.5),
-        );
+        blink.update(0.25, &mut tracks, &no_open, &mut SeqRandom::constant(0.5));
         assert_eq!(tracks.ops, Vec::new());
-        assert_eq!(blink.blink_timer(), -0.25);
+        assert_eq!(blink.timer, -0.25);
     }
 
     #[test]
@@ -340,7 +304,7 @@ mod tests {
             let mut tracks = eyes();
             let mut rng = SeqRandom::new(&[0.2, 0.7, 0.4, 0.9]);
             for _ in 0..frames {
-                blink.update(1.0 / hz, Some(&mut tracks), &inputs(None, false), &mut rng);
+                blink.update(1.0 / hz, &mut tracks, &inputs(None, false), &mut rng);
             }
             tracks.ops.len() / 2
         };

@@ -39,6 +39,8 @@ export interface AvatarStageNativeProps {
   interactive?: boolean;
   /** Hide the character: no avatar draw, rim, or taps. */
   hidden?: boolean;
+  /** ASMR mode: softer expressions and a close-up camera. */
+  asmr?: boolean;
 }
 
 /** Body zone of a tap (`BB_head`, `BB_breast`, `BB_weast`, `BB_arm_L`, `BB_arm_R`, `BB_body`). */
@@ -77,6 +79,7 @@ const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatar
     'lowRamTextureCap',
     'interactive',
     'hidden',
+    'asmr',
   ],
   events: ['ready', 'tapZone', 'variantMiss', 'error'],
 });

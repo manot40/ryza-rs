@@ -1,47 +1,47 @@
 //! `AvatarEngine`: the platform-independent core of `"ryza.avatarStage"`.
 //!
 //! Ports the orchestration of `legacy/src/lib/avatar/engine/avatar-engine.ts`: it owns the
-//! dual-rig stage, every procedural controller, hit-testing, and the multi-pass renderer;
-//! diffs [`StageProps`] so unchanged props never reload rigs or textures; runs commands; and
-//! queues [`StageEvent`]s for the OS glue to emit. It never touches an OS API, so it runs on
-//! the stage's render thread on every platform (and headless in tests).
+//! dual-rig stage, every procedural controller, and hit-testing; diffs [`StageProps`] so unchanged props never reload rigs or textures; runs commands;
+//! queues [`StageEvent`]s for the OS glue to emit; and batches each frame into a
+//! [`FrameSnapshot`] for the renderer. It never touches an OS API, so it runs on the stage's
+//! engine thread on every platform (and headless in tests).
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+mod source;
 
 use glam::Vec2;
 use rusty_spine::draw::CombinedDrawBuffer;
 use rusty_spine::{Physics, Skeleton};
-use serde::Deserialize;
-use shared::{AssetError, AssetStore, AtlasVariant, LipSyncBus, LipSyncLevel, TimeOfDay};
-use thiserror::Error;
+use shared::{AtlasVariant, LipSyncBus, LipSyncLevel, TimeOfDay};
 
 use crate::controllers::blinking::{BLINK_TRACK, BlinkInputs, BlinkingController};
 use crate::controllers::camera::{
-    CoverRect, PLAYER_ZOOM_STEP, POSTURE_SITTING, PlacementInput, PlayerCamera, cover_for,
-    get_cam_params, head_target_fraction, outfit_of, place_character, posture_of_skin_id,
+    Bounds, PLAYER_ZOOM_STEP, POSTURE_SITTING, PanLimits, Placement, PlacementInput, PlayerCamera,
+    character_bounds, cover_for, get_cam_params, head_target_fraction, place_character,
+    posture_of_skin_id, screen_to_world,
 };
-use crate::controllers::distance_mix::calc_overlay_mix;
+use crate::controllers::effects::{EffectsController, FxContext, hide_fx_slots};
 use crate::controllers::gaze::GazeController;
 use crate::controllers::lipsync::{LipSyncController, MOUTH_TRACK};
 use crate::controllers::motion::{
-    ATTITUDES, EMOTIONS, IDLE_TRACK, IdleContext, IdleReroll, MotionContext, MotionController,
-    ONE_SHOT_TRACK, POKE_TRACK, SyncFlags, anim_time_scale, intensity_band, one_shot,
-    poke_unmute_ready, sitting_from_posture, step_tension, tension_band, tension_rate,
+    ATTITUDES, EMOTIONS, IDLE_TRACK, MotionContext, MotionController, ONE_SHOT_TRACK, POKE_TRACK,
+    SyncMode, intensity_band, one_shot, play_one_shot, poke_unmute_ready, sitting_from_posture,
+    step_tension, tension_band, tension_rate,
 };
 use crate::controllers::{
-    AnimationTracks, EntryParams, SplitMix64, clamp_frame_dt, is_track_busy, pick_anim,
+    AnimationTracks, EntryParams, SplitMix64, clamp_frame_dt, is_track_busy, pick_anim, weighted,
 };
-use crate::crfstore::{CrfError, CrfStore};
 use crate::hit_test::HitTester;
 use crate::platform::{PointerAction, StageCommand, StageEvent, StageProps};
+use crate::renderer::FrameSnapshot;
 use crate::renderer::spine_pass::{RigLayer, view_projection};
 use crate::renderer::texture::AtlasTextureUploader;
-use crate::renderer::{AvatarRenderer, FrameParams, FrameSnapshot, GpuContext, RendererConfig};
-use crate::spine_rig::{DualRigStage, SpineRig, SpineRigError, VariantSwapResult};
+use crate::spine_rig::{DualRigStage, SpineRig, VariantSwapResult};
 use crate::types::{
-    CameraView, GestureData, HitZone, PostureCameraCatalog, SceneConfigData, SkinEntry,
+    CamParams, CameraView, EmotionProfile, GestureData, HitZone, PostureCameraCatalog,
+    SceneConfigBody, nonzero_or,
 };
+
+pub use source::{AssetRigSource, EngineError, LoadedScene, RigSource};
 
 /// Fallback mouth scrub clip (legacy `FALLBACK_LIP`).
 pub const FALLBACK_LIP: &str = "facial_mouth_002_scrub_02";
@@ -53,274 +53,8 @@ pub const WIND_PREFIX: &str = "effect_wind";
 pub const TALK_THRESHOLD: f32 = 0.01;
 /// Seconds the character keeps "talking" after the voice falls silent (gaps between words).
 pub const TALK_HOLD: f32 = 0.35;
-
-/// Errors while loading stage content.
-#[derive(Debug, Error)]
-pub enum EngineError {
-    /// Reading an asset failed.
-    #[error(transparent)]
-    Asset(#[from] AssetError),
-    /// A rig failed to load.
-    #[error(transparent)]
-    Rig(#[from] SpineRigError),
-    /// The `.crf` store failed.
-    #[error(transparent)]
-    Crf(#[from] CrfError),
-    /// An index or config file was not valid JSON.
-    #[error("invalid {what}: {source}")]
-    Json {
-        /// Which file.
-        what: &'static str,
-        /// Parse error.
-        #[source]
-        source: serde_json::Error,
-    },
-    /// No bundled or imported skin matches.
-    #[error("no Spine skin for {0:?}")]
-    UnknownSkin(String),
-    /// No scene matches the stage id.
-    #[error("no scene for stage {0:?}")]
-    UnknownScene(String),
-}
-
-/// A loaded background scene and its config (`light`, constraint overrides).
-pub struct LoadedScene {
-    /// The scene rig.
-    pub rig: SpineRig,
-    /// `<scene>.json`, when present and valid.
-    pub config: Option<SceneConfigData>,
-}
-
-/// Where the engine's rigs come from. Implementations must not keep GPU state; textures
-/// are uploaded through the `uploader` the engine passes (`None` when headless).
-pub trait RigSource: Send + 'static {
-    /// Loads the background scene for stage `scene_key` at `tod`.
-    ///
-    /// # Errors
-    ///
-    /// [`EngineError`] when the stage is unknown or its files fail to load.
-    fn load_scene(
-        &mut self,
-        scene_key: &str,
-        tod: TimeOfDay,
-        uploader: Option<&AtlasTextureUploader>,
-    ) -> Result<LoadedScene, EngineError>;
-
-    /// Loads skin `skin_id` (bundled or an imported `.crf`).
-    ///
-    /// # Errors
-    ///
-    /// [`EngineError`] when the skin is unknown or its files fail to load.
-    fn load_skin(
-        &mut self,
-        skin_id: &str,
-        uploader: Option<&AtlasTextureUploader>,
-    ) -> Result<SpineRig, EngineError>;
-
-    /// Posture camera framing (`data/posture_camera.json`), if available.
-    fn posture_camera(&mut self) -> Option<PostureCameraCatalog> {
-        None
-    }
-
-    /// Applies a runtime atlas max-dimension cap (`Some(2048)` when enabled, `None` to fall
-    /// back to the platform default). Returns `true` when the effective cap changed.
-    fn set_max_dim(&mut self, _max_dim: Option<u32>) -> bool {
-        false
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct SceneArtifact {
-    skel: String,
-    atlas: String,
-    #[serde(default)]
-    config: Option<String>,
-}
-
-type SceneIndex = HashMap<String, BTreeMap<String, SceneArtifact>>;
-
-/// Index paths are web URLs (`assets/spine/...`); the store is rooted at `assets/`.
-fn asset_rel(path: &str) -> &str {
-    let path = path.trim_start_matches('/');
-    path.strip_prefix("assets/").unwrap_or(path)
-}
-
-/// [`RigSource`] over the bundled asset pack (`_index/skins.json`, `_index/scenes.json`,
-/// `_index/stage_background_map.json`) plus user-imported `.crf` outfits.
-pub struct AssetRigSource {
-    store: Arc<dyn AssetStore>,
-    crfs: Option<CrfStore>,
-    default_max_dim: Option<u32>,
-    max_dim: Option<u32>,
-    skins: Option<Vec<SkinEntry>>,
-    scenes: Option<SceneIndex>,
-    stage_map: Option<HashMap<String, String>>,
-}
-
-impl std::fmt::Debug for AssetRigSource {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AssetRigSource")
-            .field("crfs", &self.crfs)
-            .field("default_max_dim", &self.default_max_dim)
-            .field("max_dim", &self.max_dim)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AssetRigSource {
-    /// A source reading `store`, with imported outfits from `crfs`. `max_dim` sets the
-    /// platform-default atlas cap (`Some(2048)` on low-RAM Android); runtime overrides via
-    /// [`RigSource::set_max_dim`] can tighten it further without lifting a platform cap.
-    #[must_use]
-    pub fn new(store: Arc<dyn AssetStore>, crfs: Option<CrfStore>, max_dim: Option<u32>) -> Self {
-        Self {
-            store,
-            crfs,
-            default_max_dim: max_dim,
-            max_dim,
-            skins: None,
-            scenes: None,
-            stage_map: None,
-        }
-    }
-
-    /// The currently active atlas max-dimension cap.
-    #[must_use]
-    pub fn max_dim(&self) -> Option<u32> {
-        self.max_dim
-    }
-
-    fn read_json<T: for<'de> Deserialize<'de>>(
-        &self,
-        rel: &str,
-        what: &'static str,
-    ) -> Result<T, EngineError> {
-        let bytes = self.store.read(rel)?;
-        serde_json::from_slice(&bytes).map_err(|source| EngineError::Json { what, source })
-    }
-
-    fn skins(&mut self) -> Result<&[SkinEntry], EngineError> {
-        if self.skins.is_none() {
-            self.skins = Some(self.read_json("_index/skins.json", "skins index")?);
-        }
-        Ok(self.skins.as_deref().unwrap_or_default())
-    }
-
-    fn resolve_skin(&mut self, skin_id: &str) -> Result<SkinEntry, EngineError> {
-        let skins = self.skins()?;
-        let usable = |s: &&SkinEntry| s.has_spine && s.skel.is_some() && s.atlas.is_some();
-        let outfit = outfit_of(skin_id);
-        let default_outfit = outfit_of("");
-        // Exact id first (props carry the posture suffix), then legacy `resolveSkel` order.
-        let order = [
-            skin_id.to_owned(),
-            format!("{outfit}_99"),
-            format!("{outfit}_01"),
-            format!("{default_outfit}_99"),
-            format!("{default_outfit}_01"),
-        ];
-        order
-            .iter()
-            .find_map(|id| skins.iter().filter(usable).find(|s| &s.id == id))
-            .or_else(|| skins.iter().find(usable))
-            .cloned()
-            .ok_or_else(|| EngineError::UnknownSkin(skin_id.to_owned()))
-    }
-}
-
-impl RigSource for AssetRigSource {
-    fn load_scene(
-        &mut self,
-        scene_key: &str,
-        tod: TimeOfDay,
-        uploader: Option<&AtlasTextureUploader>,
-    ) -> Result<LoadedScene, EngineError> {
-        if self.scenes.is_none() {
-            self.scenes = Some(self.read_json("_index/scenes.json", "scenes index")?);
-        }
-        if self.stage_map.is_none() {
-            // Optional, like legacy (`r.ok ? r.json() : {}`).
-            self.stage_map = Some(
-                self.read_json("_index/stage_background_map.json", "stage map")
-                    .unwrap_or_default(),
-            );
-        }
-        let background = self
-            .stage_map
-            .as_ref()
-            .and_then(|m| m.get(scene_key))
-            .map_or(scene_key, String::as_str);
-        let artifact = self
-            .scenes
-            .as_ref()
-            .and_then(|s| s.get(background).or_else(|| s.get(scene_key)))
-            .and_then(|by_tod| by_tod.get(tod.code()).or_else(|| by_tod.values().next()))
-            .cloned()
-            .ok_or_else(|| EngineError::UnknownScene(scene_key.to_owned()))?;
-        let rig = SpineRig::load_from_store(
-            Arc::clone(&self.store),
-            asset_rel(&artifact.skel),
-            asset_rel(&artifact.atlas),
-            None,
-            uploader,
-            self.max_dim,
-        )?;
-        // A missing or broken config only disables rim/overrides (legacy `.catch(() => null)`).
-        let config = artifact
-            .config
-            .as_deref()
-            .and_then(|rel| self.read_json(asset_rel(rel), "scene config").ok());
-        Ok(LoadedScene { rig, config })
-    }
-
-    fn load_skin(
-        &mut self,
-        skin_id: &str,
-        uploader: Option<&AtlasTextureUploader>,
-    ) -> Result<SpineRig, EngineError> {
-        if let Some(crfs) = &self.crfs
-            && let Some(record) = crfs.get(skin_id)?
-        {
-            return Ok(SpineRig::load_from_files(
-                record.files,
-                uploader,
-                self.max_dim,
-            )?);
-        }
-        let entry = self.resolve_skin(skin_id)?;
-        let (Some(skel), Some(atlas)) = (entry.skel.as_deref(), entry.atlas.as_deref()) else {
-            return Err(EngineError::UnknownSkin(skin_id.to_owned()));
-        };
-        Ok(SpineRig::load_from_store(
-            Arc::clone(&self.store),
-            asset_rel(skel),
-            asset_rel(atlas),
-            entry.gesture.as_deref().map(asset_rel),
-            uploader,
-            self.max_dim,
-        )?)
-    }
-
-    fn posture_camera(&mut self) -> Option<PostureCameraCatalog> {
-        self.read_json("data/posture_camera.json", "posture camera")
-            .map_err(|err| tracing::debug!(%err, "posture camera unavailable"))
-            .ok()
-    }
-
-    fn set_max_dim(&mut self, max_dim: Option<u32>) -> bool {
-        let effective = match (self.default_max_dim, max_dim) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        if self.max_dim == effective {
-            return false;
-        }
-        self.max_dim = effective;
-        true
-    }
-}
+/// Eyebrow expression track.
+const BROW_TRACK: usize = 3;
 
 /// Derives "talking" from the shared Voice bus: on above [`TALK_THRESHOLD`] (or while a
 /// recorded envelope plays), off after [`TALK_HOLD`] seconds of silence.
@@ -345,23 +79,18 @@ impl TalkDetector {
 }
 
 /// The shared `"ryza.avatarStage"` engine (see the module docs).
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent legacy engine flags (talking, poke mouth hold, parked avatar, load bookkeeping)"
-)]
 pub struct AvatarEngine<S: RigSource> {
     source: S,
     uploader: Option<AtlasTextureUploader>,
-    renderer: Option<AvatarRenderer>,
     stage: DualRigStage,
     draw_buffer: CombinedDrawBuffer,
     applied: Option<StageProps>,
-    awaiting_ready: bool,
     events: Vec<StageEvent>,
     bus: LipSyncBus,
     rng: SplitMix64,
 
     blinking: BlinkingController,
+    effects: EffectsController,
     gaze: GazeController,
     lipsync: LipSyncController,
     motion: MotionController,
@@ -370,16 +99,15 @@ pub struct AvatarEngine<S: RigSource> {
     talk: TalkDetector,
 
     gesture: Option<GestureData>,
-    scene_config: Option<SceneConfigData>,
+    scene_config: SceneConfigBody,
     posture_cam: Option<PostureCameraCatalog>,
-    posture_loaded: bool,
-    cover: Option<CoverRect>,
+    cover: Option<Bounds>,
     css: [f32; 2],
     view: Option<CameraView>,
     view_auth: Option<CameraView>,
     head_local: Option<f32>,
-    skel_hash: String,
-    sitting_id: &'static str,
+    /// Skeleton-local bounds of the character, which bound the player pan.
+    character: Option<Bounds>,
 
     emotion: String,
     attitude: String,
@@ -388,6 +116,8 @@ pub struct AvatarEngine<S: RigSource> {
     eye_open: Option<String>,
     eye_closed: Option<String>,
     mouth_idle: Option<String>,
+    /// Intensity band the current face was picked for.
+    face_band: &'static str,
     poke_mouth_hold: bool,
     /// The avatar skipped posing/physics while hidden; the next visible step resets physics.
     avatar_parked: bool,
@@ -405,39 +135,28 @@ impl<S: RigSource> std::fmt::Debug for AvatarEngine<S> {
 }
 
 impl<S: RigSource> AvatarEngine<S> {
-    /// An engine rendering with `gpu` into `config.target_format` views.
-    pub fn new(source: S, gpu: &GpuContext, config: RendererConfig) -> Self {
-        let uploader = AtlasTextureUploader::new(gpu.device.clone(), gpu.queue.clone());
-        let renderer = AvatarRenderer::new(&gpu.device, uploader.layout(), config);
-        let mut engine = Self::headless(source);
-        engine.uploader = Some(uploader);
-        engine.renderer = Some(renderer);
-        engine
-    }
-
     /// An engine that uploads atlas textures with `uploader` and produces [`FrameSnapshot`]s
-    /// for an external GPU renderer (`nsh-gpu`), without owning pipelines itself.
+    /// for the GPU thread.
     pub fn with_uploader(source: S, uploader: AtlasTextureUploader) -> Self {
         let mut engine = Self::headless(source);
         engine.uploader = Some(uploader);
         engine
     }
 
-    /// An engine without a GPU: rigs load without textures and [`Self::render`] records
-    /// nothing. Used by tests and tooling.
-    pub fn headless(source: S) -> Self {
+    /// An engine without a GPU: rigs load without textures.
+    pub fn headless(mut source: S) -> Self {
         Self {
+            posture_cam: source.posture_camera(),
             source,
             uploader: None,
-            renderer: None,
             stage: DualRigStage::new(),
             draw_buffer: CombinedDrawBuffer::new(),
             applied: None,
-            awaiting_ready: false,
             events: Vec::new(),
             bus: LipSyncBus::global().clone(),
             rng: SplitMix64::from_time(),
             blinking: BlinkingController::new(),
+            effects: EffectsController::new(),
             gaze: GazeController::new(),
             lipsync: LipSyncController::new(),
             motion: MotionController::new(),
@@ -445,16 +164,13 @@ impl<S: RigSource> AvatarEngine<S> {
             hit: HitTester::new(),
             talk: TalkDetector::default(),
             gesture: None,
-            scene_config: None,
-            posture_cam: None,
-            posture_loaded: false,
+            scene_config: SceneConfigBody::default(),
             cover: None,
             css: [0.0, 0.0],
             view: None,
             view_auth: None,
             head_local: None,
-            skel_hash: String::new(),
-            sitting_id: sitting_from_posture(POSTURE_SITTING),
+            character: None,
             emotion: EMOTIONS[0].to_owned(),
             attitude: ATTITUDES[0].to_owned(),
             tension: 0.0,
@@ -462,6 +178,7 @@ impl<S: RigSource> AvatarEngine<S> {
             eye_open: None,
             eye_closed: None,
             mouth_idle: None,
+            face_band: "",
             poke_mouth_hold: false,
             avatar_parked: false,
         }
@@ -523,62 +240,48 @@ impl<S: RigSource> AvatarEngine<S> {
     /// a new variant swaps textures in place, and expression props only re-pose.
     pub fn apply_props(&mut self, props: &StageProps) {
         let prev = self.applied.replace(props.clone());
-        let prev = prev.as_ref();
-        if self.posture_cam.is_none() && !self.posture_loaded {
-            self.posture_loaded = true;
-            self.posture_cam = self.source.posture_camera();
-        }
-
+        let changed = |differs: fn(&StageProps, &StageProps) -> bool| {
+            prev.as_ref().is_none_or(|prev| differs(prev, props))
+        };
         let cap_changed = self.source.set_max_dim(
             props
                 .low_ram_texture_cap
                 .then_some(crate::LOW_RAM_TEXTURE_CAP_DIM),
         );
         let scene_changed = cap_changed
-            || prev.is_none_or(|p| {
-                p.scene_key != props.scene_key || p.time_of_day != props.time_of_day
-            });
-        let skin_changed = cap_changed || prev.is_none_or(|p| p.skin_id != props.skin_id);
-        let mut failed = false;
+            || changed(|a, b| a.scene_key != b.scene_key || a.time_of_day != b.time_of_day);
+        let skin_changed = cap_changed || changed(|a, b| a.skin_id != b.skin_id);
+        let pose_changed = changed(|a, b| a.pose_type != b.pose_type);
+        let mut loaded = true;
         if scene_changed {
-            self.awaiting_ready = true;
-            failed |= !self.load_scene(props.scene_key.as_deref(), props.time_of_day);
+            loaded &= self.load_scene(props.scene_key.as_deref(), props.time_of_day);
         }
         if skin_changed {
-            self.awaiting_ready = true;
-            failed |= !self.load_skin(props.skin_id.as_deref());
+            loaded &= self.load_skin(props.skin_id.as_deref());
         }
-        if (skin_changed || prev.is_none_or(|p| p.atlas_variant != props.atlas_variant))
-            && self.stage.avatar.is_some()
-        {
+        if skin_changed || changed(|a, b| a.atlas_variant != b.atlas_variant) {
             self.apply_variant(props.atlas_variant);
         }
-        let pose_changed = prev.is_none_or(|p| p.pose_type != props.pose_type);
         if pose_changed || skin_changed {
             self.motion
                 .set_pose_type(props.pose_type.as_deref().unwrap_or(""));
-            if pose_changed && !skin_changed {
+            if !skin_changed {
                 self.reroll_idle();
             }
         }
-        let expression_changed =
-            prev.is_none_or(|p| p.emotion != props.emotion || p.attitude != props.attitude);
-        if (expression_changed || skin_changed) && self.stage.avatar.is_some() {
+        if skin_changed || changed(|a, b| a.emotion != b.emotion || a.attitude != b.attitude) {
             self.set_emotion(
                 props.emotion.as_str(),
                 props.attitude.as_str(),
                 skin_changed,
             );
-        } else if expression_changed {
-            // Remembered for the next skin load.
-            self.store_expression(props.emotion.as_str(), props.attitude.as_str());
         }
-
-        if self.awaiting_ready {
-            self.awaiting_ready = false;
-            if !failed {
-                self.events.push(StageEvent::Ready);
-            }
+        if prev.is_some_and(|p| p.asmr != props.asmr) {
+            self.update_view();
+            self.refresh_band();
+        }
+        if loaded && (scene_changed || skin_changed) {
+            self.events.push(StageEvent::Ready);
         }
     }
 
@@ -586,30 +289,23 @@ impl<S: RigSource> AvatarEngine<S> {
     fn load_scene(&mut self, scene_key: Option<&str>, tod: TimeOfDay) -> bool {
         // Drop the outgoing scene atlas before the incoming one is decoded and uploaded.
         self.stage.unload_scene();
-        self.scene_config = None;
+        self.scene_config = SceneConfigBody::default();
         self.cover = None;
-        let Some(key) = scene_key else {
-            self.update_view();
-            return true;
-        };
-        let uploader = self.uploader.as_ref();
-        let loaded = self.source.load_scene(key, tod, uploader);
+        let loaded = scene_key.map(|key| {
+            (
+                key,
+                self.source.load_scene(key, tod, self.uploader.as_ref()),
+            )
+        });
+        let mut ok = true;
         match loaded {
-            Ok(LoadedScene { mut rig, config }) => {
+            Some((_, Ok(LoadedScene { mut rig, config }))) => {
+                let state = rig.animation_state_mut();
                 if let Some(fade) = ["anm_fade_in", "anm_fade_in_all"]
-                    .iter()
-                    .find(|n| AnimationTracks::has_animation(rig.animation_state(), n))
+                    .into_iter()
+                    .find(|name| state.has_animation(name))
                 {
-                    AnimationTracks::set_animation(
-                        rig.animation_state_mut(),
-                        0,
-                        fade,
-                        false,
-                        EntryParams::mix(0.0),
-                    );
-                }
-                if let Some(cfg) = &config {
-                    apply_constraint_overrides(rig.skeleton_mut(), cfg);
+                    AnimationTracks::set_animation(state, 0, fade, false, EntryParams::mix(0.0));
                 }
                 self.stage.set_scene(Some(rig));
                 self.cover = self
@@ -618,15 +314,15 @@ impl<S: RigSource> AvatarEngine<S> {
                     .as_mut()
                     .and_then(|s| cover_for(s.skeleton_mut()));
                 self.scene_config = config;
-                self.update_view();
-                true
             }
-            Err(err) => {
-                self.update_view();
+            Some((key, Err(err))) => {
                 self.error(format!("scene {key}: {err}"));
-                false
+                ok = false;
             }
+            None => {}
         }
+        self.update_view();
+        ok
     }
 
     /// Returns `false` (after queuing an `error`) when loading failed.
@@ -635,7 +331,7 @@ impl<S: RigSource> AvatarEngine<S> {
         self.stage.unload_avatar();
         self.gesture = None;
         self.head_local = None;
-        self.skel_hash.clear();
+        self.character = None;
         self.eye_open = None;
         self.eye_closed = None;
         self.mouth_idle = None;
@@ -643,34 +339,29 @@ impl<S: RigSource> AvatarEngine<S> {
         self.motion.reset();
         self.gaze.reset();
         self.blinking.reset();
+        self.effects.reset();
         self.lipsync.reset();
-        let Some(id) = skin_id else {
-            self.update_view();
-            return true;
-        };
-        let uploader = self.uploader.as_ref();
-        let loaded = self.source.load_skin(id, uploader);
+        let loaded = skin_id.map(|id| (id, self.source.load_skin(id, self.uploader.as_ref())));
+        let mut ok = true;
         match loaded {
-            Ok(rig) => {
+            Some((id, Ok(rig))) => {
                 self.gesture = rig.gesture().and_then(|g| {
                     GestureData::from_value(g)
                         .map_err(|err| tracing::warn!(%err, skin = id, "invalid gesture"))
                         .ok()
                 });
-                self.skel_hash = rig.skeleton_hash();
                 self.stage.set_avatar(Some(rig));
-                self.sitting_id = sitting_from_posture(self.loaded_posture());
-                self.measure_head_local();
+                self.measure_character();
                 self.play_wind();
-                self.update_view();
-                true
             }
-            Err(err) => {
-                self.update_view();
+            Some((id, Err(err))) => {
                 self.error(format!("skin {id}: {err}"));
-                false
+                ok = false;
             }
+            None => {}
         }
+        self.update_view();
+        ok
     }
 
     fn apply_variant(&mut self, variant: AtlasVariant) {
@@ -690,19 +381,22 @@ impl<S: RigSource> AvatarEngine<S> {
         let prefix = self
             .gesture
             .as_ref()
-            .and_then(|g| g.project_config.wind_animation_prefix.clone())
-            .unwrap_or_else(|| WIND_PREFIX.to_owned());
+            .and_then(|g| g.project_config.wind_animation_prefix.as_deref())
+            .unwrap_or(WIND_PREFIX);
         if let Some(avatar) = self.stage.avatar.as_mut() {
-            avatar.play_additive_loop(WIND_TRACK, &prefix, 0.4);
+            avatar.play_additive_loop(WIND_TRACK, prefix, 0.4);
         }
     }
 
-    fn measure_head_local(&mut self) {
-        self.head_local = self.stage.avatar.as_mut().and_then(|rig| {
-            let skeleton = rig.skeleton_mut();
-            skeleton.update_world_transform(Physics::Pose);
-            skeleton.find_bone("head").map(|b| b.world_y())
-        });
+    /// Measures the freshly loaded character before anything poses or places it.
+    fn measure_character(&mut self) {
+        let Some(avatar) = self.stage.avatar.as_mut() else {
+            return;
+        };
+        let skeleton = avatar.skeleton_mut();
+        self.character = character_bounds(skeleton);
+        skeleton.update_world_transform(Physics::Pose);
+        self.head_local = skeleton.find_bone("head").map(|b| b.world_y());
     }
 
     /// Legacy `loadedPosture`: the loaded skin's `_01`/`_99` suffix, sitting otherwise.
@@ -724,146 +418,110 @@ impl<S: RigSource> AvatarEngine<S> {
     // Expression and motion
     // -----------------------------------------------------------------------
 
-    fn store_expression(&mut self, emotion: &str, attitude: &str) {
+    fn band(&self) -> &'static str {
+        intensity_band(self.talking, self.tension, self.asmr())
+    }
+
+    fn asmr(&self) -> bool {
+        self.applied.as_ref().is_some_and(|p| p.asmr)
+    }
+
+    fn hidden(&self) -> bool {
+        self.applied.as_ref().is_some_and(|p| p.hidden)
+    }
+
+    fn sitting_id(&self) -> &'static str {
+        sitting_from_posture(self.loaded_posture())
+    }
+
+    /// Legacy `setEmotion`: idle, one-shot gesture, face, effects, gaze target, and blink
+    /// timing for the current emotion and attitude. Without a loaded character they are only
+    /// remembered.
+    fn set_emotion(&mut self, emotion: &str, attitude: &str, immediate: bool) {
         if EMOTIONS.contains(&emotion) {
             emotion.clone_into(&mut self.emotion);
         }
         if ATTITUDES.contains(&attitude) {
             attitude.clone_into(&mut self.attitude);
         }
-    }
-
-    fn band(&self) -> &'static str {
-        intensity_band(self.talking, self.tension, false)
-    }
-
-    /// Legacy `setEmotion`: idle (when none plays), one-shot gesture, face, gaze target,
-    /// and blink timing for the current emotion and attitude.
-    fn set_emotion(&mut self, emotion: &str, attitude: &str, immediate: bool) {
-        self.store_expression(emotion, attitude);
-        let band = self.band();
+        let (band, sitting) = (self.band(), self.sitting_id());
         let t_band = tension_band(self.tension);
-        let Self {
-            stage,
-            gesture,
-            motion,
-            gaze,
-            blinking,
-            rng,
-            skel_hash,
-            sitting_id,
-            emotion,
-            attitude,
-            ..
-        } = self;
-        let (Some(avatar), Some(gesture)) = (stage.avatar.as_mut(), gesture.as_ref()) else {
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
             return;
         };
-        let profile = gesture.profile(emotion);
-        let intensity = profile.and_then(|p| p.intensity(band));
-        let time_scale = anim_time_scale(gesture, emotion, band);
-        *sitting_id =
-            sitting_from_posture(posture_of_skin_id(avatar.id()).unwrap_or(POSTURE_SITTING));
-        let motion_ctx = MotionContext {
-            gesture,
-            sitting_id,
-            intensity,
-        };
+        let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
+        let (motion, rng) = (&mut self.motion, &mut self.rng);
         let current_idle = avatar.current_animation(IDLE_TRACK);
         let state = avatar.animation_state_mut();
-        match current_idle.as_deref() {
-            None => {
-                let ctx = IdleContext {
-                    motion: motion_ctx,
-                    profile,
-                    skel_hash,
-                    time_scale,
-                };
-                motion.reroll_idle(state, "", &ctx, rng);
-            }
-            Some(idle) => {
-                AnimationTracks::set_current_timing(state, IDLE_TRACK, time_scale, None);
-                let shot = one_shot(profile, attitude, rng)
-                    .and_then(|n| pick_anim(&*state, Some(n)).map(std::borrow::Cow::into_owned));
-                let pose_type = motion.pose_type().to_owned();
-                match shot {
-                    Some(shot) if !immediate => {
-                        let pc = Some(&gesture.project_config);
-                        let fade = pc
-                            .and_then(|c| c.tap_reaction_exit_mix)
-                            .filter(|f| *f > 0.0)
-                            .unwrap_or(0.3);
-                        AnimationTracks::set_animation(
-                            state,
-                            ONE_SHOT_TRACK,
-                            &shot,
-                            false,
-                            EntryParams::mix(calc_overlay_mix(profile, pc)),
-                        );
-                        AnimationTracks::add_empty_animation(state, ONE_SHOT_TRACK, fade, 0.0);
-                        let flags = SyncFlags {
-                            keep_if_ok: true,
-                            ..SyncFlags::default()
-                        };
-                        motion.sync_additives(idle, &pose_type, flags, state, &motion_ctx, rng);
-                    }
-                    _ => {
-                        let flags = SyncFlags {
-                            immediate,
-                            keep_if_ok: !immediate,
-                            prefer_rest: false,
-                        };
-                        motion.sync_additives(idle, &pose_type, flags, state, &motion_ctx, rng);
-                    }
-                }
-            }
+        motion.roll_idle_gap(ctx.intensity, rng);
+        if current_idle.is_some() {
+            AnimationTracks::set_current_timing(state, IDLE_TRACK, ctx.time_scale, None);
+        } else {
+            motion.start_idle(state, &ctx, rng);
         }
-        gaze.pick_look(profile, t_band, Some(gesture), rng);
-        blinking.reset();
+        if !immediate
+            && let Some(shot) = pick_anim(&*state, one_shot(ctx.profile, &self.attitude, rng))
+        {
+            play_one_shot(state, &shot, ctx.profile, Some(&gesture.project_config));
+        }
+        if let Some(idle) = current_idle {
+            motion.sync_additives(&idle, SyncMode::Keep, state, &ctx, rng);
+        }
+        self.gaze.pick_look(ctx.profile, t_band, gesture, rng);
+        self.blinking
+            .reschedule(ctx.profile.and_then(|p| p.tension(t_band)), rng);
         self.apply_face(immediate);
+        self.sync_fx(immediate);
     }
 
-    /// Legacy `applyFace`: eye, brow, and (when not talking) mouth expression tracks.
-    fn apply_face(&mut self, immediate: bool) {
+    /// Legacy `syncFx`: blush, tear, and sweat overlays of the current emotion.
+    fn sync_fx(&mut self, immediate: bool) {
         let band = self.band();
-        let Self {
-            stage,
-            gesture,
-            rng,
-            emotion,
-            eye_open,
-            eye_closed,
-            mouth_idle,
-            talking,
-            poke_mouth_hold,
-            ..
-        } = self;
-        let (Some(avatar), Some(gesture)) = (stage.avatar.as_mut(), gesture.as_ref()) else {
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
             return;
         };
-        let intensity = gesture.profile(emotion).and_then(|p| p.intensity(band));
-        let state = avatar.animation_state_mut();
-        let mix_eye = if immediate {
-            0.0
-        } else {
-            intensity.and_then(|i| i.mix_duration_eye).unwrap_or(0.25)
+        let ctx = FxContext {
+            emotion: &self.emotion,
+            band,
+            intensity: gesture
+                .profile(&self.emotion)
+                .and_then(|p| p.intensity(band)),
+            project: Some(&gesture.project_config),
         };
-        let mix_brow = if immediate {
-            0.0
-        } else {
-            intensity
-                .and_then(|i| i.mix_duration_eyebrow)
-                .unwrap_or(0.25)
+        let state = avatar.animation_state_mut();
+        self.effects.sync_fx(immediate, state, &ctx, &mut self.rng);
+    }
+
+    /// Legacy `applyFace`: eye, brow, and mouth expression tracks.
+    fn apply_face(&mut self, immediate: bool) {
+        let band = self.band();
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
+            return;
+        };
+        self.face_band = band;
+        let mouth_now = avatar.current_animation(MOUTH_TRACK);
+        let profile = gesture.profile(&self.emotion);
+        let intensity = profile.and_then(|p| p.intensity(band));
+        let state = avatar.animation_state_mut();
+        let mix = |seconds| {
+            if immediate {
+                0.0
+            } else {
+                nonzero_or(seconds, 0.25)
+            }
         };
         let live: Vec<_> = intensity
             .map_or(&[][..], |i| i.expression_sets.as_slice())
             .iter()
             .filter(|s| s.weight.is_none_or(|w| w > 0.0))
             .collect();
-        let expr = crate::controllers::weighted(
+        let expr = weighted(
             &live,
             |s| s.weight.filter(|w| *w > 0.0).unwrap_or(1.0),
-            rng,
+            &mut self.rng,
         )
         .copied();
         let pick = |a: Option<&str>, b: Option<&str>| {
@@ -871,11 +529,11 @@ impl<S: RigSource> AvatarEngine<S> {
                 .or_else(|| pick_anim(&*state, b))
                 .map(std::borrow::Cow::into_owned)
         };
-        *eye_open = pick(
+        self.eye_open = pick(
             expr.and_then(|e| e.eye_open.as_deref()),
             intensity.and_then(|i| i.eye_base.as_deref()),
         );
-        *eye_closed = pick(
+        self.eye_closed = pick(
             expr.and_then(|e| e.eye_closed.as_deref()),
             gesture.project_config.closed_eye_animation.as_deref(),
         );
@@ -883,190 +541,134 @@ impl<S: RigSource> AvatarEngine<S> {
             expr.and_then(|e| e.eyebrow.as_deref()),
             intensity.and_then(|i| i.eyebrow_base.as_deref()),
         );
-        *mouth_idle = pick(
+        self.mouth_idle = pick(
             expr.and_then(|e| e.mouth.as_deref()),
             intensity.and_then(|i| i.mouth_base.as_deref()),
         );
-        if let Some(eye) = eye_open.as_deref() {
-            AnimationTracks::set_animation(
-                state,
-                BLINK_TRACK,
-                eye,
-                true,
-                EntryParams::mix(mix_eye),
-            );
-        }
-        if let Some(brow) = brow.as_deref() {
-            AnimationTracks::set_animation(state, 3, brow, true, EntryParams::mix(mix_brow));
-        }
-        if !*talking
-            && !*poke_mouth_hold
-            && let Some(mouth) = mouth_idle.as_deref()
-        {
-            let mix = if immediate { 0.0 } else { 0.25 };
-            AnimationTracks::set_animation(state, MOUTH_TRACK, mouth, true, EntryParams::mix(mix));
-        }
+        // Each emotion scrubs its own mouth clip (legacy kept the previous one until the next
+        // line), so speech restarts the mouth track only when the clip changes.
+        let mouth = if self.talking {
+            scrub_clip(state, profile).filter(|lip| mouth_now.as_ref() != Some(lip))
+        } else if self.poke_mouth_hold {
+            None
+        } else {
+            self.mouth_idle.clone()
+        };
+        let mix_eye = mix(intensity.and_then(|i| i.mix_duration_eye));
+        let mix_brow = mix(intensity.and_then(|i| i.mix_duration_eyebrow));
+        loop_clip(state, BLINK_TRACK, self.eye_open.as_deref(), mix_eye);
+        loop_clip(state, BROW_TRACK, brow.as_deref(), mix_brow);
+        loop_clip(state, MOUTH_TRACK, mouth.as_deref(), mix(None));
     }
 
     /// Legacy `rerollIdle`.
     fn reroll_idle(&mut self) {
-        let band = self.band();
-        let Self {
-            stage,
-            gesture,
-            motion,
-            rng,
-            skel_hash,
-            sitting_id,
-            emotion,
-            talking,
-            ..
-        } = self;
-        let (Some(avatar), Some(gesture)) = (stage.avatar.as_mut(), gesture.as_ref()) else {
+        let (band, sitting) = (self.band(), self.sitting_id());
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
             return;
         };
-        let profile = gesture.profile(emotion);
-        let ctx = IdleContext {
-            motion: MotionContext {
-                gesture,
-                sitting_id,
-                intensity: profile.and_then(|p| p.intensity(band)),
-            },
-            profile,
-            skel_hash,
-            time_scale: anim_time_scale(gesture, emotion, band),
-        };
+        let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
         let current = avatar.current_animation(IDLE_TRACK).unwrap_or_default();
-        let result = motion.reroll_idle(avatar.animation_state_mut(), &current, &ctx, rng);
-        let talking = *talking;
-        if matches!(
-            result,
-            IdleReroll::Kept { .. } | IdleReroll::Switched { .. }
-        ) && !talking
-        {
+        let picked =
+            self.motion
+                .reroll_idle(avatar.animation_state_mut(), &current, &ctx, &mut self.rng);
+        if picked && !self.talking {
             self.apply_face(false);
         }
     }
 
-    /// Legacy `setTalking` transitions (mouth clip, tension, gaze to the user).
+    /// Legacy `setTalking` transitions (mouth clip, tension, gaze to the user, and the new
+    /// intensity band).
     fn set_talking(&mut self, on: bool) {
         self.talking = on;
         if on {
             self.tension = 1.0;
             self.poke_mouth_hold = false;
         }
-        let t_band = tension_band(self.tension);
-        let band = self.band();
-        let Self {
-            stage,
-            gesture,
-            gaze,
-            emotion,
-            mouth_idle,
-            poke_mouth_hold,
-            ..
-        } = self;
-        let Some(avatar) = stage.avatar.as_mut() else {
+        let Some(avatar) = self.stage.avatar.as_mut() else {
             return;
         };
-        let profile = gesture.as_ref().and_then(|g| g.profile(emotion));
+        let profile = self.gesture.as_ref().and_then(|g| g.profile(&self.emotion));
         let state = avatar.animation_state_mut();
         if on {
-            let clip = profile.and_then(|p| p.lip_sync_scrub_clip.as_deref());
-            if let Some(lip) =
-                pick_anim(&*state, clip).or_else(|| pick_anim(&*state, Some(FALLBACK_LIP)))
-            {
-                AnimationTracks::set_animation(
-                    state,
-                    MOUTH_TRACK,
-                    &lip,
-                    true,
-                    EntryParams::mix(0.12),
-                );
-            }
-            gaze.look_at_user_now(profile, t_band, gesture.as_ref().map(|g| &g.project_config));
-        } else if !*poke_mouth_hold && let Some(mouth) = mouth_idle.as_deref() {
-            AnimationTracks::set_animation(state, MOUTH_TRACK, mouth, true, EntryParams::mix(0.2));
+            let lip = scrub_clip(state, profile);
+            loop_clip(state, MOUTH_TRACK, lip.as_deref(), 0.12);
+            let pc = self.gesture.as_ref().map(|g| &g.project_config);
+            self.gaze
+                .look_at_user_now(profile, tension_band(self.tension), pc);
+        } else if !self.poke_mouth_hold {
+            loop_clip(state, MOUTH_TRACK, self.mouth_idle.as_deref(), 0.2);
         }
-        if let Some(gesture) = gesture.as_ref() {
-            AnimationTracks::set_current_timing(
-                state,
-                IDLE_TRACK,
-                anim_time_scale(gesture, emotion, band),
-                None,
-            );
+        self.refresh_band();
+    }
+
+    /// Moves the idle speed, additives, face, and effects to the current intensity band.
+    fn refresh_band(&mut self) {
+        let (band, sitting) = (self.band(), self.sitting_id());
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
+            return;
+        };
+        if let Some(idle) = avatar.current_animation(IDLE_TRACK) {
+            let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
+            let state = avatar.animation_state_mut();
+            AnimationTracks::set_current_timing(state, IDLE_TRACK, ctx.time_scale, None);
+            self.motion
+                .sync_additives(&idle, SyncMode::Keep, state, &ctx, &mut self.rng);
         }
+        if self.face_band != band {
+            self.apply_face(false);
+        }
+        self.sync_fx(false);
     }
 
     /// Legacy `poke`: plays a tap reaction for `zone`; returns the overlay id.
     fn poke(&mut self, zone: HitZone) -> Option<String> {
-        let talking = self.talking;
-        let Self {
-            stage,
-            gesture,
-            motion,
-            rng,
-            poke_mouth_hold,
-            ..
-        } = self;
-        let (Some(avatar), Some(gesture)) = (stage.avatar.as_mut(), gesture.as_ref()) else {
-            return None;
-        };
+        let avatar = self.stage.avatar.as_mut()?;
+        let gesture = self.gesture.as_ref()?;
         let reactions: Vec<_> = gesture
             .emotional_gesture
             .tap_reactions
             .iter()
             .filter(|r| r.part_name == zone.part_name())
             .collect();
-        let pick = crate::controllers::weighted(&reactions, |_| 1.0, rng)?;
-        let anim =
-            pick_anim(avatar.animation_state(), Some(pick.overlay_id.as_str()))?.into_owned();
-        let pc = Some(&gesture.project_config);
+        let overlay = &weighted(&reactions, |_| 1.0, &mut self.rng)?.overlay_id;
+        let anim = pick_anim(avatar.animation_state(), Some(overlay))?;
+        let pc = &gesture.project_config;
         let mut enter = pc
-            .and_then(|c| c.tap_reaction_enter_mix)
+            .tap_reaction_enter_mix
             .filter(|m| *m >= 0.0)
             .unwrap_or(0.2);
         if enter == 0.0 && is_track_busy(avatar.animation_state(), POKE_TRACK) {
             enter = 0.15;
         }
-        let duration = avatar
-            .skeleton_data()
-            .find_animation(&anim)
-            .map_or(0.0, |a| a.duration());
-        let exit = motion.poke_exit_mix(&anim, duration, pc, Some(avatar.skeleton_data_arc()));
+        let exit = self
+            .motion
+            .poke_exit_mix(&anim, pc, avatar.skeleton_data_arc());
         let state = avatar.animation_state_mut();
-        motion.mute_additives(true, state, gesture, rng);
-        if !talking {
+        self.motion
+            .mute_additives(true, state, gesture, &mut self.rng);
+        if !self.talking {
             AnimationTracks::set_empty_animation(state, MOUTH_TRACK, 0.08);
-            *poke_mouth_hold = true;
+            self.poke_mouth_hold = true;
         }
         AnimationTracks::set_animation(state, POKE_TRACK, &anim, false, EntryParams::mix(enter));
         AnimationTracks::add_empty_animation(state, POKE_TRACK, exit, 0.0);
-        Some(pick.overlay_id.clone())
+        Some(overlay.clone())
     }
 
     fn restore_mouth_after_poke(&mut self) {
-        if !self.poke_mouth_hold {
-            return;
-        }
         let Some(avatar) = self.stage.avatar.as_mut() else {
             return;
         };
-        if is_track_busy(avatar.animation_state(), POKE_TRACK) {
+        let state = avatar.animation_state_mut();
+        if !self.poke_mouth_hold || is_track_busy(state, POKE_TRACK) {
             return;
         }
         self.poke_mouth_hold = false;
-        if self.talking {
-            return;
-        }
-        if let Some(mouth) = self.mouth_idle.as_deref() {
-            AnimationTracks::set_animation(
-                avatar.animation_state_mut(),
-                MOUTH_TRACK,
-                mouth,
-                true,
-                EntryParams::mix(0.2),
-            );
+        if !self.talking {
+            loop_clip(state, MOUTH_TRACK, self.mouth_idle.as_deref(), 0.2);
         }
     }
 
@@ -1078,15 +680,13 @@ impl<S: RigSource> AvatarEngine<S> {
     pub fn command(&mut self, command: &StageCommand) {
         match command {
             StageCommand::TriggerMotion(name) => self.trigger_motion(name),
-            StageCommand::ZoomBy(delta) => {
-                self.camera.zoom_by(*delta);
-            }
-            StageCommand::ZoomReset => {
-                self.camera.zoom_reset();
-            }
+            StageCommand::ZoomBy(delta) => self.zoom_by(*delta),
+            StageCommand::ZoomReset => self.camera.zoom_reset(),
             StageCommand::PanBy { dx, dy } => self.pan_by(*dx, *dy),
-            StageCommand::SetGazeTarget(Some((x, y))) => self.gaze.set_pointer(*x, *y, true),
-            StageCommand::SetGazeTarget(None) => self.gaze.set_pointer(0.0, 0.0, false),
+            StageCommand::SetGazeTarget(Some((x, y))) => {
+                self.gaze.set_pointer(Some(Vec2::new(*x, *y)));
+            }
+            StageCommand::SetGazeTarget(None) => self.gaze.set_pointer(None),
             StageCommand::TapAt { x, y } => self.tap(*x, *y),
         }
     }
@@ -1103,30 +703,39 @@ impl<S: RigSource> AvatarEngine<S> {
         };
         let pc = self.gesture.as_ref().map(|g| &g.project_config);
         let profile = self.gesture.as_ref().and_then(|g| g.profile(&self.emotion));
-        let fade = pc
-            .and_then(|c| c.tap_reaction_exit_mix)
-            .filter(|f| *f > 0.0)
-            .unwrap_or(0.3);
-        AnimationTracks::set_animation(
-            state,
-            ONE_SHOT_TRACK,
-            &anim,
-            false,
-            EntryParams::mix(calc_overlay_mix(profile, pc)),
-        );
-        AnimationTracks::add_empty_animation(state, ONE_SHOT_TRACK, fade, 0.0);
+        play_one_shot(state, &anim, profile, pc);
     }
 
     fn pan_by(&mut self, dx: f32, dy: f32) {
         if let Some(view) = self.view {
             self.camera.pan_by(&view, Vec2::new(dx, dy));
+            self.clamp_pan();
         }
+    }
+
+    fn zoom_by(&mut self, delta: f32) {
+        self.camera.zoom_by(delta);
+        self.clamp_pan();
+    }
+
+    /// Re-clamps the pan to what the character needs at the target zoom.
+    fn clamp_pan(&mut self) {
+        let Some(view) = self.view else {
+            return;
+        };
+        let character = self
+            .character
+            .zip(self.placement(self.camera.zoom(), Vec2::ZERO))
+            .map(|(bounds, placement)| bounds.placed(&placement));
+        self.camera.clamp_pan(&PanLimits::new(&view, character));
     }
 
     /// Applies a pointer action from [`crate::platform::PointerTracker`].
     pub fn pointer(&mut self, action: PointerAction) {
         match action {
-            PointerAction::Gaze { x, y, on } => self.gaze.set_pointer(x, y, on),
+            PointerAction::Gaze { x, y, on } => {
+                self.gaze.set_pointer(on.then_some(Vec2::new(x, y)));
+            }
             PointerAction::Pan { dx, dy } => self.pan_by(dx, dy),
             PointerAction::Tap { x, y } => self.tap(x, y),
         }
@@ -1135,15 +744,15 @@ impl<S: RigSource> AvatarEngine<S> {
     /// Wheel notches over the stage (legacy: up zooms in one step, down out).
     pub fn wheel(&mut self, notches_y: f32) {
         if notches_y < 0.0 {
-            self.camera.zoom_by(PLAYER_ZOOM_STEP);
+            self.zoom_by(PLAYER_ZOOM_STEP);
         } else if notches_y > 0.0 {
-            self.camera.zoom_by(-PLAYER_ZOOM_STEP);
+            self.zoom_by(-PLAYER_ZOOM_STEP);
         }
     }
 
     /// Legacy `hitPartAt` + `poke`: emits `tapZone` when the tap hits the character.
     fn tap(&mut self, x: f32, y: f32) {
-        if self.applied.as_ref().is_some_and(|p| p.hidden) {
+        if self.hidden() {
             return;
         }
         let (Some(view), Some(avatar)) = (self.view, self.stage.avatar.as_ref()) else {
@@ -1183,6 +792,12 @@ impl<S: RigSource> AvatarEngine<S> {
         }
     }
 
+    /// The camera framing `posture` in the current mode and layout.
+    fn cam(&self, posture: &str) -> CamParams {
+        let [w, h] = self.css;
+        get_cam_params(posture, self.asmr(), self.posture_cam.as_ref(), w, h)
+    }
+
     /// Legacy `applyCamera`: frames the posture camera, clamped to the scene's cover.
     fn update_view(&mut self) {
         let [w, h] = self.css;
@@ -1191,63 +806,63 @@ impl<S: RigSource> AvatarEngine<S> {
             self.view_auth = None;
             return;
         }
-        let active = get_cam_params(
-            self.loaded_posture(),
-            false,
-            self.posture_cam.as_ref(),
-            w,
-            h,
-        );
-        let mut win = active;
-        if let Some(cover) = self.cover.filter(|c| c.w > 0.0 && c.h > 0.0) {
+        let posture = self.loaded_posture();
+        let active = self.cam(posture);
+        // A scene staged for both postures keeps one framing whichever the character takes.
+        let mut win = match self.scene_config.midground_postures.as_slice() {
+            [primary, _, ..] => self.cam(primary),
+            _ => active,
+        };
+        if let Some(cover) = self.cover {
+            let size = cover.size();
             let aspect = w / h;
             let frac = panel_frac(h);
             let vh = win
                 .world_h
-                .min((cover.h / (1.0 - frac).max(0.4)).min(cover.w / aspect));
+                .min((size.y / (1.0 - frac).max(0.4)).min(size.x / aspect));
             let vw = vh * aspect;
-            let mut bottom = win.bottom.max(cover.y0 - vh * frac);
-            if bottom > cover.y1 - vh {
-                bottom = cover.y1 - vh;
-            }
-            let mut left = (win.left + (win.world_w - vw) / 2.0).max(cover.x0);
-            if cover.w >= vw && left > cover.x1 - vw {
-                left = cover.x1 - vw;
+            let bottom = win
+                .bottom
+                .max(cover.min.y - vh * frac)
+                .min(cover.max.y - vh);
+            let mut left = (win.left + (win.world_w - vw) / 2.0).max(cover.min.x);
+            if size.x >= vw {
+                left = left.min(cover.max.x - vw);
             }
             win.left = left;
             win.bottom = bottom;
             win.world_w = vw;
             win.world_h = vh;
         }
-        let view = CameraView::from_cam(&win, w, h);
-        self.camera.clamp_to_view(&view);
-        self.view = Some(view);
+        self.view = Some(CameraView::from_cam(&win, w, h));
         self.view_auth = Some(CameraView::from_cam(&active, w, h));
+        self.clamp_pan();
     }
 
-    /// Legacy `placeCharacter`.
-    fn place_avatar(&mut self) {
-        let [w, h] = self.css;
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
+    /// Where the character goes at `zoom` and `pan` (legacy `placeCharacter`), once laid out.
+    fn placement(&self, zoom: f32, pan: Vec2) -> Option<Placement> {
+        let view = self.view.as_ref()?;
         let posture = self.loaded_posture();
-        let cam = get_cam_params(posture, false, self.posture_cam.as_ref(), w, h);
+        let cam = self.cam(posture);
         let seated_on_mid = posture == POSTURE_SITTING && self.stage.scene_mid_bone().is_some();
         let anchor =
             Vec2::new(cam.offset_x, cam.offset_y) + self.stage.anchor_offset(seated_on_mid);
-        let placement = place_character(&PlacementInput {
+        Some(place_character(&PlacementInput {
             cam: &cam,
             anchor,
             seated_on_mid,
-            view: self.view.as_ref(),
+            view: Some(view),
             view_auth: self.view_auth.as_ref(),
             head_local: self.head_local,
-            head_target: head_target_fraction(false, posture),
-            zoom: self.camera.shown_zoom(),
-            pan: self.camera.shown_pan(),
-        });
-        if let Some(avatar) = self.stage.avatar.as_mut() {
+            head_target: head_target_fraction(self.asmr(), posture),
+            zoom,
+            pan,
+        }))
+    }
+
+    fn place_avatar(&mut self) {
+        let placement = self.placement(self.camera.shown_zoom(), self.camera.shown_pan());
+        if let (Some(placement), Some(avatar)) = (placement, self.stage.avatar.as_mut()) {
             let skeleton = avatar.skeleton_mut();
             skeleton.set_x(placement.x);
             skeleton.set_y(placement.y);
@@ -1276,7 +891,7 @@ impl<S: RigSource> AvatarEngine<S> {
             // Placement keeps tracking the animated scene anchor, camera, and viewport even
             // while hidden, so revealing never teleports the skeleton.
             self.place_avatar();
-            if self.applied.as_ref().is_some_and(|p| p.hidden) {
+            if self.hidden() {
                 // Hidden (character toggle): the avatar is not batched, so skip gaze, pose,
                 // and physics. The animation state still advances so motions, mixes, and
                 // blinks stay in time; lip-sync resumes from the live bus level on reveal.
@@ -1315,84 +930,67 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn step_avatar(&mut self, dt: f32, level: Option<LipSyncLevel>, physics: Physics) {
-        let view = self.view;
-        let Self {
-            stage,
-            gesture,
-            gaze,
-            lipsync,
-            ..
-        } = self;
-        let Some(avatar) = stage.avatar.as_mut() else {
+        let Some(avatar) = self.stage.avatar.as_mut() else {
             return;
         };
-        let pc = gesture.as_ref().map(|g| &g.project_config);
+        let view = self.view;
+        let pc = self.gesture.as_ref().map(|g| &g.project_config);
         let one_shot_busy = is_track_busy(avatar.animation_state(), ONE_SHOT_TRACK);
         let poke_ready = poke_unmute_ready(avatar.animation_state());
-        let to_world = |css: Vec2| {
-            view.map_or(css, |v| {
-                crate::controllers::camera::screen_to_world(&v, css)
-            })
-        };
+        let gaze = &mut self.gaze;
         gaze.update(
             dt,
-            Some(avatar.skeleton()),
+            avatar.skeleton(),
             pc,
-            to_world,
+            |css| view.map_or(css, |v| screen_to_world(&v, css)),
             one_shot_busy,
             poke_ready,
         );
+        if gaze.look_finished()
+            && let Some(gesture) = self.gesture.as_ref()
+        {
+            let profile = gesture.profile(&self.emotion);
+            gaze.pick_look(profile, tension_band(self.tension), gesture, &mut self.rng);
+        }
         let closure = pc.and_then(|c| c.lip_sync_closure.as_ref());
-        lipsync.step(dt, Some(avatar.animation_state_mut()), level, closure);
+        self.lipsync
+            .step(dt, avatar.animation_state_mut(), level, closure);
+        gaze.release(avatar.skeleton_mut());
+        let fx_on = self.effects.fx_on();
         avatar.update_with(dt, physics, |skeleton: &mut Skeleton| {
             gaze.apply(skeleton, pc, dt, one_shot_busy);
+            hide_fx_slots(skeleton, fx_on);
         });
     }
 
     fn unmute_additives(&mut self) {
-        if !self.motion.add_muted() {
-            return;
-        }
-        let Self {
-            stage,
-            gesture,
-            motion,
-            rng,
-            ..
-        } = self;
-        if let (Some(avatar), Some(gesture)) = (stage.avatar.as_mut(), gesture.as_ref())
+        if self.motion.add_muted()
+            && let (Some(avatar), Some(gesture)) =
+                (self.stage.avatar.as_mut(), self.gesture.as_ref())
             && poke_unmute_ready(avatar.animation_state())
         {
-            motion.mute_additives(false, avatar.animation_state_mut(), gesture, rng);
+            let state = avatar.animation_state_mut();
+            self.motion
+                .mute_additives(false, state, gesture, &mut self.rng);
         }
     }
 
     fn blink(&mut self, dt: f32, band: &str) {
-        let Self {
-            stage,
-            gesture,
-            blinking,
-            rng,
-            emotion,
-            eye_open,
-            eye_closed,
-            ..
-        } = self;
-        let Some(avatar) = stage.avatar.as_mut() else {
+        let Some(avatar) = self.stage.avatar.as_mut() else {
             return;
         };
-        let profile = gesture
-            .as_ref()
-            .and_then(|g| g.profile(emotion))
-            .and_then(|p| p.tension(band));
-        let one_shot_busy = is_track_busy(avatar.animation_state(), ONE_SHOT_TRACK);
+        let state = avatar.animation_state_mut();
         let inputs = BlinkInputs {
-            eye_open: eye_open.as_deref(),
-            eye_closed: eye_closed.as_deref(),
-            one_shot_busy,
-            profile,
+            eye_open: self.eye_open.as_deref(),
+            eye_closed: self.eye_closed.as_deref(),
+            one_shot_busy: is_track_busy(state, ONE_SHOT_TRACK),
+            profile: self
+                .gesture
+                .as_ref()
+                .and_then(|g| g.profile(&self.emotion))
+                .and_then(|p| p.tension(band)),
         };
-        blinking.update(dt, Some(avatar.animation_state_mut()), &inputs, rng);
+        self.blinking.update(dt, state, &inputs, &mut self.rng);
     }
 
     /// Batches the current posed stage into `out` (`Send`), reusing its allocations.
@@ -1401,89 +999,57 @@ impl<S: RigSource> AvatarEngine<S> {
         let Some(view) = self.view else {
             return false;
         };
-        let hidden = self.applied.as_ref().is_some_and(|p| p.hidden);
-        let rim_enabled = self.applied.as_ref().is_none_or(|p| p.rim_enabled) && !hidden;
-        let light = self
-            .scene_config
-            .as_ref()
-            .and_then(|c| c.config.as_ref())
-            .and_then(|c| c.light.as_ref())
-            .cloned();
-
+        let rim_enabled = self.applied.as_ref().is_none_or(|p| p.rim_enabled);
         out.seq = seq;
         out.view_proj = view_projection(view.left, view.bottom, view.world_w, view.world_h);
         out.logical_size = self.css;
-        out.light = light;
-        out.rim_enabled = rim_enabled;
+        out.rim = self
+            .scene_config
+            .light
+            .filter(|light| rim_enabled && light.rim_on());
         out.batcher.begin();
-        out.scene_pages.clear();
-        out.avatar_pages.clear();
+        out.release_atlases();
 
-        if let Some(scene) = self.stage.scene.as_mut() {
-            let renderables = scene
+        let hidden = self.hidden();
+        let mut batch = |layer, rig: Option<&mut SpineRig>| {
+            let rig = rig?;
+            let renderables = rig
                 .controller_mut()
                 .combined_renderables_into(&mut self.draw_buffer);
-            out.batcher
-                .push_combined(RigLayer::Scene, renderables, |_| 0);
-            out.scene_pages
-                .extend(scene.pages().iter().map(|p| p.bind_group().cloned()));
-        }
-        if !hidden && let Some(avatar) = self.stage.avatar.as_mut() {
-            let renderables = avatar
-                .controller_mut()
-                .combined_renderables_into(&mut self.draw_buffer);
-            out.batcher
-                .push_combined(RigLayer::Avatar, renderables, |_| 0);
-            out.avatar_pages
-                .extend(avatar.pages().iter().map(|p| p.bind_group().cloned()));
+            out.batcher.push_combined(layer, renderables);
+            rig.pages().first()?.bind_group.clone()
+        };
+        out.scene_atlas = batch(RigLayer::Scene, self.stage.scene.as_mut());
+        if !hidden {
+            out.avatar_atlas = batch(RigLayer::Avatar, self.stage.avatar.as_mut());
         }
         true
     }
+}
 
-    /// Records the stage into `output` (`output_size` physical pixels). Does nothing
-    /// headless or before layout.
-    pub fn render(
-        &mut self,
-        gpu: &GpuContext,
-        encoder: &mut wgpu::CommandEncoder,
-        output: &wgpu::TextureView,
-        output_size: [u32; 2],
-    ) {
-        let (Some(renderer), Some(view)) = (self.renderer.as_mut(), self.view) else {
-            return;
-        };
-        let hidden = self.applied.as_ref().is_some_and(|p| p.hidden);
-        let rim_enabled = self.applied.as_ref().is_none_or(|p| p.rim_enabled) && !hidden;
-        let light = self
-            .scene_config
-            .as_ref()
-            .and_then(|c| c.config.as_ref())
-            .and_then(|c| c.light.as_ref());
-        let frame = FrameParams {
-            view_proj: view_projection(view.left, view.bottom, view.world_w, view.world_h),
-            logical_size: self.css,
-            light,
-            rim_enabled,
-        };
-        // Hidden: draw the scene only (legacy `avatarContainer.visible = false`).
-        let parked = if hidden {
-            self.stage.avatar.take()
-        } else {
-            None
-        };
-        renderer.encode_stage(
-            gpu,
-            encoder,
-            output,
-            output_size,
-            &frame,
-            &mut self.stage,
-            &mut self.draw_buffer,
-        );
-        if parked.is_some() {
-            self.stage.avatar = parked;
-        }
+/// Loops `clip` on `track` after a `mix` second crossfade (`None` leaves the track alone).
+fn loop_clip<T: AnimationTracks + ?Sized>(
+    tracks: &mut T,
+    track: usize,
+    clip: Option<&str>,
+    mix: f32,
+) {
+    if let Some(clip) = clip {
+        tracks.set_animation(track, clip, true, EntryParams::mix(mix));
     }
+}
+
+/// The mouth clip lip-sync scrubs for an emotion.
+fn scrub_clip<T: AnimationTracks + ?Sized>(
+    tracks: &T,
+    profile: Option<&EmotionProfile>,
+) -> Option<String> {
+    pick_anim(
+        tracks,
+        profile.and_then(|p| p.lip_sync_scrub_clip.as_deref()),
+    )
+    .or_else(|| pick_anim(tracks, Some(FALLBACK_LIP)))
+    .map(std::borrow::Cow::into_owned)
 }
 
 /// Legacy `computePanelFrac` (`$lib/fit-ui`): the chat panel's share of the view height.
@@ -1491,39 +1057,6 @@ fn panel_frac(view_height: f32) -> f32 {
     let vh = view_height.max(1.0);
     let target = (0.34 * vh).clamp(240.0, 340.0);
     (target / vh).min(0.55)
-}
-
-/// Legacy `applySceneConstraints`: per-constraint mix overrides (percent or fraction).
-fn apply_constraint_overrides(skeleton: &mut Skeleton, config: &SceneConfigData) {
-    let Some(overrides) = config.config.as_ref().map(|c| &c.constraint_overrides) else {
-        return;
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "constraint mixes are small fractions"
-    )]
-    let as_mix = |v: Option<&serde_json::Value>| {
-        let pct = v.and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok()))?;
-        let mix = if pct > 1.5 { pct / 100.0 } else { pct };
-        Some(mix as f32)
-    };
-    for (name, raw) in overrides {
-        let Some(mut constraint) = skeleton.find_transform_constraint_mut(name) else {
-            continue;
-        };
-        if let Some(v) = as_mix(raw.get("translateMixX")) {
-            constraint.set_mix_x(v);
-        }
-        if let Some(v) = as_mix(raw.get("translateMixY")) {
-            constraint.set_mix_y(v);
-        }
-        if let Some(v) = as_mix(raw.get("scaleMixX")) {
-            constraint.set_mix_scale_x(v);
-        }
-        if let Some(v) = as_mix(raw.get("scaleMixY")) {
-            constraint.set_mix_scale_y(v);
-        }
-    }
 }
 
 #[cfg(test)]

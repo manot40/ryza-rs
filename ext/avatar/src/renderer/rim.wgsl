@@ -34,19 +34,28 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VsOut {
     return out;
 }
 
+const TAPS: i32 = 12;
+
+// `u_rim_opacity` at the lit edge, fading to 0 across the glow width as
+// `(1 - distance / width) ^ u_glow_power`: each tap that lands outside the silhouette adds
+// its slice of that curve, so the slices sum to 1. Legacy averaged the raw powers instead,
+// which left the edge at 3-20% of the scene's opacity (invisible in the morning scenes).
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let c = textureSampleLevel(rim_texture, rim_sampler, in.uv, 0.0);
-    if (c.a < 0.02) {
-        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    let coverage = textureSampleLevel(rim_texture, rim_sampler, in.uv, 0.0).a;
+    if (coverage < 0.02) {
+        return vec4<f32>(0.0);
     }
-    var acc: f32 = 0.0;
-    for (var i: i32 = 1; i <= 6; i = i + 1) {
-        let t = f32(i) / 6.0;
-        let a2 = textureSampleLevel(rim_texture, rim_sampler, in.uv + rim.u_light * t * rim.u_texel, 0.0).a;
-        acc = acc + (1.0 - a2) * pow(1.0 - t, rim.u_glow_power);
+    let reach = rim.u_light * rim.u_texel;
+    var glow = 0.0;
+    var near = 1.0;
+    for (var i = 0; i < TAPS; i++) {
+        let t = (f32(i) + 0.5) / f32(TAPS);
+        let far = pow(1.0 - f32(i + 1) / f32(TAPS), rim.u_glow_power);
+        let covered = textureSampleLevel(rim_texture, rim_sampler, in.uv + reach * t, 0.0).a;
+        glow += (1.0 - covered) * (near - far);
+        near = far;
     }
-    acc = acc / 6.0;
-    let alpha = acc * rim.u_rim_opacity;
+    let alpha = glow * rim.u_rim_opacity * coverage;
     return vec4<f32>(rim.u_rim_color * alpha, alpha);
 }

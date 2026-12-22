@@ -2,11 +2,16 @@
 //! headless (no GPU) with a [`RigSource`] that records requests instead of loading rigs.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use shared::{AtlasVariant, Attitude, Emotion, FsAssetStore, LipSyncBus, TimeOfDay};
+use shared::{
+    AssetError, AssetStore, AtlasVariant, Attitude, Emotion, FsAssetStore, LipSyncBus, TimeOfDay,
+};
 
+use super::source::asset_rel;
 use super::*;
 use crate::platform::{PointerAction, StageCommand, StageEvent, StageProps};
+use crate::spine_rig::SpineRigError;
 use crate::types::MaxFps;
 
 /// Records every load request and fails it (no Spine fixtures are tracked).
@@ -300,11 +305,10 @@ fn set_gaze_target_engages_and_null_releases_the_gaze_pointer() {
     let mut engine = engine();
 
     engine.command(&StageCommand::SetGazeTarget(Some((120.0, 80.0))));
-    let pointer = engine.gaze().pointer();
-    assert_eq!((pointer.x, pointer.y, pointer.on), (120.0, 80.0, true));
+    assert_eq!(engine.gaze().pointer(), Some(Vec2::new(120.0, 80.0)));
 
     engine.command(&StageCommand::SetGazeTarget(None));
-    assert!(!engine.gaze().pointer().on);
+    assert_eq!(engine.gaze().pointer(), None);
 }
 
 #[test]
@@ -341,8 +345,7 @@ fn gaze_pointer_action_sets_the_gaze_pointer() {
         on: true,
     });
 
-    let pointer = engine.gaze().pointer();
-    assert_eq!((pointer.x, pointer.y, pointer.on), (10.0, 20.0, true));
+    assert_eq!(engine.gaze().pointer(), Some(Vec2::new(10.0, 20.0)));
 }
 
 #[test]
@@ -685,4 +688,233 @@ fn hidden_avatar_parks_its_pose_but_keeps_animation_time_then_resets_physics_on_
         !engine.avatar_parked,
         "reveal step must consume the physics reset"
     );
+}
+
+#[test]
+#[ignore = "requires local .assets/"]
+fn emotion_changes_drive_effects_without_blinking() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    let visible_effect_slots = |engine: &AvatarEngine<AssetRigSource>| {
+        let avatar = engine.stage.avatar.as_ref().expect("avatar loaded");
+        let visible: Vec<_> = avatar
+            .skeleton()
+            .slots()
+            .filter(|s| s.attachment().is_some())
+            .map(|s| s.data().name().to_owned())
+            .filter(|n| crate::controllers::effects::is_fx_slot_hidden(n, false))
+            .collect();
+        visible
+    };
+    let settle = |engine: &mut AvatarEngine<AssetRigSource>, emotion| {
+        engine.apply_props(&StageProps {
+            emotion: Emotion::parse(emotion),
+            ..stage_props(None, Some("crf_skn_002_0001_01"))
+        });
+        // Shorter than the 0.45 s minimum blink gap.
+        for _ in 0..20 {
+            engine.step(1.0 / 60.0);
+            let avatar = engine.stage.avatar.as_ref().expect("avatar loaded");
+            assert_eq!(
+                avatar.current_animation(BLINK_TRACK),
+                engine.eye_open,
+                "{emotion} must not blink by itself"
+            );
+        }
+    };
+
+    settle(&mut engine, "neutral");
+    assert_eq!(visible_effect_slots(&engine), [""; 0]);
+
+    settle(&mut engine, "shy");
+    let blushing = visible_effect_slots(&engine);
+    assert!(!blushing.is_empty(), "shy must blush");
+    assert!(
+        !blushing.iter().any(|n| n.contains("nose_hi")),
+        "{blushing:?}"
+    );
+
+    settle(&mut engine, "neutral");
+    assert_eq!(visible_effect_slots(&engine), [""; 0]);
+}
+
+#[test]
+#[ignore = "requires local .assets/"]
+fn talking_refreshes_the_face_for_the_strong_band() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    engine.apply_props(&stage_props(None, Some("crf_skn_002_0001_01")));
+    assert_eq!(engine.face_band, "normal");
+    assert_ne!(
+        engine.motion.pose_type(),
+        "",
+        "the first idle sets the pose type"
+    );
+
+    engine.set_talking(true);
+
+    assert_eq!(engine.face_band, "strong");
+}
+
+#[test]
+#[ignore = "requires local .assets/"]
+fn asmr_mode_softens_the_face_and_moves_the_camera_closer() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    let props = stage_props(None, Some("crf_skn_002_0001_01"));
+    engine.resize(400.0, 800.0);
+    engine.apply_props(&props);
+    let world_h = |engine: &AvatarEngine<AssetRigSource>| engine.view.expect("laid out").world_h;
+    let normal = world_h(&engine);
+
+    engine.apply_props(&StageProps {
+        asmr: true,
+        ..props.clone()
+    });
+    assert_eq!(engine.face_band, "weak");
+    assert!(
+        world_h(&engine) < normal,
+        "{} vs {normal}",
+        world_h(&engine)
+    );
+
+    engine.apply_props(&props);
+    assert_eq!(engine.face_band, "normal");
+    assert_eq!(world_h(&engine).to_bits(), normal.to_bits());
+}
+
+#[test]
+#[ignore = "requires local .assets/"]
+fn ambient_looks_cycle_and_tilt_the_head_without_spinning_its_bones() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    for skin in ["crf_skn_002_0001_01", "crf_skn_002_0001_99"] {
+        let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+        engine.apply_props(&stage_props(None, Some(skin)));
+        engine.resize(400.0, 800.0);
+        let (mut roll_x, mut finished) = (Vec::new(), 0);
+        for _ in 0..60 * 30 {
+            engine.step(1.0 / 60.0);
+            let avatar = engine.stage.avatar.as_ref().expect("avatar loaded");
+            let bone = avatar.skeleton().find_bone("control_roll_head");
+            roll_x.push(bone.expect("roll bone").x());
+            finished += u32::from(engine.gaze.look_finished());
+        }
+
+        let (min, max) = roll_x
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+        assert_eq!(finished, 0, "{skin}: a finished look was not replaced");
+        // One look reaches 110 units either way; piling up would reach thousands.
+        assert!((1.0..500.0).contains(&(max - min)), "{skin}: {min}..{max}");
+    }
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine character rigs)"]
+fn every_part_of_the_character_can_be_panned_into_view_at_any_zoom() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    for skin in ["crf_skn_002_0001_01", "crf_skn_002_0001_99"] {
+        let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+        engine.apply_props(&stage_props(None, Some(skin)));
+        engine.resize(400.0, 800.0);
+        for zoom in [1.0, 2.5] {
+            engine.command(&StageCommand::ZoomBy(zoom - engine.camera().zoom()));
+            let mut drag = |dx, dy| {
+                engine.command(&StageCommand::PanBy { dx, dy });
+                let view = *engine.view().unwrap();
+                let placement = engine
+                    .placement(engine.camera().zoom(), engine.camera().pan())
+                    .unwrap();
+                let bounds = engine.character.unwrap().placed(&placement);
+                let middle =
+                    Vec2::new(view.left, view.bottom) + Vec2::new(view.world_w, view.world_h) / 2.0;
+                (bounds, middle)
+            };
+            let (up, middle) = drag(1e5, -1e5);
+            assert!(up.min.y >= middle.y - 1.0, "{skin} x{zoom}: feet {up:?}");
+            assert!(up.min.x >= middle.x - 1.0, "{skin} x{zoom}: left {up:?}");
+            let (down, middle) = drag(-1e6, 1e6);
+            assert!(
+                down.max.y <= middle.y + 1.0,
+                "{skin} x{zoom}: hair {down:?}"
+            );
+            assert!(
+                down.max.x <= middle.x + 1.0,
+                "{skin} x{zoom}: right {down:?}"
+            );
+        }
+        // Zooming back out must not leave the character stranded outside the 1x limits.
+        engine.command(&StageCommand::ZoomBy(-5.0));
+        let zoomed_out = engine.camera().pan();
+        engine.command(&StageCommand::PanBy { dx: -1e6, dy: 1e6 });
+        assert_eq!(engine.camera().pan(), zoomed_out, "{skin}");
+    }
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine character rig)"]
+fn changing_emotion_mid_speech_switches_the_scrubbed_mouth_clip() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let bus = LipSyncBus::new();
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(bus.clone());
+    engine.resize(400.0, 800.0);
+    bus.set_rms(0.2);
+    let mut clips = std::collections::HashSet::new();
+    for emotion in EMOTIONS {
+        engine.apply_props(&StageProps {
+            emotion: Emotion::parse(emotion),
+            ..stage_props(None, Some("crf_skn_002_0001_01"))
+        });
+        engine.step(1.0 / 60.0);
+        let expected = engine
+            .gesture
+            .as_ref()
+            .and_then(|g| g.profile(emotion))
+            .and_then(|p| p.lip_sync_scrub_clip.clone());
+        let avatar = engine.stage.avatar.as_ref().unwrap();
+        assert_eq!(avatar.current_animation(MOUTH_TRACK), expected, "{emotion}");
+        clips.insert(expected);
+    }
+    assert_eq!(clips.len(), 3, "{clips:?}");
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine rigs)"]
+fn scene_rim_light_reaches_the_frame_only_while_the_toggle_is_on() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    engine.resize(400.0, 800.0);
+    let mut props = stage_props(Some("stage_01_001_04"), None);
+    let mut frame = FrameSnapshot::default();
+    for (on, expected) in [(true, Some(0xff5a_695a)), (false, None)] {
+        props.rim_enabled = on;
+        engine.apply_props(&props);
+        assert!(engine.snapshot_into(1, &mut frame));
+        assert_eq!(frame.rim.and_then(|light| light.color), expected);
+    }
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine rigs)"]
+fn a_scene_staged_for_both_postures_keeps_its_framing_when_the_posture_changes() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    engine.resize(400.0, 800.0);
+    let mut framing = |scene, skin| {
+        engine.apply_props(&stage_props(Some(scene), Some(skin)));
+        *engine.view().unwrap()
+    };
+    let (sitting, standing) = ("crf_skn_002_0001_01", "crf_skn_002_0001_99");
+    let both = "stage_01_002_01";
+    assert_eq!(framing(both, sitting), framing(both, standing));
+    let one = "stage_01_001_04";
+    assert_ne!(framing(one, sitting), framing(one, standing));
 }

@@ -96,6 +96,7 @@ export function AppShell() {
         attitude={stage.state().attitude}
         poseType={stage.state().poseType}
         hidden={stage.state().hidden}
+        asmr={shell().mode === 'asmr'}
         interactive={stage.state().interactive}
         maxFps={stageMaxFps(config().maxFps)}
         lowRamTextureCap={config().lowRamTextureCap}

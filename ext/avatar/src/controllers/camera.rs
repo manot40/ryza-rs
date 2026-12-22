@@ -1,14 +1,12 @@
-//! Y-up camera framing, player pan/zoom, character placement, scene cover bounds, and
-//! facial effect overlays (ports of `legacy/src/lib/avatar/engine/camera.ts`, `effects.ts`,
-//! and the pan/zoom/`placeCharacter`/`screenToWorld` parts of `avatar-engine.ts`).
+//! Y-up camera framing, player pan/zoom, character placement, and rig bounds (ports of
+//! `legacy/src/lib/avatar/engine/camera.ts` and the pan/zoom/`placeCharacter`/
+//! `screenToWorld` parts of `avatar-engine.ts`).
 
 use glam::Vec2;
-use rusty_spine::{Physics, Skeleton};
+use rusty_spine::{Physics, Skeleton, Slot};
 
-use super::{AnimationTracks, EntryParams, RandomSource, exp_smoothing, pick_anim, weighted};
-use crate::types::{
-    CamParams, CameraView, IntensityProfile, PostureCameraCatalog, ProjectConfig, SkinEntry,
-};
+use super::exp_smoothing;
+use crate::types::{CamParams, CameraView, PostureCameraCatalog};
 
 /// Reference camera zoom of the sitting framing.
 pub const REF_ZOOM: f32 = 1.93;
@@ -20,7 +18,7 @@ pub const PLAYER_ZOOM_MIN: f32 = 1.0;
 pub const PLAYER_ZOOM_MAX: f32 = 2.5;
 /// Player zoom step for buttons/wheel notches.
 pub const PLAYER_ZOOM_STEP: f32 = 0.25;
-/// Pan limit as a fraction of the visible world span.
+/// Pan always allowed either way, as a fraction of the visible world span.
 pub const PLAYER_PAN_LIMIT: f32 = 0.35;
 /// Time constant easing the displayed pan/zoom toward the player's target (seconds).
 pub const PLAYER_CAMERA_TAU: f32 = 0.08;
@@ -55,57 +53,6 @@ pub fn outfit_of(skin_id: &str) -> &str {
     id.strip_suffix("_01")
         .or_else(|| id.strip_suffix("_99"))
         .unwrap_or(id)
-}
-
-/// Postures an outfit ships rigs for, in index order (legacy `outfitPostures`).
-#[must_use]
-pub fn outfit_postures(outfit_id: &str, skins: &[SkinEntry]) -> Vec<&'static str> {
-    let base = outfit_of(outfit_id);
-    let mut out = Vec::new();
-    for skin in skins {
-        if !skin.has_spine
-            || skin.skel.as_deref().is_none_or(str::is_empty)
-            || !skin.id.starts_with(base)
-        {
-            continue;
-        }
-        if let Some(posture) = posture_of_skin_id(&skin.id)
-            && !out.contains(&posture)
-        {
-            out.push(posture);
-        }
-    }
-    out
-}
-
-/// The outfit can switch between sitting and standing (legacy `postureSwitchable`).
-#[must_use]
-pub fn posture_switchable(postures: &[&str]) -> bool {
-    postures.len() > 1
-}
-
-/// Effective posture: the stored choice if the outfit has it, else standing, else the
-/// outfit's first posture (legacy `postureKey`).
-#[must_use]
-pub fn resolve_posture_key(stored: Option<&str>, available: &[&'static str]) -> &'static str {
-    let want = match stored {
-        Some(POSTURE_SITTING) => POSTURE_SITTING,
-        _ => POSTURE_STANDING,
-    };
-    if available.is_empty() || available.contains(&want) {
-        return want;
-    }
-    if available.contains(&POSTURE_STANDING) {
-        POSTURE_STANDING
-    } else {
-        available[0]
-    }
-}
-
-/// Posture toggle should offer "reset to standing" (legacy `shouldResetPosture`).
-#[must_use]
-pub fn should_reset_posture(posture_key: &str) -> bool {
-    posture_key != POSTURE_STANDING
 }
 
 /// Derives camera framing for a posture (legacy `getCamParams`).
@@ -197,25 +144,6 @@ pub fn screen_to_world(view: &CameraView, css: Vec2) -> Vec2 {
     )
 }
 
-/// Inverse of [`screen_to_world`].
-#[must_use]
-pub fn world_to_screen(view: &CameraView, world: Vec2) -> Vec2 {
-    let ww = if view.world_w == 0.0 {
-        1.0
-    } else {
-        view.world_w
-    };
-    let wh = if view.world_h == 0.0 {
-        1.0
-    } else {
-        view.world_h
-    };
-    Vec2::new(
-        (world.x - view.left) / ww * view.css_w.max(1.0),
-        view.css_h - (world.y - view.bottom) / wh * view.css_h.max(1.0),
-    )
-}
-
 /// Player-controlled character pan (world units) and zoom, with eased display values.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlayerCamera {
@@ -236,10 +164,35 @@ impl Default for PlayerCamera {
     }
 }
 
-fn clamp_pan(value: f32, span: f32) -> f32 {
-    let lim = span * PLAYER_PAN_LIMIT;
-    let v = if value.is_finite() { value } else { 0.0 };
-    v.clamp(-lim.abs(), lim.abs())
+/// How far the character may be panned, in world units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanLimits {
+    min: Vec2,
+    max: Vec2,
+}
+
+impl PanLimits {
+    /// Lets every edge of the unpanned `character` (at the target zoom) reach the middle of
+    /// the view, and always at least [`PLAYER_PAN_LIMIT`] of the view.
+    ///
+    /// Legacy stopped at [`PLAYER_PAN_LIMIT`] whatever the zoom, which left most of a
+    /// zoomed-in character out of reach.
+    #[must_use]
+    pub fn new(view: &CameraView, character: Option<Bounds>) -> Self {
+        let span = Vec2::new(view.world_w, view.world_h);
+        let middle = Vec2::new(view.left, view.bottom) + span / 2.0;
+        let least = span * PLAYER_PAN_LIMIT;
+        character.map_or(
+            Self {
+                min: -least,
+                max: least,
+            },
+            |c| Self {
+                min: (middle - c.max).min(-least),
+                max: (middle - c.min).max(least),
+            },
+        )
+    }
 }
 
 impl PlayerCamera {
@@ -273,40 +226,31 @@ impl PlayerCamera {
         self.shown_pan
     }
 
-    /// Drags the character by CSS pixels; returns the clamped target pan (legacy `panBy`).
+    /// Drags the character by CSS pixels (legacy `panBy`); callers then [`Self::clamp_pan`].
     ///
     /// Screen Y grows downward and world Y upward, so the sprite follows the pointer.
-    pub fn pan_by(&mut self, view: &CameraView, drag_px: Vec2) -> Vec2 {
-        if view.world_w == 0.0 || view.css_w == 0.0 || view.css_h == 0.0 {
-            return self.pan;
+    pub fn pan_by(&mut self, view: &CameraView, drag_px: Vec2) {
+        if view.css_w > 0.0 && view.css_h > 0.0 && drag_px.is_finite() {
+            self.pan.x += drag_px.x * view.world_w / view.css_w;
+            self.pan.y -= drag_px.y * view.world_h / view.css_h;
         }
-        let world_per_px = Vec2::new(view.world_w / view.css_w, view.world_h / view.css_h);
-        self.pan.x = clamp_pan(self.pan.x + drag_px.x * world_per_px.x, view.world_w);
-        self.pan.y = clamp_pan(self.pan.y - drag_px.y * world_per_px.y, view.world_h);
-        self.pan
     }
 
-    /// Re-clamps the pan after a viewport change (legacy `clampCharPan`).
-    pub fn clamp_to_view(&mut self, view: &CameraView) {
-        if view.world_w == 0.0 {
-            return;
-        }
-        self.pan.x = clamp_pan(self.pan.x, view.world_w);
-        self.pan.y = clamp_pan(self.pan.y, view.world_h);
+    /// Keeps the pan within `limits` after a drag, zoom, or layout change (legacy
+    /// `clampCharPan`).
+    pub fn clamp_pan(&mut self, limits: &PanLimits) {
+        self.pan = self.pan.clamp(limits.min, limits.max);
     }
 
-    /// Adds `delta` to the zoom within `1.0..=2.5`; returns the new target (legacy `zoomBy`).
-    pub fn zoom_by(&mut self, delta: f32) -> f32 {
-        let z = if self.zoom > 0.0 { self.zoom } else { 1.0 };
-        self.zoom = (z + delta).clamp(PLAYER_ZOOM_MIN, PLAYER_ZOOM_MAX);
-        self.zoom
+    /// Adds `delta` to the zoom within `1.0..=2.5` (legacy `zoomBy`).
+    pub fn zoom_by(&mut self, delta: f32) {
+        self.zoom = (self.zoom + delta).clamp(PLAYER_ZOOM_MIN, PLAYER_ZOOM_MAX);
     }
 
     /// Resets zoom to 1 and pan to 0 (legacy `zoomReset`).
-    pub fn zoom_reset(&mut self) -> f32 {
+    pub fn zoom_reset(&mut self) {
         self.zoom = 1.0;
         self.pan = Vec2::ZERO;
-        1.0
     }
 
     /// Eases the displayed pan/zoom toward the targets.
@@ -314,12 +258,6 @@ impl PlayerCamera {
         let k = exp_smoothing(dt, PLAYER_CAMERA_TAU);
         self.shown_pan += (self.pan - self.shown_pan) * k;
         self.shown_zoom += (self.zoom - self.shown_zoom) * k;
-    }
-
-    /// Jumps the displayed values to the targets.
-    pub fn snap(&mut self) {
-        self.shown_pan = self.pan;
-        self.shown_zoom = self.zoom;
     }
 }
 
@@ -423,348 +361,110 @@ pub fn place_character(input: &PlacementInput<'_>) -> Placement {
 }
 
 // ---------------------------------------------------------------------------
-// coverFor
+// Rig bounds
 // ---------------------------------------------------------------------------
 
-/// Axis-aligned world bounds of the largest visible attachment (legacy `coverFor`).
+/// Axis-aligned bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CoverRect {
-    /// Left.
-    pub x0: f32,
-    /// Right.
-    pub x1: f32,
-    /// Bottom.
-    pub y0: f32,
-    /// Top.
-    pub y1: f32,
-    /// Width.
-    pub w: f32,
-    /// Height.
-    pub h: f32,
+pub struct Bounds {
+    /// Bottom-left corner.
+    pub min: Vec2,
+    /// Top-right corner.
+    pub max: Vec2,
 }
 
-impl CoverRect {
-    fn from_bounds(x0: f32, x1: f32, y0: f32, y1: f32) -> Option<Self> {
-        (x1 > x0 && y1 > y0).then_some(Self {
-            x0,
-            x1,
-            y0,
-            y1,
-            w: x1 - x0,
-            h: y1 - y0,
-        })
-    }
-
-    fn area(&self) -> f32 {
-        self.w * self.h
-    }
-}
-
-/// Bounds of interleaved `[x, y, …]` world vertices; `None` when degenerate, shorter than
-/// a triangle, or containing non-finite values.
-#[must_use]
-pub fn vertex_bounds(verts: &[f32]) -> Option<CoverRect> {
-    if verts.len() < 6 {
-        return None;
-    }
-    let (mut x0, mut x1, mut y0, mut y1) = (1e9_f32, -1e9_f32, 1e9_f32, -1e9_f32);
-    let (pairs, _) = verts.as_chunks::<2>();
-    for &[x, y] in pairs {
-        if !x.is_finite() || !y.is_finite() {
-            return None;
+impl Bounds {
+    /// Bounds of `points`; `None` when empty in either axis or not finite.
+    fn of(points: impl IntoIterator<Item = Vec2>) -> Option<Self> {
+        let mut bounds = Self {
+            min: Vec2::INFINITY,
+            max: Vec2::NEG_INFINITY,
+        };
+        for point in points {
+            if !point.is_finite() {
+                return None;
+            }
+            bounds.min = bounds.min.min(point);
+            bounds.max = bounds.max.max(point);
         }
-        x0 = x0.min(x);
-        x1 = x1.max(x);
-        y0 = y0.min(y);
-        y1 = y1.max(y);
+        bounds.min.cmplt(bounds.max).all().then_some(bounds)
     }
-    CoverRect::from_bounds(x0, x1, y0, y1)
-}
 
-/// Bounds of a `width × height` region quad under a bone's world matrix (legacy fallback
-/// for regions whose computed vertices degenerate).
-#[must_use]
-pub fn region_corner_bounds(width: f32, height: f32, matrix: [f32; 6]) -> Option<CoverRect> {
-    let [a, b, c, d, wx, wy] = matrix;
-    if width == 0.0 || height == 0.0 || !a.is_finite() {
-        return None;
+    /// Width and height.
+    #[must_use]
+    pub fn size(&self) -> Vec2 {
+        self.max - self.min
     }
-    let (hw, hh) = (width / 2.0, height / 2.0);
-    let (mut x0, mut x1, mut y0, mut y1) = (1e9_f32, -1e9_f32, 1e9_f32, -1e9_f32);
-    for (cx, cy) in [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)] {
-        let px = cx * a + cy * b + wx;
-        let py = cx * c + cy * d + wy;
-        x0 = x0.min(px);
-        x1 = x1.max(px);
-        y0 = y0.min(py);
-        y1 = y1.max(py);
-    }
-    CoverRect::from_bounds(x0, x1, y0, y1)
-}
 
-/// Keeps the larger-area rect.
-#[must_use]
-pub fn larger_cover(best: Option<CoverRect>, candidate: CoverRect) -> CoverRect {
-    match best {
-        Some(b) if b.area() >= candidate.area() => b,
-        _ => candidate,
+    /// Skeleton-local bounds as drawn at `placement`.
+    #[must_use]
+    pub fn placed(&self, placement: &Placement) -> Self {
+        let root = Vec2::new(placement.x, placement.y);
+        Self {
+            min: root + self.min * placement.scale,
+            max: root + self.max * placement.scale,
+        }
     }
 }
 
-/// Largest visible region/mesh attachment bounds of a scene skeleton in its setup world
-/// transform. Callers cache the result per loaded scene (legacy `_coverDone`).
-pub fn cover_for(skeleton: &mut Skeleton) -> Option<CoverRect> {
+/// Bounds of the region or mesh attached to `slot`.
+fn attachment_bounds(slot: &Slot) -> Option<Bounds> {
+    let attachment = slot.attachment()?;
+    let mut verts = Vec::new();
+    if let Some(region) = attachment.as_region() {
+        verts.resize(8, 0.0);
+        // SAFETY: `region` is the attachment currently bound to `slot`, and `verts` holds the
+        // 8 floats it writes.
+        #[expect(
+            unsafe_code,
+            reason = "rusty_spine exposes world vertices only as unsafe"
+        )]
+        unsafe {
+            region.compute_world_vertices(slot, &mut verts, 0, 2);
+        }
+    } else if let Some(mesh) = attachment.as_mesh() {
+        let len = mesh.world_vertices_length();
+        verts.resize(usize::try_from(len).ok()?, 0.0);
+        // SAFETY: `mesh` is the attachment bound to `slot`; `verts` is sized to
+        // `world_vertices_length`, the exact float count written with stride 2.
+        #[expect(
+            unsafe_code,
+            reason = "rusty_spine exposes world vertices only as unsafe"
+        )]
+        unsafe {
+            mesh.compute_world_vertices(slot, 0, len, &mut verts, 0, 2);
+        }
+    }
+    Bounds::of(verts.as_chunks().0.iter().copied().map(Vec2::from_array))
+}
+
+/// Bounds of every visible attachment in the skeleton's current pose.
+fn visible_bounds(skeleton: &mut Skeleton) -> Vec<Bounds> {
     skeleton.update_world_transform(Physics::None);
-    let mut best: Option<CoverRect> = None;
-    let mut verts: Vec<f32> = Vec::new();
-    for slot in skeleton.slots() {
-        if !slot.bone().active() {
-            continue;
-        }
-        let Some(attachment) = slot.attachment() else {
-            continue;
-        };
-        let rect = if let Some(region) = attachment.as_region() {
-            verts.clear();
-            verts.resize(8, 0.0);
-            // SAFETY: `region` is the attachment currently bound to `slot`, which is the
-            // slot it was resolved from, and `verts` holds the 8 floats it writes.
-            #[expect(
-                unsafe_code,
-                reason = "rusty_spine exposes world vertices only as unsafe"
-            )]
-            unsafe {
-                region.compute_world_vertices(&slot, &mut verts, 0, 2);
-            }
-            vertex_bounds(&verts).or_else(|| {
-                let bone = slot.bone();
-                region_corner_bounds(
-                    region.width(),
-                    region.height(),
-                    [
-                        bone.a(),
-                        bone.b(),
-                        bone.c(),
-                        bone.d(),
-                        bone.world_x(),
-                        bone.world_y(),
-                    ],
-                )
-            })
-        } else if let Some(mesh) = attachment.as_mesh() {
-            let Ok(len) = usize::try_from(mesh.world_vertices_length()) else {
-                continue;
-            };
-            if len < 6 {
-                continue;
-            }
-            verts.clear();
-            verts.resize(len, 0.0);
-            // SAFETY: `mesh` is the attachment bound to `slot`; `verts` is sized to
-            // `world_vertices_length`, the exact float count written with stride 2.
-            #[expect(
-                unsafe_code,
-                reason = "rusty_spine exposes world vertices only as unsafe"
-            )]
-            unsafe {
-                mesh.compute_world_vertices(
-                    &slot,
-                    0,
-                    mesh.world_vertices_length(),
-                    &mut verts,
-                    0,
-                    2,
-                );
-            }
-            vertex_bounds(&verts)
-        } else {
-            None
-        };
-        if let Some(rect) = rect {
-            best = Some(larger_cover(best, rect));
-        }
-    }
-    best
+    skeleton
+        .slots()
+        .filter(|slot| slot.bone().active())
+        .filter_map(|slot| attachment_bounds(&slot))
+        .collect()
 }
 
-// ---------------------------------------------------------------------------
-// effects.ts
-// ---------------------------------------------------------------------------
-
-/// Primary effect overlay track.
-pub const FX_TRACK: usize = 5;
-/// Extra effect overlay tracks.
-pub const FX_EXTRA_TRACKS: [usize; 3] = [7, 15, 16];
-/// Crossfade for effect changes.
-pub const FX_MIX: f32 = 0.28;
-/// Fallback "blush off" clip.
-pub const FX_OFF_FALLBACK: &str = "facial_add_blush_000_off";
-
-/// Slot is always hidden (`nose_hi`, `cheek_line`) or hidden while effects are off.
-#[must_use]
-pub fn is_fx_slot_hidden(slot_name: &str, keep_on: bool) -> bool {
-    if slot_name.contains("nose_hi") || slot_name.contains("cheek_line") {
-        return true;
-    }
-    !keep_on
-        && [
-            "face_cheek",
-            "face_pale",
-            "face_tear",
-            "face_sweat",
-            "mouth_drool",
-        ]
-        .iter()
-        .any(|p| slot_name.contains(p))
+/// The largest visible attachment of a scene, which backs the whole view (legacy
+/// `coverFor`).
+pub fn cover_for(skeleton: &mut Skeleton) -> Option<Bounds> {
+    visible_bounds(skeleton).into_iter().max_by(|a, b| {
+        a.size()
+            .element_product()
+            .total_cmp(&b.size().element_product())
+    })
 }
 
-/// Clears attachments of effect slots that should be hidden (legacy `hideFxSlots`, run
-/// before world transforms each frame).
-pub fn hide_fx_slots(skeleton: &mut Skeleton, keep_on: bool) {
-    for mut slot in skeleton.slots_mut() {
-        if is_fx_slot_hidden(slot.data().name(), keep_on) {
-            // SAFETY: clearing to `None` attaches nothing, so no foreign attachment can be
-            // bound to this slot.
-            #[expect(
-                unsafe_code,
-                reason = "rusty_spine exposes Slot::set_attachment as unsafe"
-            )]
-            unsafe {
-                slot.set_attachment(None);
-            }
-        }
-    }
-}
-
-/// Emotion inputs for [`EffectsController::sync_fx`].
-#[derive(Debug, Clone, Copy)]
-pub struct FxContext<'a> {
-    /// Current emotion id.
-    pub emotion: &'a str,
-    /// Current tension band.
-    pub band: &'a str,
-    /// Active intensity tables.
-    pub intensity: Option<&'a IntensityProfile>,
-    /// Project configuration (`fxOnAnimNames` / `fxOffAnimNames`).
-    pub project: Option<&'a ProjectConfig>,
-}
-
-/// Facial effect overlay state (legacy `EffectsController`).
-#[derive(Debug, Clone, Default)]
-pub struct EffectsController {
-    fx_on: bool,
-    fx_key: String,
-    memo_key: String,
-    memo_names: Option<Vec<String>>,
-}
-
-impl EffectsController {
-    /// Creates a controller with effects off.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Resets state (legacy `reset`).
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Effect overlays are currently on.
-    #[must_use]
-    pub fn fx_on(&self) -> bool {
-        self.fx_on
-    }
-
-    /// Effect names for `emotion|band`, rolled once and memoized (legacy `effectNames`).
-    pub fn effect_names(
-        &mut self,
-        emotion: &str,
-        band: &str,
-        intensity: Option<&IntensityProfile>,
-        rng: &mut impl RandomSource,
-    ) -> &[String] {
-        let key = format!("{emotion}|{band}");
-        if self.memo_names.is_none() || self.memo_key != key {
-            let sets = intensity.map_or(&[][..], |i| i.effect_sets.as_slice());
-            let live: Vec<_> = sets
-                .iter()
-                .filter(|s| !s.names.is_empty() && s.weight.is_none_or(|w| w > 0.0))
-                .collect();
-            let names = weighted(&live, |s| s.weight.filter(|w| *w > 0.0).unwrap_or(1.0), rng)
-                .map_or_else(Vec::new, |s| s.names.clone());
-            self.memo_key = key;
-            self.memo_names = Some(names);
-        }
-        self.memo_names.as_deref().unwrap_or(&[])
-    }
-
-    /// Applies effect overlays for the current emotion (legacy `syncFx`).
-    ///
-    /// No-op when the effect set is unchanged unless `immediate`.
-    pub fn sync_fx<T: AnimationTracks + ?Sized>(
-        &mut self,
-        immediate: bool,
-        tracks: &mut T,
-        ctx: &FxContext<'_>,
-        rng: &mut impl RandomSource,
-    ) {
-        let pc = ctx.project;
-        let names = self
-            .effect_names(ctx.emotion, ctx.band, ctx.intensity, rng)
-            .to_vec();
-        let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
-        sorted.sort_unstable();
-        let key = sorted.join(",");
-        if key == self.fx_key && !immediate {
-            return;
-        }
-        self.fx_key = key;
-
-        let mix = if immediate { 0.0 } else { FX_MIX };
-        let on_map = pc.map(|c| &c.fx_on_anim_names);
-        let off_map = pc.map(|c| &c.fx_off_anim_names);
-
-        if names.is_empty() {
-            self.fx_on = false;
-            let off_name = off_map.and_then(|m| m.get("blush001")).map(String::as_str);
-            let clip = pick_anim(tracks, off_name)
-                .or_else(|| pick_anim(tracks, Some(FX_OFF_FALLBACK)))
-                .map(std::borrow::Cow::into_owned);
-            match clip {
-                Some(clip) => {
-                    tracks.set_animation(FX_TRACK, &clip, false, EntryParams::mix(mix));
-                }
-                None => tracks.set_empty_animation(FX_TRACK, mix),
-            }
-            for track in FX_EXTRA_TRACKS {
-                tracks.set_empty_animation(track, mix);
-            }
-            return;
-        }
-
-        self.fx_on = true;
-        let resolve = |tracks: &T, name: &str| {
-            let mapped = on_map
-                .and_then(|m| m.get(name))
-                .map_or(name, String::as_str);
-            pick_anim(tracks, Some(mapped)).map(std::borrow::Cow::into_owned)
-        };
-        match resolve(tracks, &names[0]) {
-            Some(clip) => {
-                tracks.set_animation(FX_TRACK, &clip, true, EntryParams::mix(mix));
-            }
-            None => tracks.set_empty_animation(FX_TRACK, mix),
-        }
-        for (i, track) in FX_EXTRA_TRACKS.into_iter().enumerate() {
-            match names.get(i + 1).and_then(|n| resolve(tracks, n)) {
-                Some(clip) => {
-                    tracks.set_animation(track, &clip, true, EntryParams::mix(mix));
-                }
-                None => tracks.set_empty_animation(track, mix),
-            }
-        }
-    }
+/// Bounds of the whole character, feet to hair.
+pub fn character_bounds(skeleton: &mut Skeleton) -> Option<Bounds> {
+    Bounds::of(
+        visible_bounds(skeleton)
+            .into_iter()
+            .flat_map(|b| [b.min, b.max]),
+    )
 }
 
 #[cfg(test)]
@@ -772,8 +472,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::controllers::test_support::{FakeTracks, SeqRandom, TrackOp};
-    use crate::types::{EffectSet, PostureCamAsmr, PostureCamBase, PostureCamEntry};
+    use crate::types::{PostureCamAsmr, PostureCamBase, PostureCamEntry};
 
     fn view(
         left: f32,
@@ -875,83 +574,15 @@ mod tests {
     }
 
     #[test]
-    fn screen_world_round_trip_is_y_up() {
+    fn screen_to_world_is_y_up() {
         let v = view(-500.0, -1000.0, 1000.0, 2000.0, 500.0, 1000.0);
         let bottom_left = screen_to_world(&v, Vec2::new(0.0, 1000.0));
         assert_eq!(bottom_left, Vec2::new(-500.0, -1000.0));
         let top = screen_to_world(&v, Vec2::new(250.0, 0.0));
         assert_eq!(top, Vec2::new(0.0, 1000.0));
-        let back = world_to_screen(&v, Vec2::new(123.0, -456.0));
-        let again = screen_to_world(&v, back);
-        assert!((again - Vec2::new(123.0, -456.0)).length() < 1e-3);
     }
 
     // ---- pan-posture.test.ts ----
-
-    fn skins() -> Vec<SkinEntry> {
-        let skin = |id: &str| SkinEntry {
-            id: id.into(),
-            has_spine: true,
-            skel: Some("skel".into()),
-            ..SkinEntry::default()
-        };
-        vec![
-            skin("crf_skn_002_0001_01"),
-            skin("crf_skn_002_0001_99"),
-            skin("crf_skn_002_0002_01"),
-        ]
-    }
-
-    #[test]
-    fn outfit_postures_detects_available_postures() {
-        let dual = outfit_postures("crf_skn_002_0001", &skins());
-        assert_eq!(dual.len(), 2);
-        assert!(dual.contains(&POSTURE_STANDING) && dual.contains(&POSTURE_SITTING));
-        assert_eq!(
-            outfit_postures("crf_skn_002_0002", &skins()),
-            vec![POSTURE_SITTING]
-        );
-    }
-
-    #[test]
-    fn posture_switchable_requires_two_postures() {
-        assert!(posture_switchable(&outfit_postures(
-            "crf_skn_002_0001_99",
-            &skins()
-        )));
-        assert!(!posture_switchable(&outfit_postures(
-            "crf_skn_002_0002_01",
-            &skins()
-        )));
-    }
-
-    #[test]
-    fn posture_key_falls_back_when_outfit_lacks_stored_posture() {
-        let single = outfit_postures("crf_skn_002_0002_01", &skins());
-        assert_eq!(
-            resolve_posture_key(Some(POSTURE_STANDING), &single),
-            POSTURE_SITTING
-        );
-        let dual = outfit_postures("crf_skn_002_0001_99", &skins());
-        assert_eq!(
-            resolve_posture_key(Some(POSTURE_SITTING), &dual),
-            POSTURE_SITTING
-        );
-        assert_eq!(resolve_posture_key(None, &dual), POSTURE_STANDING);
-    }
-
-    #[test]
-    fn should_reset_posture_only_when_not_standing() {
-        let dual = outfit_postures("crf_skn_002_0001_99", &skins());
-        assert!(!should_reset_posture(resolve_posture_key(
-            Some(POSTURE_STANDING),
-            &dual
-        )));
-        assert!(should_reset_posture(resolve_posture_key(
-            Some(POSTURE_SITTING),
-            &dual
-        )));
-    }
 
     #[test]
     fn outfit_of_strips_posture_suffix_and_defaults() {
@@ -962,34 +593,67 @@ mod tests {
         assert_eq!(posture_of_skin_id("x_02"), None);
     }
 
+    fn bounds(min: [f32; 2], max: [f32; 2]) -> Bounds {
+        Bounds {
+            min: Vec2::from_array(min),
+            max: Vec2::from_array(max),
+        }
+    }
+
     #[test]
-    fn pan_by_moves_with_pointer_and_clamps_to_limit() {
+    fn pan_by_follows_the_pointer_in_world_units() {
         let mut cam = PlayerCamera::new();
-        assert_eq!(cam.pan(), Vec2::ZERO);
         let v = view(-500.0, -1000.0, 1000.0, 2000.0, 500.0, 1000.0);
-        let pan = cam.pan_by(&v, Vec2::new(50.0, -30.0));
-        assert!(pan.x > 0.0 && pan.y > 0.0, "pan {pan}");
-        let clamped = cam.pan_by(&v, Vec2::new(99_999.0, 99_999.0));
-        assert!(clamped.x <= 1000.0 * PLAYER_PAN_LIMIT);
-        assert!(clamped.y.abs() <= 2000.0 * PLAYER_PAN_LIMIT);
+        cam.pan_by(&v, Vec2::new(50.0, -30.0));
+        assert_eq!(cam.pan(), Vec2::new(100.0, 60.0));
         cam.zoom_reset();
         assert_eq!(cam.pan(), Vec2::ZERO);
-        assert_eq!(cam.zoom(), 1.0);
     }
 
     #[test]
     fn pan_by_ignores_degenerate_view() {
         let mut cam = PlayerCamera::new();
         let v = view(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        assert_eq!(cam.pan_by(&v, Vec2::new(10.0, 10.0)), Vec2::ZERO);
+        cam.pan_by(&v, Vec2::new(10.0, 10.0));
+        assert_eq!(cam.pan(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn pan_limits_let_each_character_edge_reach_the_middle_of_the_view() {
+        let v = view(-500.0, 0.0, 1000.0, 2000.0, 500.0, 1000.0);
+        let mut cam = PlayerCamera::new();
+        cam.pan = Vec2::splat(1e6);
+        cam.clamp_pan(&PanLimits::new(
+            &v,
+            Some(bounds([-100.0, -3000.0], [800.0, 1800.0])),
+        ));
+        // Feet at -3000 rise to the middle (1000); the left edge is close, so the minimum wins.
+        assert_eq!(cam.pan(), Vec2::new(350.0, 4000.0));
+        cam.pan = Vec2::splat(-1e6);
+        cam.clamp_pan(&PanLimits::new(
+            &v,
+            Some(bounds([-100.0, -3000.0], [800.0, 1800.0])),
+        ));
+        assert_eq!(cam.pan(), Vec2::new(-800.0, -800.0));
+    }
+
+    #[test]
+    fn pan_limits_without_a_character_are_a_fraction_of_the_view() {
+        let v = view(-500.0, 0.0, 1000.0, 2000.0, 500.0, 1000.0);
+        let limits = PanLimits::new(&v, None);
+        assert_eq!(limits.max, Vec2::new(350.0, 700.0));
+        assert_eq!(limits.min, -limits.max);
     }
 
     #[test]
     fn zoom_by_clamps_to_player_range() {
         let mut cam = PlayerCamera::new();
-        assert_eq!(cam.zoom_by(PLAYER_ZOOM_STEP), 1.25);
-        assert_eq!(cam.zoom_by(10.0), PLAYER_ZOOM_MAX);
-        assert_eq!(cam.zoom_by(-10.0), PLAYER_ZOOM_MIN);
+        cam.zoom_by(PLAYER_ZOOM_STEP);
+        assert_eq!(cam.zoom(), 1.25);
+        cam.zoom_by(10.0);
+        assert_eq!(cam.zoom(), PLAYER_ZOOM_MAX);
+        cam.zoom_by(-10.0);
+        assert_eq!(cam.zoom(), PLAYER_ZOOM_MIN);
     }
 
     #[test]
@@ -1003,10 +667,6 @@ mod tests {
             cam.shown_zoom()
         };
         assert!((run(60.0, 15) - run(120.0, 30)).abs() < 1e-4);
-        let mut cam = PlayerCamera::new();
-        cam.zoom_by(1.0);
-        cam.snap();
-        assert_eq!(cam.shown_zoom(), 2.0);
     }
 
     #[test]
@@ -1053,155 +713,30 @@ mod tests {
         assert!((placed.y - 0.71 * 800.0).abs() < 1e-3, "y {}", placed.y);
     }
 
-    // ---- coverFor geometry ----
+    // ---- Rig bounds ----
 
     #[test]
-    fn vertex_bounds_rejects_degenerate_and_non_finite() {
-        assert!(vertex_bounds(&[0.0, 0.0, 1.0, 1.0]).is_none());
-        assert!(vertex_bounds(&[0.0, 0.0, 1.0, 0.0, 2.0, 0.0]).is_none());
-        assert!(vertex_bounds(&[0.0, 0.0, f32::NAN, 1.0, 2.0, 2.0]).is_none());
-        let r = vertex_bounds(&[0.0, 0.0, 4.0, 0.0, 4.0, 2.0]).unwrap();
-        assert_eq!((r.w, r.h), (4.0, 2.0));
-    }
-
-    #[test]
-    fn region_corner_bounds_applies_bone_matrix() {
-        let r = region_corner_bounds(4.0, 2.0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
-        assert_eq!((r.x0, r.x1, r.y0, r.y1), (8.0, 12.0, 19.0, 21.0));
-        assert!(region_corner_bounds(0.0, 2.0, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).is_none());
-    }
-
-    #[test]
-    fn larger_cover_keeps_biggest_area() {
-        let small = vertex_bounds(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0]).unwrap();
-        let big = vertex_bounds(&[0.0, 0.0, 5.0, 0.0, 5.0, 5.0]).unwrap();
-        assert_eq!(larger_cover(Some(big), small), big);
-        assert_eq!(larger_cover(Some(small), big), big);
-        assert_eq!(larger_cover(None, small), small);
-    }
-
-    // ---- effects.ts ----
-
-    #[test]
-    fn fx_slot_rules_match_legacy_patterns() {
-        assert!(is_fx_slot_hidden("face_nose_hi", true));
-        assert!(is_fx_slot_hidden("cheek_line_L", true));
-        assert!(is_fx_slot_hidden("face_tear_L", false));
-        assert!(!is_fx_slot_hidden("face_tear_L", true));
-        assert!(!is_fx_slot_hidden("arm_L", false));
-    }
-
-    fn intensity_with(sets: Vec<EffectSet>) -> IntensityProfile {
-        IntensityProfile {
-            effect_sets: sets,
-            ..IntensityProfile::default()
-        }
-    }
-
-    #[test]
-    fn effect_names_are_memoized_per_emotion_band() {
-        let ip = intensity_with(vec![
-            EffectSet {
-                weight: Some(1.0),
-                names: vec!["tear001".into()],
-            },
-            EffectSet {
-                weight: Some(1.0),
-                names: vec!["blush001".into()],
-            },
-        ]);
-        let mut fx = EffectsController::new();
-        let first = fx
-            .effect_names("sad", "low", Some(&ip), &mut SeqRandom::constant(0.1))
-            .to_vec();
-        let again = fx
-            .effect_names("sad", "low", Some(&ip), &mut SeqRandom::constant(0.9))
-            .to_vec();
-        assert_eq!(first, again);
-        let other = fx
-            .effect_names("sad", "high", Some(&ip), &mut SeqRandom::constant(0.9))
-            .to_vec();
-        assert_eq!(other, vec!["blush001".to_owned()]);
-    }
-
-    #[test]
-    fn sync_fx_without_effects_plays_off_clip_and_clears_extras() {
-        let mut tracks = FakeTracks::with_animations(&[FX_OFF_FALLBACK]);
-        let mut fx = EffectsController::new();
-        let ctx = FxContext {
-            emotion: "neutral",
-            band: "low",
-            intensity: None,
-            project: None,
-        };
-        fx.sync_fx(true, &mut tracks, &ctx, &mut SeqRandom::constant(0.5));
-        assert!(!fx.fx_on());
+    fn bounds_reject_degenerate_and_non_finite_points() {
+        let of = |points: &[[f32; 2]]| Bounds::of(points.iter().copied().map(Vec2::from_array));
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]), None);
+        assert_eq!(of(&[[0.0, 0.0], [f32::NAN, 1.0], [2.0, 2.0]]), None);
         assert_eq!(
-            tracks.ops,
-            vec![
-                TrackOp::Set {
-                    track: FX_TRACK,
-                    name: FX_OFF_FALLBACK.into(),
-                    looping: false,
-                    params: EntryParams::mix(0.0),
-                },
-                TrackOp::SetEmpty { track: 7, mix: 0.0 },
-                TrackOp::SetEmpty {
-                    track: 15,
-                    mix: 0.0
-                },
-                TrackOp::SetEmpty {
-                    track: 16,
-                    mix: 0.0
-                },
-            ]
+            of(&[[0.0, 0.0], [4.0, 0.0], [4.0, 2.0]]),
+            Some(bounds([0.0, 0.0], [4.0, 2.0]))
         );
     }
 
     #[test]
-    fn sync_fx_maps_effect_names_and_skips_unchanged_sets() {
-        let ip = intensity_with(vec![EffectSet {
-            weight: None,
-            names: vec!["tear001".into(), "blush001".into()],
-        }]);
-        let mut pc = ProjectConfig::default();
-        pc.fx_on_anim_names
-            .insert("tear001".into(), "facial_add_tear_001_on".into());
-        let mut tracks = FakeTracks::with_animations(&["facial_add_tear_001_on", "blush001"]);
-        let mut fx = EffectsController::new();
-        let mut rng = SeqRandom::constant(0.5);
-        let ctx = FxContext {
-            emotion: "sad",
-            band: "low",
-            intensity: Some(&ip),
-            project: Some(&pc),
+    fn placed_bounds_scale_around_the_skeleton_root() {
+        let placement = Placement {
+            x: 10.0,
+            y: 100.0,
+            scale: 2.0,
         };
-        fx.sync_fx(false, &mut tracks, &ctx, &mut rng);
-        assert!(fx.fx_on());
         assert_eq!(
-            tracks.ops[..2],
-            [
-                TrackOp::Set {
-                    track: FX_TRACK,
-                    name: "facial_add_tear_001_on".into(),
-                    looping: true,
-                    params: EntryParams::mix(FX_MIX),
-                },
-                TrackOp::Set {
-                    track: 7,
-                    name: "blush001".into(),
-                    looping: true,
-                    params: EntryParams::mix(FX_MIX),
-                },
-            ]
-        );
-        assert_eq!(tracks.ops.len(), 4);
-        tracks.ops.clear();
-        fx.sync_fx(false, &mut tracks, &ctx, &mut rng);
-        assert_eq!(
-            tracks.ops,
-            Vec::new(),
-            "unchanged effect set must not requeue"
+            bounds([-1.0, -5.0], [1.0, 5.0]).placed(&placement),
+            bounds([8.0, 90.0], [12.0, 110.0])
         );
     }
 }
