@@ -353,10 +353,12 @@ export class TalkLoop {
     if (end.kind === 'done') {
       const spoken = turn.reply.trim();
       const durationMs = spoken
-        ? await this.#backend.speakReply(turn.id, live.userText, spoken, live.emotion).catch((error: unknown) => {
-            this.#onFailure?.('voice', String(error));
-            return 0;
-          })
+        ? await this.#backend
+            .speakReply(turn.id, live.userText, spoken, live.emotion)
+            .catch((error: unknown) => {
+              this.#onFailure?.('voice', String(error));
+              return 0;
+            })
         : 0;
       turn.patch({ status: 'done' });
       if (turn.reply) {

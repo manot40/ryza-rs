@@ -187,6 +187,14 @@ test('the chat log searches, filters favorites, toggles a favorite and clears be
     await toastGone(app, 'Removed from favorites');
     await app.press('id:filter-all');
     await app.waitUntil(() => chatLogRows(app) === 3);
+    // Rewind drops entries after hv-2; hv-3 (latest) has no rewind button.
+    expect(app.shows('id:chat-log-rewind-hv-3')).toBe(false);
+    await app.press('id:chat-log-rewind-hv-2');
+    await app.waitFor('id:confirm-accept');
+    await app.press('id:confirm-accept');
+    await app.waitUntil(() => chatLogRows(app) === 2);
+    expect(app.shows('id:chat-log-row-hv-3')).toBe(false);
+    await toastGone(app, 'Conversation rewound');
     await app.press('id:chat-log-clear');
     await app.waitFor('id:confirm-accept');
     await app.press('id:confirm-accept');

@@ -398,7 +398,9 @@ export function DialogueBox(props: DialogueBoxProps) {
                   variant="ghost"
                   selected={favorite()}
                   class="size-5 p-0"
-                  accessibilityLabel={favorite() ? t('talk.remove_favorite') : t('historyview.add_to_favorites')}
+                  accessibilityLabel={
+                    favorite() ? t('talk.remove_favorite') : t('historyview.add_to_favorites')
+                  }
                   onPress={toggleFavorite}>
                   <Icon name="star" size={12} color={favorite() ? 'gold' : 'muted-foreground'} />
                 </Button>
