@@ -18,7 +18,7 @@ use crate::nsh_exports::{AlarmItemSnapshot, ensure_initialized, now_ms, transact
 use crate::rpg::iso_date;
 use crate::state::alarm::{ALARM_STYLES, ALARM_TYPES, AlarmItem, AlarmState, parse_hhmm};
 use crate::state::longmem::{EntryStatus, LongMemEntry, normalize_entry};
-use crate::state::memory::{MemoryCard, clip_lines};
+use crate::state::memory::{MemoryCard, Role, clip_lines};
 
 /// Why a journal edit was refused. The `Display` text is a stable code TSX
 /// maps to a localized toast.
@@ -42,6 +42,9 @@ pub enum JournalError {
     /// The entry status is neither `active` nor `retired`.
     #[error("invalid-status")]
     InvalidStatus,
+    /// Rewinding here would drop turns already rolled into a memory card.
+    #[error("memory-rolled")]
+    RolledMemory,
 }
 
 impl From<JournalError> for String {
@@ -93,6 +96,58 @@ pub fn clear_history(stores: &mut SaveSnapshot) {
         ..
     } = stores;
     session.clear_history_and_memory(memory, longmem);
+}
+
+/// Rewinds chat history to keep entries through `id` and drop everything after
+/// it, trimming matching un-rolled turns from `memory.pending`.
+///
+/// While memory is enabled, refuses to drop entries at or before the latest
+/// rolled card (`sessions`/`summaries`) so saved cards never contradict the log.
+///
+/// # Errors
+///
+/// [`JournalError::NotFound`] when `id` is unknown, or
+/// [`JournalError::RolledMemory`] when rewinding would cross a rolled card.
+pub fn rewind_history(stores: &mut SaveSnapshot, id: &str) -> Result<usize, JournalError> {
+    let idx = stores
+        .session
+        .history
+        .iter()
+        .position(|entry| entry.id == id)
+        .ok_or(JournalError::NotFound)?;
+    let drop_from = idx + 1;
+    if drop_from >= stores.session.history.len() {
+        return Ok(0);
+    }
+    if stores.settings.memory.enabled
+        && let Some(cutoff) = stores
+            .memory
+            .sessions
+            .iter()
+            .chain(&stores.memory.summaries)
+            .map(|card| card.at_ms)
+            .max()
+        && stores.session.history[drop_from..]
+            .iter()
+            .any(|entry| entry.at_ms <= cutoff)
+    {
+        return Err(JournalError::RolledMemory);
+    }
+    let dropped = stores.session.history.split_off(drop_from);
+    // shortcut: matches pending tail by (role, clipped text, at_ms) instead of storing history ids on MemoryTurn; upgrade if two turns can share an at_ms and text.
+    for entry in dropped.iter().rev() {
+        let Some(last) = stores.memory.pending.last() else {
+            break;
+        };
+        let same_role = match last.role {
+            Role::User => entry.role == "user",
+            Role::Assistant => entry.role == "assistant",
+        };
+        if same_role && last.at_ms == entry.at_ms && last.text == clip_lines(&entry.text) {
+            stores.memory.pending.pop();
+        }
+    }
+    Ok(dropped.len())
 }
 
 /// Replaces the text of working-memory card `id` in layer `kind`.
@@ -352,6 +407,19 @@ impl RyzaJournal {
         })
     }
 
+    /// Rewinds chat history to keep entries through `id` and drop everything after it (along with matching un-rolled `memory.pending` turns). Resolves with the number of dropped entries.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `not-found`, `memory-rolled`, or a storage error; the live state is then unchanged.
+    pub fn rewind_history(id: String, _cx: &mut ModuleCx) -> Result<u32, String> {
+        transact(|stores| {
+            rewind_history(stores, &id)
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                .map_err(String::from)
+        })
+    }
+
     /// Replaces the text of working-memory card `id` in `kind` (`sessions` or `summaries`).
     ///
     /// # Errors
@@ -513,6 +581,65 @@ mod tests {
         assert_eq!(stores.memory.pending.len(), 0, "pending turns cleared");
         assert_eq!(stores.longmem.pending.len(), 0, "longmem queue cleared");
         assert_eq!(stores.memory.sessions.len(), 1, "saved cards stay");
+    }
+
+    #[test]
+    fn rewind_history_trims_tail_and_pending_within_unrolled_window() {
+        let mut stores = SaveSnapshot::default();
+        let mut rolled = card("c1", "rolled");
+        rolled.at_ms = 10;
+        stores.memory.sessions.push(rolled);
+
+        stores.session.push_history("user", "u1", 10, "");
+        let a1 = stores.session.push_history("assistant", "a1", 10, "");
+        stores.memory.ingest("u1", "a1", None, 10);
+
+        stores.session.push_history("user", "u2", 20, "");
+        let a2 = stores.session.push_history("assistant", "a2", 20, "");
+        stores.memory.ingest("u2", "a2", None, 20);
+        // Failed turn kept only in session history.
+        stores.session.push_history("user", "failed", 30, "");
+
+        assert_eq!(rewind_history(&mut stores, &a1), Ok(3));
+        assert_eq!(stores.session.history.len(), 2);
+        assert_eq!(stores.session.history[1].id, a1);
+        assert_eq!(stores.memory.pending.len(), 2);
+        assert_eq!(stores.memory.pending[1].text, "a1");
+
+        // Latest entry is a no-op; missing id errors.
+        assert_eq!(rewind_history(&mut stores, &a1), Ok(0));
+        assert_eq!(
+            rewind_history(&mut stores, &a2),
+            Err(JournalError::NotFound)
+        );
+    }
+
+    #[test]
+    fn rewind_history_blocks_rolled_turns_only_while_memory_is_enabled() {
+        let mut stores = SaveSnapshot::default();
+        let mut rolled = card("c1", "rolled");
+        rolled.at_ms = 20;
+        stores.memory.sessions.push(rolled);
+
+        let a1 = stores.session.push_history("assistant", "a1", 10, "");
+        stores.session.push_history("user", "u2", 20, "");
+        let a2 = stores.session.push_history("assistant", "a2", 20, "");
+        stores.memory.ingest("u2", "a2", None, 20);
+
+        assert_eq!(
+            rewind_history(&mut stores, &a1),
+            Err(JournalError::RolledMemory)
+        );
+        assert_eq!(stores.session.history.len(), 3, "unchanged on refusal");
+
+        // Disabling memory lifts the roll-boundary guard.
+        stores.settings.memory.enabled = false;
+        assert_eq!(rewind_history(&mut stores, &a1), Ok(2));
+        assert_eq!(stores.session.history.len(), 1);
+        assert_eq!(
+            rewind_history(&mut stores, &a2),
+            Err(JournalError::NotFound)
+        );
     }
 
     #[test]

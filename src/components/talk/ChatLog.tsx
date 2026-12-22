@@ -2,12 +2,12 @@
 // search, favorites filter, voice replay, per-reply "Thought" toggles (keyed
 // by history entry id) and clearing behind a confirmation.
 import type { StyleProp, ViewStyle, Accessor } from 'nsh';
-import { computed, createMotion, List, signal, Text, View } from 'nsh';
+import { computed, createMotion, List, Scroll, signal, Text, View } from 'nsh';
 import { RyzaJournal, RyzaTalk, type HistoryEntrySnapshot } from 'core';
 import { t } from '../../i18n';
 import { cn } from 'cn';
 import { talkLoop, type TalkLoop } from '../../loop/talk-loop';
-import { session } from '../../state/game-loop';
+import { config, memory, session } from '../../state/game-loop';
 import { confirmDialog } from '../../state/confirm';
 import { chatLogOpen } from '../../state/views';
 import { toast } from '../../state/toast';
@@ -21,7 +21,9 @@ type ChatLogRowProps = {
   row: Accessor<HistoryEntrySnapshot>;
   loop: TalkLoop;
   expanded: Accessor<Record<string, boolean>>;
+  canRewind: Accessor<boolean>;
   onToggleThought: (id: string) => void;
+  onRewind: (id: string) => void;
 };
 
 function formatTime(atMs: number): string {
@@ -64,6 +66,16 @@ function ChatLogRow(props: ChatLogRowProps) {
         <View class="flex-row items-center gap-1.5">
           <Text class="flex-1 text-[11px] font-semibold text-gold">{t('talk.ryza_name')}</Text>
           <Text class="text-[10px] text-muted-foreground">{formatTime(props.row().atMs)}</Text>
+          <If when={props.canRewind()}>
+            <Button
+              testID={`chat-log-rewind-${props.row().id}`}
+              size="sm"
+              variant="ghost"
+              accessibilityLabel={t('talk.rewind')}
+              onPress={() => props.onRewind(props.row().id)}>
+              <Icon name="rotate-ccw" size={12} color="muted-foreground" />
+            </Button>
+          </If>
           <Button
             testID={`chat-log-replay-${props.row().id}`}
             size="sm"
@@ -99,13 +111,16 @@ function ChatLogRow(props: ChatLogRowProps) {
             <Text class="text-[10px]">{t('talk.thought')}</Text>
           </Button>
           <If when={thoughtOpen()}>
-            <View class="rounded-lg border border-white/10 bg-black/50 px-2 py-1.5">
+            <Scroll
+              testID={`chat-log-thought-scroll-${props.row().id}`}
+              class="max-h-40 rounded-lg border border-white/10 bg-black/50"
+              contentClass="px-2 py-1.5">
               <Text
                 testID={`chat-log-thought-text-${props.row().id}`}
                 class="text-[10px] italic text-slate-300">
                 {thinking()}
               </Text>
-            </View>
+            </Scroll>
           </If>
         </If>
         <Markdown testID={`chat-log-text-${props.row().id}`} markdown={props.row().text} />
@@ -129,6 +144,27 @@ export function ChatLog(props: ChatLogProps) {
   const expanded = signal<Record<string, boolean>>({});
   const history = () => session().history;
   const favorites = computed(() => history().filter((entry) => entry.favorite).length);
+  const rewindable = computed(() => {
+    if (loop.busy()) return new Set<string>();
+    const list = history();
+    let min = 0;
+    if (config().memoryEnabled) {
+      const m = memory();
+      let cutoff = -Infinity;
+      for (const card of m.sessions) if (card.atMs > cutoff) cutoff = card.atMs;
+      for (const card of m.summaries) if (card.atMs > cutoff) cutoff = card.atMs;
+      if (cutoff !== -Infinity) {
+        let i = list.length - 1;
+        while (i >= 0 && list[i]!.atMs > cutoff) i -= 1;
+        min = Math.max(0, i);
+      }
+    }
+    const ids = new Set<string>();
+    for (let i = min; i < list.length - 1; i += 1) {
+      if (list[i]!.role === 'assistant') ids.add(list[i]!.id);
+    }
+    return ids;
+  });
   const rows = computed(() => {
     const needle = query().trim().toLowerCase();
     return history()
@@ -138,6 +174,21 @@ export function ChatLog(props: ChatLogProps) {
       .reverse();
   });
   const toggleThought = (id: string) => expanded.update((map) => ({ ...map, [id]: !map[id] }));
+  const rewind = (id: string) => {
+    void confirmDialog
+      .ask({
+        title: t('talk.rewind_confirm_title'),
+        description: t('talk.rewind_confirm_body'),
+        confirmText: t('talk.rewind'),
+        destructive: true,
+      })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        void RyzaJournal.rewindHistory(id)
+          .then(() => toast.show(t('talk.rewound')))
+          .catch((error: unknown) => toast.error(String(error)));
+      });
+  };
   const clear = () => {
     void confirmDialog
       .ask({
@@ -229,7 +280,14 @@ export function ChatLog(props: ChatLogProps) {
             estimatedItemSize={72}
             keyboardDismissMode="on-drag">
             {(row) => (
-              <ChatLogRow row={row} loop={loop} expanded={expanded} onToggleThought={toggleThought} />
+              <ChatLogRow
+                row={row}
+                loop={loop}
+                expanded={expanded}
+                canRewind={computed(() => rewindable().has(row().id))}
+                onToggleThought={toggleThought}
+                onRewind={rewind}
+              />
             )}
           </List>
         </If>
