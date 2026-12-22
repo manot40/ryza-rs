@@ -19,18 +19,18 @@ use crate::ai::llm::{ChatRequest, Reasoning, shared_client};
 use crate::ai::providers::ProviderKind;
 use crate::state::config::Settings;
 
-/// Default request timeout (20 s, matching the legacy service).
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
+/// Default request timeout (30 s).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum cached translations.
 pub const CACHE_CAPACITY: usize = 128;
 /// Translation requests always reserve at least this many output tokens.
-pub const MIN_TOKEN_QUOTA: u32 = 400;
+pub const MIN_TOKEN_QUOTA: u32 = 800;
 /// Fewest extra output tokens for thinking, which providers count against the
 /// same limit: without them a reasoning model runs out before it writes the
 /// line. Kept even when reasoning is off, as some servers think anyway.
-const MIN_REASONING_ROOM: u32 = 2048;
+const MIN_REASONING_ROOM: u32 = 4096;
 /// Sampling temperature used for speech-line preparation calls.
-const TRANSLATOR_TEMPERATURE: f64 = 0.3;
+const TRANSLATOR_TEMPERATURE: f64 = 0.5;
 
 /// A boxed, `Send` future used by [`TranslationBackend`].
 pub type TranslationFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -189,6 +189,15 @@ impl Translator {
         Some(prepared)
     }
 
+    /// Drops the cached answer to `request`, so the next call asks the model again.
+    pub fn forget(&self, request: &TranslationRequest<'_>) {
+        self.lock_cache()
+            .entries
+            .retain(|((instructions, text), _)| {
+                instructions != request.instructions || text != request.text
+            });
+    }
+
     /// Number of cached entries.
     #[must_use]
     pub fn cache_size(&self) -> usize {
@@ -208,10 +217,17 @@ pub fn shared_translator() -> &'static Translator {
     &TRANSLATOR
 }
 
-/// Output-token quota for the line itself: `max(400, llm_max_tokens / 2)`.
+/// Output-token quota for the line itself: `max(800, llm_max_tokens)`.
 #[must_use]
 pub fn token_quota(llm_max_tokens: u32) -> u32 {
-    (llm_max_tokens / 2).max(MIN_TOKEN_QUOTA)
+    llm_max_tokens.max(MIN_TOKEN_QUOTA)
+}
+
+fn request_max_tokens(quota: u32, reasoning: Reasoning) -> u32 {
+    let thinking = reasoning.effort().map_or(0, |(_, tokens)| {
+        tokens.saturating_add(1024).saturating_mul(2)
+    });
+    quota.saturating_add(thinking.max(MIN_REASONING_ROOM))
 }
 
 /// [`TranslationBackend`] backed by the shared [`crate::ai::llm::LlmClient`].
@@ -289,8 +305,7 @@ impl TranslationBackend for LlmTranslationBackend {
         let api_key = self.api_key.clone();
         let model = self.model.clone();
         let reasoning = self.reasoning;
-        let thinking = reasoning.effort().map_or(0, |(_, tokens)| tokens + 1024);
-        let max_tokens = max_tokens + thinking.max(MIN_REASONING_ROOM);
+        let max_tokens = request_max_tokens(max_tokens, reasoning);
         let system_prompt = request.instructions.to_owned();
         let user_text = request.text.to_owned();
         Box::pin(async move {
@@ -476,9 +491,17 @@ mod tests {
     }
 
     #[test]
-    fn token_quota_is_half_the_main_budget_with_a_400_floor() {
-        assert_eq!(token_quota(100), 400);
-        assert_eq!(token_quota(2000), 1000);
+    fn token_quota_matches_the_main_budget_with_an_800_floor() {
+        assert_eq!(token_quota(100), 800);
+        assert_eq!(token_quota(2000), 2000);
+    }
+
+    #[test]
+    fn request_max_tokens_doubles_reasoning_room() {
+        assert_eq!(request_max_tokens(800, Reasoning::Off), 800 + 4096);
+        assert_eq!(request_max_tokens(800, Reasoning::Low), 800 + 4096);
+        assert_eq!(request_max_tokens(800, Reasoning::Medium), 800 + 6144);
+        assert_eq!(request_max_tokens(800, Reasoning::High), 800 + 10240);
     }
 
     #[test]

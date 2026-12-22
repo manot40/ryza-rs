@@ -981,6 +981,8 @@ talk:
   stop: "Stop"
   stop_listening: "Stop voice input"
   thought: "Thought"
+  regenerate_voice: "Regenerate voice"
+  voice_failed: "Voice failed. Tap regenerate to try again."
   voice_unavailable: "Voice output is unavailable."
 talkloop:
   could_not_reach_base_url_check_address_cors: "Could not reach base URL (check address & CORS)"

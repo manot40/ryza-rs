@@ -981,6 +981,8 @@ talk:
   stop: "停止"
   stop_listening: "音声入力を停止"
   thought: "思考"
+  regenerate_voice: "音声を再生成"
+  voice_failed: "音声の生成に失敗しました。再生成をタップしてもう一度お試しください。"
   voice_unavailable: "音声出力を利用できません。"
 talkloop:
   could_not_reach_base_url_check_address_cors: "Base URLに接続できません（アドレスとCORSを確認してください）"

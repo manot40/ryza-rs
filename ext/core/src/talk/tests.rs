@@ -514,7 +514,7 @@ async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
     .await
     .expect("speech finishes")
     .expect("digest");
-    assert!(started_rx.await.expect("start notified") > 0);
+    assert!(started_rx.await.expect("start notified").expect("plays") > 0);
     assert_eq!(*texts.lock().expect("texts"), vec!["Hi! Ready?"]);
     assert_eq!(sink.played.lock().expect("played").len(), 1);
     assert!(!sink.stopped.load(Ordering::SeqCst), "not cancelled");
@@ -620,7 +620,11 @@ fn speech_lang_prefers_the_tts_language_then_the_reply_language() {
 struct SleepyPreparer;
 
 impl LinePreparer for SleepyPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+    fn prepare<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
             PassThroughPreparer.prepare(text, emotion).await
@@ -631,7 +635,11 @@ impl LinePreparer for SleepyPreparer {
 struct DropSighPreparer;
 
 impl LinePreparer for DropSighPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+    fn prepare<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
         let spoken = if text == "*sigh*" { "" } else { text };
         PassThroughPreparer.prepare(spoken, emotion)
     }
@@ -701,6 +709,82 @@ async fn an_empty_prepared_reply_is_skipped() {
     assert!(sink.played.lock().expect("played").is_empty());
 }
 
+/// Fails every line, like a translator that timed out.
+struct FailingPreparer;
+
+impl LinePreparer for FailingPreparer {
+    fn prepare<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<PreparedLine>> {
+        Box::pin(async { None })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_translation_is_reported_and_stays_silent() {
+    let texts = Arc::new(Mutex::new(Vec::new()));
+    let synth = SpeechSynth::new(Arc::new(WavBackend {
+        texts: Arc::clone(&texts),
+    }));
+    let sink = Arc::new(RecordingSink::default());
+    let output = SpeechOutput {
+        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
+        sample_rate: 16_000,
+        fx: PlaybackFx::default(),
+    };
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let digest = run_reply_speech(
+        synth,
+        speech_settings(),
+        "Hi".to_owned(),
+        None,
+        output,
+        CancellationToken::new(),
+        Arc::new(FailingPreparer),
+        Some(started_tx),
+    )
+    .await;
+    assert_eq!(digest, None);
+    assert_eq!(started_rx.await, Ok(Err(TalkError::VoiceFailed)));
+    assert!(texts.lock().expect("texts").is_empty(), "not synthesized");
+    assert!(sink.played.lock().expect("played").is_empty());
+}
+
+/// Answers with bytes that are not audio.
+struct GarbageBackend;
+
+impl TtsBackend for GarbageBackend {
+    fn synthesize(&self, _: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>> {
+        Box::pin(async { Ok(b"not audio".to_vec()) })
+    }
+}
+
+#[tokio::test]
+async fn an_unplayable_clip_is_reported_and_leaves_the_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::new(VoiceCache::new(dir.path()));
+    let synth = SpeechSynth::new(Arc::new(GarbageBackend)).with_cache(Arc::clone(&cache));
+    let output = SpeechOutput {
+        sink: Arc::new(RecordingSink::default()),
+        sample_rate: 16_000,
+        fx: PlaybackFx::default(),
+    };
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let digest = run_reply_speech(
+        synth,
+        speech_settings(),
+        "Hi".to_owned(),
+        None,
+        output,
+        CancellationToken::new(),
+        Arc::new(PassThroughPreparer),
+        Some(started_tx),
+    )
+    .await;
+    assert_eq!(digest, None);
+    assert_eq!(started_rx.await, Ok(Err(TalkError::VoiceFailed)));
+    let cached = std::fs::read_dir(cache.dir()).expect("cache dir").count();
+    assert_eq!(cached, 0, "a retry must synthesize again");
+}
+
 #[test]
 fn ledger_pairs_clips_and_reply_in_either_order() {
     let mut ledger = VoiceLedger::default();
@@ -754,19 +838,61 @@ fn record_turn_stores_the_reply_emotion() {
 }
 
 #[test]
-fn a_replayed_reply_is_paired_with_the_line_it_answers() {
+fn a_replayed_reply_is_paired_with_the_line_it_answers_and_up_to_two_prior_turns() {
     let mut stores = stores_from(&ready_snapshot());
-    let record = JsTurnRecord {
-        user_text: "Did you sleep?".to_owned(),
-        reply_text: "I'm fine.".to_owned(),
+    let turn = |user: &str, reply: &str| JsTurnRecord {
+        user_text: user.to_owned(),
+        reply_text: reply.to_owned(),
         completed: true,
         ..JsTurnRecord::default()
     };
-    let (ids, _) = record_turn(&mut stores, &record, 42);
-    let (entry, player_text) =
+    record_turn(&mut stores, &turn("Turn 0", "Reply 0"), 1);
+    record_turn(&mut stores, &turn("Turn 1", "Reply 1"), 2);
+    record_turn(&mut stores, &turn("Turn 2", "Reply 2"), 3);
+    let (ids, _) = record_turn(&mut stores, &turn("Did you sleep?", "I'm fine."), 4);
+    let (entry, player_text, context) =
         reply_with_prompt(&stores.session.history, &ids.reply_id).expect("reply");
     assert_eq!(entry.text, "I'm fine.");
     assert_eq!(player_text, "Did you sleep?");
+    assert_eq!(
+        context,
+        vec![
+            ContextTurn {
+                player: "Turn 1".to_owned(),
+                line: "Reply 1".to_owned(),
+            },
+            ContextTurn {
+                player: "Turn 2".to_owned(),
+                line: "Reply 2".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn prior_turns_handles_orphan_user_and_assistant_entries() {
+    let mut stores = stores_from(&ready_snapshot());
+    stores.session.push_history("assistant", "Opening", 1, "");
+    stores.session.push_history("user", "Lost turn", 2, "");
+    stores.session.push_history("user", "Hey", 3, "");
+    stores.session.push_history("assistant", "Hi!", 4, "");
+    assert_eq!(
+        prior_turns(&stores.session.history, 3),
+        vec![
+            ContextTurn {
+                player: String::new(),
+                line: "Opening".to_owned(),
+            },
+            ContextTurn {
+                player: "Lost turn".to_owned(),
+                line: String::new(),
+            },
+            ContextTurn {
+                player: "Hey".to_owned(),
+                line: "Hi!".to_owned(),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -797,19 +923,13 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
         voice_clips: vec!["a".to_owned(), "b".to_owned()],
         emotion: "happy".to_owned(),
     };
-    assert_eq!(
-        replay_plan(&entry, |d| d == "a"),
-        ReplayPlan::Speak("Hi! How are you?".to_owned())
-    );
+    assert_eq!(replay_plan(&entry, |d| d == "a"), ReplayPlan::Speak);
 
     let no_clips = HistoryEntry {
         voice_clips: Vec::new(),
         ..entry
     };
-    assert_eq!(
-        replay_plan(&no_clips, |_| true),
-        ReplayPlan::Speak("Hi! How are you?".to_owned())
-    );
+    assert_eq!(replay_plan(&no_clips, |_| true), ReplayPlan::Speak);
 }
 
 #[tokio::test]

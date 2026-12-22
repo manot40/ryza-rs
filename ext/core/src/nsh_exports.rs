@@ -11,6 +11,7 @@
 mod game_content;
 mod snapshots;
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nsh_core::prelude::*;
@@ -31,6 +32,7 @@ use crate::state::misc::{DailyState, NsfwState, OnboardingState, WelcomeState};
 use crate::state::quests::QuestState;
 use crate::state::session::SessionState;
 use crate::storage::JsonStore;
+use crate::tts::cache::VoiceCache;
 use crate::{RyzaSaveBundle, SaveSnapshot};
 
 /// Recomputes the snapshots derived from several stores (shell, game, config)
@@ -259,6 +261,34 @@ pub(crate) fn tts_cache_dir() -> std::path::PathBuf {
     root.join("tts-cache")
 }
 
+/// Deletes the voice clips no chat entry or save slot refers to (left by
+/// regenerated, rewound or cleared replies) and returns how many. Does nothing
+/// unless `session.json` reads cleanly and no `.bad` copy awaits recovery:
+/// clips it still needs would look unused.
+fn prune_voice_cache(store: &JsonStore, cache: &VoiceCache) -> Result<u64, String> {
+    if store.dir().join("session.json.bad").exists() {
+        return Ok(0);
+    }
+    let Some(session) = store
+        .load::<SessionState>("session")
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(0);
+    };
+    let used: HashSet<&str> = session
+        .slots
+        .iter()
+        .flatten()
+        .flat_map(|slot| &slot.history)
+        .chain(&session.history)
+        .flat_map(|entry| &entry.voice_clips)
+        .map(String::as_str)
+        .collect();
+    cache
+        .retain(|digest| used.contains(digest))
+        .map_err(|error| error.to_string())
+}
+
 /// Loads one store. An unreadable file falls back to defaults (a crash at
 /// startup is worse) but is moved aside first, or the next save would
 /// overwrite what may still be recoverable by hand.
@@ -329,6 +359,14 @@ pub(crate) fn ensure_initialized() {
         }
     }
     publish_snapshot(None, snapshot);
+    // At startup no reply is being spoken, so no fresh clip is still unrecorded.
+    if nsh_core::data_dir().is_some() {
+        let cache = VoiceCache::new(tts_cache_dir());
+        std::thread::spawn(move || match prune_voice_cache(&store, &cache) {
+            Ok(removed) => tracing::debug!(removed, "pruned unused voice clips"),
+            Err(error) => tracing::warn!(%error, "voice clip pruning failed"),
+        });
+    }
 }
 
 /// The `core` module: state signals and save-bundle transfer.
@@ -931,5 +969,52 @@ mod tests {
         }
         assert_eq!(engine.disk(), disk, "a refused import writes nothing");
         assert_eq!(global::<GameState>().with(|game| game.money), 4_321);
+    }
+
+    /// A cache holding clips `chat`, `slot` and `unused`, and a session whose
+    /// history and first save slot refer to the first two.
+    fn voice_fixture(dir: &std::path::Path) -> (JsonStore, VoiceCache) {
+        let store = JsonStore::new(dir.join("state"));
+        let entry = |clip: &str| serde_json::json!({"role": "assistant", "voiceClips": [clip]});
+        let session = serde_json::json!({
+            "history": [entry("chat")],
+            "slots": [{"at": 1, "history": [entry("slot")]}, null, null],
+        });
+        store.save("session", &session).expect("session");
+        let cache = VoiceCache::new(dir.join("tts-cache"));
+        std::fs::create_dir_all(cache.dir()).expect("cache dir");
+        for clip in ["chat", "slot", "unused"] {
+            std::fs::write(cache.path_for_digest(clip), b"audio").expect("clip");
+        }
+        (store, cache)
+    }
+
+    #[test]
+    fn pruning_keeps_the_clips_of_the_chat_and_the_save_slots() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, cache) = voice_fixture(dir.path());
+        assert_eq!(prune_voice_cache(&store, &cache), Ok(1));
+        assert!(cache.contains_digest("chat"));
+        assert!(cache.contains_digest("slot"));
+        assert!(!cache.contains_digest("unused"));
+    }
+
+    #[test]
+    fn pruning_deletes_nothing_when_the_session_is_missing_unreadable_or_set_aside() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, cache) = voice_fixture(dir.path());
+        let session = store.dir().join("session.json");
+        let bad = store.dir().join("session.json.bad");
+
+        std::fs::copy(&session, &bad).expect("set aside");
+        assert_eq!(prune_voice_cache(&store, &cache), Ok(0));
+        std::fs::remove_file(&bad).expect("remove");
+
+        std::fs::write(&session, b"{ torn").expect("corrupt");
+        assert!(prune_voice_cache(&store, &cache).is_err());
+
+        std::fs::remove_file(&session).expect("remove");
+        assert_eq!(prune_voice_cache(&store, &cache), Ok(0));
+        assert_eq!(cache.stats().expect("stats").entry_count, 3);
     }
 }

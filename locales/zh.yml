@@ -981,6 +981,8 @@ talk:
   stop: "停止"
   stop_listening: "停止语音输入"
   thought: "思考"
+  regenerate_voice: "重新生成语音"
+  voice_failed: "语音生成失败。点击重新生成以重试。"
   voice_unavailable: "语音输出不可用。"
 talkloop:
   could_not_reach_base_url_check_address_cors: "无法连接 Base URL（请检查地址与 CORS）"

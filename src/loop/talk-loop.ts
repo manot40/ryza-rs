@@ -61,6 +61,9 @@ export type TurnStatus = 'pending' | 'streaming' | 'done' | 'error' | 'cancelled
 /** Why a turn failed, for the view's message: Rust's codes plus transport failures. */
 export type TurnFailure = 'no-key' | 'no-stamina' | 'network' | 'cancelled';
 
+/** What the failure listener hears: a failed turn, or a finished one whose voice failed (`voice`). */
+export type LoopFailure = TurnFailure | 'voice';
+
 /** The in-flight (or last unsettled) turn. */
 export interface LiveTurn {
   id: string;
@@ -85,8 +88,8 @@ export interface TalkLoopOptions {
   typewriter?: TypewriterOptions;
   /** Turn-id generator (tests pin it). */
   nextTurnId?: () => string;
-  /** A turn could not start or failed (the view toasts and routes). */
-  onFailure?: (failure: TurnFailure, message: string) => void;
+  /** A turn could not start or failed, or its voice did (the view toasts and routes). */
+  onFailure?: (failure: LoopFailure, message: string) => void;
 }
 
 let turnCounter = 0;
@@ -150,7 +153,7 @@ export class TalkLoop {
   #backend: TalkBackend;
   readonly #stage: StageSink;
   readonly #nextTurnId: () => string;
-  #onFailure: ((failure: TurnFailure, message: string) => void) | undefined;
+  #onFailure: ((failure: LoopFailure, message: string) => void) | undefined;
   /** The current turn's consume-and-record task, awaited before the next send. */
   #current: Promise<void> | null = null;
   #lastEmotion = 'neutral';
@@ -193,8 +196,8 @@ export class TalkLoop {
 
   /** Sets the failure listener (the view's toasts); returns the replaced handler for unmount cleanup. */
   setFailureHandler(
-    handler: ((failure: TurnFailure, message: string) => void) | undefined
-  ): ((failure: TurnFailure, message: string) => void) | undefined {
+    handler: ((failure: LoopFailure, message: string) => void) | undefined
+  ): ((failure: LoopFailure, message: string) => void) | undefined {
     const previous = this.#onFailure;
     this.#onFailure = handler;
     return previous;
@@ -350,7 +353,10 @@ export class TalkLoop {
     if (end.kind === 'done') {
       const spoken = turn.reply.trim();
       const durationMs = spoken
-        ? await this.#backend.speakReply(turn.id, live.userText, spoken, live.emotion).catch(() => 0)
+        ? await this.#backend.speakReply(turn.id, live.userText, spoken, live.emotion).catch((error: unknown) => {
+            this.#onFailure?.('voice', String(error));
+            return 0;
+          })
         : 0;
       turn.patch({ status: 'done' });
       if (turn.reply) {

@@ -981,6 +981,8 @@ talk:
   stop: "Berhenti"
   stop_listening: "Hentikan input suara"
   thought: "Pikiran"
+  regenerate_voice: "Buat ulang suara"
+  voice_failed: "Suara gagal dibuat. Ketuk buat ulang untuk mencoba lagi."
   voice_unavailable: "Output suara tidak tersedia."
 talkloop:
   could_not_reach_base_url_check_address_cors: "Tidak dapat menghubungi base URL (periksa alamat & CORS)"

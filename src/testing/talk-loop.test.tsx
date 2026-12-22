@@ -97,8 +97,16 @@ function persistedSnapshot(app: App): string {
  * persisted state matches the baseline so repeated `nsh test` runs never
  * drain stamina or accumulate history.
  */
-async function withHarness(run: (app: App) => Promise<void>): Promise<void> {
-  const app = await open('./talk-harness.tsx', { width: 390, height: 844, platform: 'windows' });
+async function withHarness(
+  run: (app: App) => Promise<void>,
+  core: Record<string, (...args: never[]) => unknown> = {}
+): Promise<void> {
+  const app = await open('./talk-harness.tsx', {
+    width: 390,
+    height: 844,
+    platform: 'windows',
+    modules: { core },
+  });
   await app.waitFor('text:snapshot:ready');
   const before = persistedSnapshot(app);
   expect(before).not.toBe('');
@@ -357,6 +365,25 @@ test("error and cancelled turns flush the typewriter and record only the player'
   expect(fake.calls).toContain('stop-speech');
 });
 
+test('a failed voice is reported and the turn still completes', async () => {
+  const fake = fakeBackend();
+  const failures: string[] = [];
+  const loop = new TalkLoop({
+    backend: { ...fake.backend, speakReply: () => Promise.reject(new Error('voice-failed')) },
+    stage: { set: () => undefined },
+    typewriter: { clock: manualClock().clock },
+    nextTurnId: () => 'turn-1',
+    onFailure: (failure) => failures.push(failure),
+  });
+  await loop.send('hi');
+  fake.emit({ kind: 'text', turnId: 'turn-1', text: 'Hello' });
+  fake.emit({ kind: 'done', turnId: 'turn-1' });
+  await settle();
+  expect(failures).toEqual(['voice']);
+  expect(loop.live()?.status).toBe('done');
+  expect(fake.records[0]?.completed).toBe(true);
+});
+
 test('a rejected start reports no-key without recording history', async () => {
   const fake = fakeBackend();
   const failures: string[] = [];
@@ -479,7 +506,7 @@ test('a throwing event handler ends the turn as an error instead of hanging', as
   expect(fake.records.map((record) => record.completed)).toEqual([false]);
 });
 
-/** `probe-state` fields as a map (`emotion`, `attitude`, `spoken`, `subs`, `replays`, `turns`, `live`, ...). */
+/** `probe-state` fields as a map (`emotion`, `attitude`, `spoken`, `subs`, `turns`, `live`, ...). */
 function stateOf(app: App): Record<string, string> {
   const line = app.texts().find((text) => text.startsWith('emotion:')) ?? '';
   return Object.fromEntries(
@@ -566,9 +593,8 @@ test('sending a message streams the whole reply with reasoning and rewards', asy
     const area = app.layout('id:reply-scroll');
     expect(area?.height ?? 0).toBeGreaterThan(0);
     expect(area?.height ?? 99).toBeLessThan(40);
-    await app.press('id:reasoning-toggle');
-    await app.waitFor('id:reasoning-text');
-    expect(app.texts()).toContain('Considering apples');
+    await app.press('id:favorite-toggle');
+    await app.waitFor('text:Added to favorites ★');
     expect(app.texts()).toContain('stage-mounts:1');
   });
 });
@@ -681,20 +707,39 @@ test('turn-next is disabled on the newest turn', async () => {
   });
 });
 
-test('the speaker replays the shown reply', async () => {
-  await withHarness(async (app) => {
-    await app.waitFor('id:talk-input');
-    // A live turn has nothing recorded to replay.
-    await send(app, 'replay prompt');
-    expect(app.shows('id:replay-voice')).toBe(false);
-    await app.press('id:probe-stream-reply');
-    await waitSettled(app);
-    await app.waitFor('id:replay-voice');
-    expect(stateOf(app).replays).toBe('0');
-    await app.press('id:replay-voice');
-    await app.waitUntil(() => stateOf(app).replays === '1', { timeout: 5000 });
-    expect(replyTextHas(app, 'Hello **there**, traveler!')).toBe(true);
-  });
+test('regenerate is busy until the voice plays and toasts when it fails', async () => {
+  const attempts: { id: string; resolve: (spoken: boolean) => void; reject: (error: Error) => void }[] = [];
+  const regenerateEntry = (id: string) =>
+    new Promise<boolean>((resolve, reject) => attempts.push({ id, resolve, reject }));
+  await withHarness(
+    async (app) => {
+      await app.waitFor('id:talk-input');
+      // A live turn has nothing recorded to speak again.
+      await send(app, 'regenerate prompt');
+      expect(app.shows('id:regenerate-voice')).toBe(false);
+      await app.press('id:probe-stream-reply');
+      await waitSettled(app);
+      await app.waitFor('id:regenerate-voice');
+
+      // A step resolves once the app is quiet, which a pending call prevents: await it after the answer.
+      const press1 = app.press('id:regenerate-voice');
+      await app.waitUntil(() => attempts.length === 1, { timeout: 5000 });
+      expect(attempts[0]!.id).not.toBe('');
+      expect(app.enabled('id:regenerate-voice')).toBe(false);
+      attempts[0]!.resolve(true);
+      await press1;
+      await app.waitUntil(() => app.enabled('id:regenerate-voice'), { timeout: 5000 });
+
+      const press2 = app.press('id:regenerate-voice');
+      await app.waitUntil(() => attempts.length === 2, { timeout: 5000 });
+      attempts[1]!.reject(new Error('voice-failed'));
+      await press2;
+      await app.waitFor('text:Voice failed. Tap regenerate to try again.');
+      expect(app.enabled('id:regenerate-voice')).toBe(true);
+      expect(replyTextHas(app, 'Hello **there**, traveler!')).toBe(true);
+    },
+    { 'RyzaTalk.regenerateEntry': regenerateEntry }
+  );
 });
 
 test('a turn keeps streaming after switching away and is in history on return', async () => {

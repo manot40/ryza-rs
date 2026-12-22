@@ -9,7 +9,6 @@ import { RyzaCore, RyzaTalk, type JsStreamEvent } from 'core';
 import { AppShell } from '../components/shell/AppShell';
 import { VoiceToggle, type VoiceListener } from '../components/fx/VoiceToggle';
 import { dialogueTurns } from '../components/talk/dialogue-turns';
-import { replayCalls } from '../components/talk/replay';
 import { talkLoop, type TalkBackend } from '../loop/talk-loop';
 import { bindCoreState, game, session } from '../state/game-loop';
 import { stage, stageMounts } from '../state/stage-handle';
@@ -121,7 +120,7 @@ function Harness() {
       <AppShell />
       <View class="absolute left-2 top-24 gap-1" style={{ pointerEvents: 'box-none' }}>
         <Text testID="probe-state" class="text-xs text-foreground">
-          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}|replays:${replayCalls()}|turns:${dialogueTurns(session().history, talkLoop().live()).length}|live:${talkLoop().live()?.status ?? 'none'}`}
+          {`emotion:${stage.state().emotion}|attitude:${stage.state().attitude}|spoken:${spoken()}|aborts:${aborts()}|subs:${subscribers()}|turns:${dialogueTurns(session().history, talkLoop().live()).length}|live:${talkLoop().live()?.status ?? 'none'}`}
         </Text>
         <Text testID="probe-stage-mounts" class="text-xs text-foreground">
           stage-mounts:{stageMounts()}

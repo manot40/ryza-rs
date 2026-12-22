@@ -49,7 +49,7 @@ use crate::state::quests::QuestState;
 use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
 use crate::tts::cache::VoiceCache;
-use crate::tts::prepare::{LinePreparer, SpeechLinePreparer};
+use crate::tts::prepare::{ContextTurn, LinePreparer, MAX_CONTEXT_TURNS, SpeechLinePreparer};
 use crate::tts::{HttpTtsBackend, SpeechSynth};
 
 /// Why a turn could not start or a talk op failed.
@@ -70,6 +70,9 @@ pub enum TalkError {
     /// The `<state>` payload had nothing valid to apply.
     #[error("invalid state delta")]
     InvalidState,
+    /// The line could not be translated, synthesized or played.
+    #[error("voice-failed")]
+    VoiceFailed,
     /// A history entry id is unknown.
     #[error("unknown history entry {0:?}")]
     UnknownEntry(String),
@@ -583,13 +586,25 @@ pub struct SpeechSettings {
     pub mode: String,
 }
 
+/// Tells a speech request how it went: the clip's playback duration in
+/// milliseconds once audio starts, or [`TalkError::VoiceFailed`]. Dropped
+/// without a message when cancelled or nothing is left to say.
+type SpeechStarted = tokio::sync::oneshot::Sender<Result<u32, TalkError>>;
+
+/// Reports a failed speech request to its waiting caller.
+fn speech_failed(on_start: Option<SpeechStarted>) {
+    if let Some(tx) = on_start {
+        let _ = tx.send(Err(TalkError::VoiceFailed));
+    }
+}
+
 async fn play_audio(
     audio: &[u8],
     digest: &str,
     output: &SpeechOutput,
     cancel: &CancellationToken,
     played: &mut Vec<String>,
-    on_start: Option<tokio::sync::oneshot::Sender<u32>>,
+    on_start: Option<SpeechStarted>,
 ) -> bool {
     let clip = match decode_bytes(audio, None, output.sample_rate) {
         Ok(decoded) => Clip::new(decoded).with_fx(output.fx),
@@ -599,6 +614,7 @@ async fn play_audio(
                 "synthesized sentence failed to decode",
                 &error.to_string(),
             );
+            speech_failed(on_start);
             return true;
         }
     };
@@ -606,10 +622,11 @@ async fn play_audio(
     let wait = Duration::from_millis(duration_ms);
     if let Err(error) = output.sink.play_voice(clip) {
         tracing::warn!(%error, "voice bus rejected sentence");
+        speech_failed(on_start);
         return true;
     }
     if let Some(tx) = on_start {
-        let _ = tx.send(u32::try_from(duration_ms).unwrap_or(u32::MAX));
+        let _ = tx.send(Ok(u32::try_from(duration_ms).unwrap_or(u32::MAX)));
     }
     played.push(digest.to_owned());
     let completed = tokio::select! {
@@ -643,20 +660,56 @@ pub(crate) enum ReplayPlan {
     /// Play the exact recorded cache digests in order.
     Clips(Vec<String>),
     /// Re-prepare and re-synthesize the full reply as one clip.
-    Speak(String),
+    Speak,
 }
 
-/// Ryza's history entry `id` and the player's line right before it (empty when
-/// there is none).
-fn reply_with_prompt(history: &[HistoryEntry], id: &str) -> Option<(HistoryEntry, String)> {
+/// Collects up to `limit` turns from the end of `history`, returned oldest first.
+pub(crate) fn prior_turns(history: &[HistoryEntry], limit: usize) -> Vec<ContextTurn> {
+    let mut turns = Vec::new();
+    let mut i = history.len();
+    while i > 0 && turns.len() < limit {
+        i -= 1;
+        let entry = &history[i];
+        match entry.role.as_str() {
+            "assistant" => {
+                let player = if i > 0 && history[i - 1].role == "user" {
+                    i -= 1;
+                    history[i].text.clone()
+                } else {
+                    String::new()
+                };
+                turns.push(ContextTurn {
+                    player,
+                    line: entry.text.clone(),
+                });
+            }
+            "user" => turns.push(ContextTurn {
+                player: entry.text.clone(),
+                line: String::new(),
+            }),
+            _ => {}
+        }
+    }
+    turns.reverse();
+    turns
+}
+
+/// Ryza's history entry `id`, the player's line right before it (empty when
+/// there is none), and up to `MAX_CONTEXT_TURNS - 1` earlier turns.
+fn reply_with_prompt(
+    history: &[HistoryEntry],
+    id: &str,
+) -> Option<(HistoryEntry, String, Vec<ContextTurn>)> {
     let index = history
         .iter()
         .position(|entry| entry.id == id && entry.role == "assistant")?;
-    let player_text = history[..index]
-        .last()
-        .filter(|entry| entry.role == "user")
-        .map_or_else(String::new, |entry| entry.text.clone());
-    Some((history[index].clone(), player_text))
+    let (before_turn, player_text) = if index > 0 && history[index - 1].role == "user" {
+        (&history[..index - 1], history[index - 1].text.clone())
+    } else {
+        (&history[..index], String::new())
+    };
+    let context = prior_turns(before_turn, MAX_CONTEXT_TURNS.saturating_sub(1));
+    Some((history[index].clone(), player_text, context))
 }
 
 /// Chooses exact cached-clip replay when every recorded digest is present,
@@ -665,7 +718,7 @@ pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool)
     if !entry.voice_clips.is_empty() && entry.voice_clips.iter().all(|d| has_clip(d)) {
         ReplayPlan::Clips(entry.voice_clips.clone())
     } else {
-        ReplayPlan::Speak(entry.text.trim().to_owned())
+        ReplayPlan::Speak
     }
 }
 
@@ -699,8 +752,8 @@ pub async fn play_cached_clips(
 
 /// Prepares, synthesizes, and plays one full reply on the Voice bus,
 /// returning its cache digest when played (or `None` when cancelled, blank,
-/// or failed). When `on_start` is provided, sends the clip's playback
-/// duration in milliseconds the moment playback starts on the Voice bus.
+/// or failed). `on_start` hears the moment playback starts on the Voice bus,
+/// or that the line failed.
 ///
 /// `cancel` stops preparation, synthesis, or playback; the caller silences
 /// the Voice bus synchronously through the active speech sink before
@@ -717,7 +770,7 @@ pub async fn run_reply_speech(
     output: SpeechOutput,
     cancel: CancellationToken,
     preparer: Arc<dyn LinePreparer>,
-    on_start: Option<tokio::sync::oneshot::Sender<u32>>,
+    on_start: Option<SpeechStarted>,
 ) -> Option<String> {
     if cancel.is_cancelled() {
         return None;
@@ -726,6 +779,10 @@ pub async fn run_reply_speech(
         biased;
         () = cancel.cancelled() => return None,
         line = preparer.prepare(&text, emotion.as_deref().unwrap_or_default()) => line,
+    };
+    let Some(prepared) = prepared else {
+        speech_failed(on_start);
+        return None;
     };
     if prepared.text.trim().is_empty() {
         return None;
@@ -739,6 +796,7 @@ pub async fn run_reply_speech(
         Ok(clip) => clip,
         Err(error) => {
             crate::diag::log_error("tts", "reply synthesis failed", &error.to_string());
+            speech_failed(on_start);
             return None;
         }
     };
@@ -755,6 +813,13 @@ pub async fn run_reply_speech(
         on_start,
     )
     .await;
+    if played.is_empty()
+        && let Some(cache) = synth.cache()
+        && let Err(error) = cache.remove_digest(&clip.digest)
+    {
+        // An unplayable clip left in the cache would fail every retry.
+        tracing::warn!(%error, "failed to drop an unplayable clip");
+    }
     played.pop()
 }
 
@@ -914,28 +979,40 @@ fn store_voice_clips(reply_id: &str, clips: Vec<String>) {
     }
 }
 
-fn speech_finished(turn_id: &str, clips: Vec<String>) {
-    if clips.is_empty() || turn_id.starts_with("replay-") {
-        return;
-    }
-    if let Some((reply_id, clips)) =
-        VOICE_LEDGER.with(|ledger| ledger.borrow_mut().clips_ready(turn_id, clips))
-    {
-        store_voice_clips(&reply_id, clips);
+/// Which reply a speech request speaks, and so where its clip is stored.
+enum SpeechOwner {
+    /// A live turn whose history entry may not be recorded yet.
+    Turn(String),
+    /// A recorded history entry.
+    Entry(String),
+}
+
+fn speech_finished(owner: &SpeechOwner, clips: Vec<String>) {
+    match owner {
+        SpeechOwner::Turn(turn_id) => {
+            if let Some((reply_id, clips)) =
+                VOICE_LEDGER.with(|ledger| ledger.borrow_mut().clips_ready(turn_id, clips))
+            {
+                store_voice_clips(&reply_id, clips);
+            }
+        }
+        SpeechOwner::Entry(entry_id) => store_voice_clips(entry_id, clips),
     }
 }
 
 /// Starts preparing, synthesizing, and playing `text`, Ryza's reply to
-/// `player_text`, on the Voice bus for `turn_id` (cancelling any previous speech). Returns a oneshot receiver
-/// that yields the clip's playback duration in milliseconds once audio
-/// starts playing, or `None` when voice is off, `text` is blank, or no
+/// `player_text`, on the Voice bus for `owner` (cancelling any previous
+/// speech); `fresh` skips the cached translation. Returns a oneshot receiver
+/// for the outcome (see [`SpeechStarted`]), or `None` when voice is off, `text` is blank, or no
 /// output/runtime is available.
 fn start_reply_speech(
-    turn_id: &str,
+    owner: SpeechOwner,
     player_text: &str,
+    context: Vec<ContextTurn>,
     text: String,
     emotion: Option<&str>,
-) -> Option<tokio::sync::oneshot::Receiver<u32>> {
+    fresh: bool,
+) -> Option<tokio::sync::oneshot::Receiver<Result<u32, TalkError>>> {
     let settings = global::<Settings>().with(Clone::clone);
     if !settings.app.voice || text.trim().is_empty() {
         return None;
@@ -956,12 +1033,11 @@ fn start_reply_speech(
     let sink = Arc::clone(&output.sink);
     let reply = reply_lang(&settings);
     let lang = speech_lang(&settings);
-    let preparer: Arc<dyn LinePreparer> = Arc::new(SpeechLinePreparer::from_settings(
-        &settings,
-        &reply,
-        &lang,
-        player_text,
-    ));
+    let preparer: Arc<dyn LinePreparer> = Arc::new(
+        SpeechLinePreparer::from_settings(&settings, &reply, &lang, player_text)
+            .with_context(context)
+            .with_fresh(fresh),
+    );
     let speech = SpeechSettings {
         lang,
         mode: settings.state.mode.clone(),
@@ -969,7 +1045,7 @@ fn start_reply_speech(
     };
     let run_cancel = cancel.clone();
     let emotion_owned = emotion.map(ToOwned::to_owned);
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<u32>();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
     runtime.spawn(async move {
         let clip = run_reply_speech(
@@ -985,15 +1061,65 @@ fn start_reply_speech(
         .await;
         let _ = done_tx.send(clip);
     });
-    let turn = turn_id.to_owned();
     // nsh-core spawns detached tasks; dropping the handle does not cancel it.
     drop(spawn(async move {
         if let Ok(Some(digest)) = done_rx.await {
-            speech_finished(&turn, vec![digest]);
+            speech_finished(&owner, vec![digest]);
         }
     }));
     *active = Some(ActiveSpeech { cancel, sink });
     Some(started_rx)
+}
+
+/// Speaks history entry `entry_id`: its recorded clips when all are cached,
+/// else (or always when `fresh`) through the whole pipeline, storing the new
+/// clip on the entry. `false` when nothing can speak.
+async fn speak_entry(entry_id: &str, fresh: bool) -> Result<bool, TalkError> {
+    stop_active_speech();
+    let Some((entry, player_text, context)) =
+        global::<SessionState>().with(|session| reply_with_prompt(&session.history, entry_id))
+    else {
+        return Ok(false);
+    };
+    if !fresh
+        && let Some(cache) = speech_synth().and_then(|synth| synth.cache().cloned())
+        && let ReplayPlan::Clips(digests) = replay_plan(&entry, |d| cache.contains_digest(d))
+    {
+        return Ok(play_recorded(cache, digests));
+    }
+    let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
+    let Some(started_rx) = start_reply_speech(
+        SpeechOwner::Entry(entry.id),
+        &player_text,
+        context,
+        entry.text.trim().to_owned(),
+        emotion,
+        fresh,
+    ) else {
+        return Ok(false);
+    };
+    // A dropped sender means cancelled or nothing to say, not a failure.
+    started_rx.await.unwrap_or(Ok(0)).map(|_| true)
+}
+
+/// Plays a reply's recorded clips; `false` when voice is off or unavailable.
+fn play_recorded(cache: Arc<VoiceCache>, digests: Vec<String>) -> bool {
+    let Some(mode) = global::<Settings>().with(|s| s.app.voice.then(|| s.state.mode.clone()))
+    else {
+        return false;
+    };
+    let (Some(runtime), Some(output)) = (shared_runtime(), voice_output(&mode)) else {
+        return false;
+    };
+    let cancel = CancellationToken::new();
+    *lock_speech() = Some(ActiveSpeech {
+        cancel: cancel.clone(),
+        sink: Arc::clone(&output.sink),
+    });
+    runtime.spawn(async move {
+        let _digests = play_cached_clips(cache, digests, output, cancel).await;
+    });
+    true
 }
 
 // --- NSH module ---------------------------------------------------------------
@@ -1105,66 +1231,50 @@ impl RyzaTalk {
         Ok(favorite)
     }
 
-    /// Speaks `text`, the finished reply of turn `turn_id` to the player's `user_text`, as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, playback failed, or speech was cancelled.
+    /// Speaks `text`, the finished reply of turn `turn_id` to the player's `user_text`, as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, or speech was cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `voice-failed` when the line could not be translated,
+    /// synthesized or played.
     pub async fn speak_reply(
         turn_id: String,
         user_text: String,
         text: String,
         emotion: String,
-    ) -> u32 {
+    ) -> Result<u32, String> {
         ensure_initialized();
+        let context = global::<SessionState>()
+            .with(|session| prior_turns(&session.history, MAX_CONTEXT_TURNS.saturating_sub(1)));
         let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
-        let Some(started_rx) = start_reply_speech(&turn_id, &user_text, text, emotion) else {
-            return 0;
+        let owner = SpeechOwner::Turn(turn_id);
+        let Some(started_rx) = start_reply_speech(owner, &user_text, context, text, emotion, false)
+        else {
+            return Ok(0);
         };
-        started_rx.await.unwrap_or(0)
+        Ok(started_rx.await.unwrap_or(Ok(0))?)
     }
 
-    /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
-    pub fn replay_entry(entry_id: String, _cx: &mut ModuleCx) -> bool {
+    /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks and records it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `voice-failed` when a re-spoken line could not be
+    /// translated, synthesized or played.
+    pub async fn replay_entry(entry_id: String) -> Result<bool, String> {
         ensure_initialized();
-        stop_active_speech();
-        let settings = global::<Settings>().with(Clone::clone);
-        if !settings.app.voice {
-            return false;
-        }
-        let Some((entry, player_text)) =
-            global::<SessionState>().with(|session| reply_with_prompt(&session.history, &entry_id))
-        else {
-            return false;
-        };
-        let (Some(runtime), Some(synth), Some(output)) = (
-            shared_runtime(),
-            speech_synth(),
-            voice_output(&settings.state.mode),
-        ) else {
-            return false;
-        };
-        let turn_id = format!("replay-{}", now_ms());
-        let cache = synth.cache().cloned();
-        match replay_plan(&entry, |digest| {
-            cache.as_ref().is_some_and(|c| c.contains_digest(digest))
-        }) {
-            ReplayPlan::Clips(digests) => {
-                let Some(cache) = cache else {
-                    return false;
-                };
-                let cancel = CancellationToken::new();
-                let sink = Arc::clone(&output.sink);
-                *lock_speech() = Some(ActiveSpeech {
-                    cancel: cancel.clone(),
-                    sink,
-                });
-                runtime.spawn(async move {
-                    let _digests = play_cached_clips(cache, digests, output, cancel).await;
-                });
-                true
-            }
-            ReplayPlan::Speak(text) => {
-                let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
-                start_reply_speech(&turn_id, &player_text, text, emotion).is_some()
-            }
-        }
+        Ok(speak_entry(&entry_id, false).await?)
+    }
+
+    /// Speaks Ryza's history entry `entry_id` again from the start: a new translation, then synthesis (audio already made for the very same line is reused). The new clip replaces the recorded one; a failure keeps it. Resolves once playback starts or the speech is cancelled, or with `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with `voice-failed` when the line could not be translated,
+    /// synthesized or played.
+    pub async fn regenerate_entry(entry_id: String) -> Result<bool, String> {
+        ensure_initialized();
+        Ok(speak_entry(&entry_id, true).await?)
     }
 
     /// Stops speech and silences the Voice bus (an aborted turn, a new message).

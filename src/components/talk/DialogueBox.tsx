@@ -2,7 +2,7 @@
 // reply (plain text up to three lines tall, then it scrolls; the box grows and
 // shrinks smoothly with it), Back/Next paging through the
 // whole session with a sliding window of at most five turn dots,
-// reasoning/reward/failure lines, the mode chip + chat-log button and the slim
+// reward/failure lines, the mode chip + chat-log button and the slim
 // composer. It stays mounted across route switches (photo mode and the studio
 // dock slide it away); a turn stays in flight
 // through `TalkLoop` even while a sheet is open over it.
@@ -21,9 +21,10 @@ import {
   Text,
   View,
 } from 'nsh';
+import { RyzaTalk } from 'core';
 import { t } from '../../i18n';
 import { DEFAULT_TYPE_MS } from '../../loop/typewriter';
-import { talkLoop, type LiveTurn, type TalkLoop, type TurnFailure } from '../../loop/talk-loop';
+import { talkLoop, type LiveTurn, type LoopFailure, type TalkLoop } from '../../loop/talk-loop';
 import { config, session } from '../../state/game-loop';
 import { chatLogOpen, setView, showOverlay } from '../../state/views';
 import { toast } from '../../state/toast';
@@ -33,7 +34,7 @@ import { VoiceToggle, type VoiceFailure, type VoiceListener } from '../fx/VoiceT
 import { rewardBadge } from './chat-rows';
 import { dialogueTurns, dotWindowStart, MAX_TURN_DOTS, type DialogueTurn } from './dialogue-turns';
 import { ModePopover } from './ModePopover';
-import { replayReply } from './replay';
+import { regenerateReply, regenerating } from './replay';
 
 /** Text shadow mapped from the mockup's `.text-shadow-vn`. */
 const TEXT_SHADOW = [{ x: 0, y: 1, blur: 3, color: '#000000d9' }];
@@ -63,14 +64,16 @@ function failureText(turn: LiveTurn): string {
   }
 }
 
-/** Toasts a failed turn and opens whatever resolves it. */
-function reportFailure(failure: TurnFailure, message: string) {
+/** Toasts a failed turn or voice and opens whatever resolves it. */
+function reportFailure(failure: LoopFailure, message: string) {
   if (failure === 'no-key') {
     toast.error(t('gamecontent.api_key_is_not_configured'));
     setView('settings');
   } else if (failure === 'no-stamina') {
     toast.error(t('gamecontent.not_enough_stamina'));
     showOverlay({ kind: 'faint' });
+  } else if (failure === 'voice') {
+    toast.error(t('talk.voice_failed'), message);
   } else if (failure === 'network') {
     toast.error(t('gamecontent.network_error_0', { p0: message }));
   }
@@ -96,20 +99,6 @@ function RewardBadges(props: { tags: string[] }) {
         </Each>
       </View>
     </If>
-  );
-}
-
-/** The reply's reasoning, in a panel that rises into place as it mounts. */
-function ReasoningPanel(props: { text: string }) {
-  const motion = createMotion({ enter: LINE_REVEAL });
-  return (
-    <View
-      class="mb-1.5 rounded-xl border border-white/10 bg-black/75 px-2.5 py-1.5"
-      style={{ ...HUD_GLASS, ...motion.style }}>
-      <Text testID="reasoning-text" class="text-sm italic text-slate-300">
-        {props.text}
-      </Text>
-    </View>
   );
 }
 
@@ -271,7 +260,6 @@ export function DialogueBox(props: DialogueBoxProps) {
   const live = () => (shown()?.live ? loop.live() : null);
   const entryId = () => shown()?.replyEntryId ?? '';
   const replyText = () => (shown()?.live ? loop.typewriter.shown() : (shown()?.replyText ?? ''));
-  const thinking = () => live()?.thinking ?? loop.thinkingFor(entryId());
   const rewards = () => live()?.rewards ?? loop.rewardsFor(entryId());
   const awaitingText = () => {
     const status = live()?.status;
@@ -282,13 +270,19 @@ export function DialogueBox(props: DialogueBoxProps) {
     const turn = live();
     return turn?.status === 'error' || turn?.status === 'cancelled' ? turn : null;
   };
-  const canReplay = () => !shown()?.live && replyText().length > 0;
-
-  /** The reply whose reasoning is open, by history id once recorded so it survives the live→history handover. */
-  const reasoningKey = signal<string | null>(null);
-  const replyKey = () => entryId() || shown()?.key || null;
-  const reasoningOpen = () => replyKey() !== null && reasoningKey() === replyKey();
-  const toggleReasoning = () => reasoningKey.set(reasoningOpen() ? null : replyKey());
+  const canRegenerate = () => !shown()?.live && replyText().length > 0;
+  const voiceBusy = () => regenerating() === entryId();
+  const canFavorite = () => !shown()?.live && entryId().length > 0;
+  const favorite = () => session().history.find((entry) => entry.id === entryId())?.favorite === true;
+  const toggleFavorite = () => {
+    const id = entryId();
+    if (!id) return;
+    void RyzaTalk.toggleFavorite(id)
+      .then((fav) =>
+        toast.show(fav ? t('historyview.added_to_favorites') : t('historyview.removed_from_favorites'))
+      )
+      .catch((error: unknown) => toast.error(String(error)));
+  };
 
   /** The reply line's arrival: rises and fades in when the shown turn changes. */
   const line = createMotion();
@@ -333,15 +327,18 @@ export function DialogueBox(props: DialogueBoxProps) {
               style={{ textShadow: TEXT_SHADOW }}>
               {t('talk.ryza_name')}
             </Text>
-            <If when={canReplay()}>
+            <If when={canRegenerate()}>
               <Button
-                testID="replay-voice"
+                testID="regenerate-voice"
                 size="icon"
                 variant="ghost"
                 class="size-6 shrink-0 mt-1"
-                accessibilityLabel={t('talkview.replay_voice')}
-                onPress={() => void replayReply(entryId())}>
-                <Icon name="volume-2" size={14} color="foreground" />
+                disabled={voiceBusy()}
+                accessibilityLabel={t('talk.regenerate_voice')}
+                onPress={() => void regenerateReply(entryId())}>
+                <View class={voiceBusy() ? 'animate-spin motion-reduce:animate-none' : ''}>
+                  <Icon name="rotate-cw" size={14} color="foreground" />
+                </View>
               </Button>
             </If>
           </View>
@@ -356,9 +353,6 @@ export function DialogueBox(props: DialogueBoxProps) {
           </View>
         </View>
 
-        <If when={reasoningOpen() && thinking().length > 0}>
-          <ReasoningPanel text={thinking()} />
-        </If>
         <If when={failed()}>
           {(turn) => (
             <View class="mb-1.5 flex-row items-center gap-2">
@@ -396,17 +390,17 @@ export function DialogueBox(props: DialogueBoxProps) {
           <View class="flex items-center justify-between pt-1.5">
             <View class="flex items-center gap-2">
               <TurnDots turns={turns()} index={index()} onPick={pick} />
-              <If when={thinking().length > 0}>
+              <If when={canFavorite()}>
                 <Text class="text-xs text-white/15 mb-0.5">|</Text>
                 <Button
-                  testID="reasoning-toggle"
+                  testID="favorite-toggle"
                   size="icon"
                   variant="ghost"
-                  selected={reasoningOpen()}
+                  selected={favorite()}
                   class="size-5 p-0"
-                  accessibilityLabel={reasoningOpen() ? t('talk.hide_reasoning') : t('talk.show_reasoning')}
-                  onPress={toggleReasoning}>
-                  <Icon name="brain" size={12} color={reasoningOpen() ? 'gold' : 'muted-foreground'} />
+                  accessibilityLabel={favorite() ? t('talk.remove_favorite') : t('historyview.add_to_favorites')}
+                  onPress={toggleFavorite}>
+                  <Icon name="star" size={12} color={favorite() ? 'gold' : 'muted-foreground'} />
                 </Button>
               </If>
             </View>

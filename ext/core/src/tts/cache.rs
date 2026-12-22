@@ -208,7 +208,17 @@ impl VoiceCache {
     /// Returns [`VoiceCacheError::Io`] when the file exists but cannot be
     /// removed.
     pub fn remove(&self, key: &VoiceCacheKey) -> VoiceCacheResult<bool> {
-        let path = self.path_for(key);
+        self.remove_digest(&key.digest_hex())
+    }
+
+    /// Removes the entry for hex `digest`, returning `true` when one existed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceCacheError::Io`] when the file exists but cannot be
+    /// removed.
+    pub fn remove_digest(&self, digest: &str) -> VoiceCacheResult<bool> {
+        let path = self.path_for_digest(digest);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -265,6 +275,17 @@ impl VoiceCache {
     /// Returns [`VoiceCacheError::Io`] when the cache directory or an entry
     /// cannot be read, or an entry cannot be removed.
     pub fn clear(&self) -> VoiceCacheResult<u64> {
+        self.retain(|_| false)
+    }
+
+    /// Deletes the cached `*.audio` entries whose hex digest `keep` rejects and
+    /// returns how many files were removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VoiceCacheError::Io`] when the cache directory or an entry
+    /// cannot be read, or an entry cannot be removed.
+    pub fn retain(&self, keep: impl Fn(&str) -> bool) -> VoiceCacheResult<u64> {
         let entries = match std::fs::read_dir(&self.dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -285,6 +306,13 @@ impl VoiceCache {
                 continue;
             }
             let path = entry.path();
+            if path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(&keep)
+            {
+                continue;
+            }
             match std::fs::remove_file(&path) {
                 Ok(()) => removed += 1,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

@@ -1,10 +1,12 @@
 //! Speech-line preparation: action stripping, optional translation or
 //! inline-cue enrichment via [`Translator`], reword guard, and cue fallback.
 //!
-//! The model reads the whole turn (the player's message and Ryza's reply with
-//! its stage directions) and names the feeling it hears before the line. That
-//! feeling replaces the avatar's tag for the rest of the speech pipeline, so
-//! inline cues and the engine's style parameters never contradict each other.
+//! The model reads up to the last three turns (up to two earlier turns as
+//! `<context>`, the player's latest message as `<player>`, and Ryza's reply
+//! with its stage directions as `<line>`) and names the feeling it hears
+//! before the line. That feeling replaces the avatar's tag for the rest of
+//! the speech pipeline, so inline cues and the engine's style parameters
+//! never contradict each other.
 
 use futures_util::future::BoxFuture;
 
@@ -16,6 +18,19 @@ use crate::state::config::Settings;
 
 use super::cues::{CueEngine, apply_cue_fallback, cue_engine_for, cue_prompt, strip_cues};
 use super::emotion::{CANONICAL_EMOTIONS, drama3_mode_direction, normalize_emotion};
+
+/// Maximum turns included in translator/enrichment context (the current turn
+/// plus up to two earlier turns).
+pub const MAX_CONTEXT_TURNS: usize = 3;
+
+/// One earlier turn passed as read-only context before the current turn.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContextTurn {
+    /// What the player said in that turn (empty if missing).
+    pub player: String,
+    /// What Ryza replied in that turn (empty if missing).
+    pub line: String,
+}
 
 /// Removes paired `*...*` stage-direction spans (non-greedy, may contain
 /// spaces), keeping unpaired `*` characters, then collapses whitespace and trims.
@@ -104,7 +119,7 @@ pub fn build_instructions(
         ),
         LineTask::Enrich => "You prepare spoken lines for a text-to-speech engine. The text in <line> is said by Ryza, a cheerful young alchemist from a Japanese anime game. Keep every word of the line exactly as written, in the same language and order; only add the delivery cues described below.".to_owned(),
     };
-    out.push_str(" <player> is what the player just said to her: use it as context only, never answer, translate or repeat it. Text wrapped in *asterisks* is what she does while speaking: use it to judge her mood, but never include it. Do not use em-dashes; use natural commas, periods, or ellipses instead.");
+    out.push_str(" <context>, if present, holds earlier turns and <player> is what the player just said to her: use them as context only, never answer, translate or repeat them. Text wrapped in *asterisks* is what she does while speaking: use it to judge her mood, but never include it. Do not use em-dashes; use natural commas, periods, or ellipses instead.");
     out.push_str("\n\nFirst decide how she really feels while saying this line, from what the player said, her actions and her words, including sarcasm, worry hidden behind a joke, or a mood that shifts midway.");
     let tag = normalize_emotion(emotion);
     if tag != "neutral" {
@@ -127,14 +142,33 @@ pub fn build_instructions(
     out
 }
 
-/// The user message: the turn the line belongs to, stage directions included.
-fn turn_message(player: &str, line: &str) -> String {
-    let (player, line) = (player.trim(), line.trim());
-    if player.is_empty() {
-        format!("<line>{line}</line>")
-    } else {
-        format!("<player>{player}</player>\n<line>{line}</line>")
+/// The user message: up to two earlier turns in `<context>`, followed by the
+/// current turn (stage directions included).
+fn turn_message(prior: &[ContextTurn], player: &str, line: &str) -> String {
+    let mut parts = Vec::new();
+    let mut context_lines = Vec::new();
+    for turn in prior {
+        let p = turn.player.trim();
+        let l = turn.line.trim();
+        if !p.is_empty() {
+            context_lines.push(format!("<player>{p}</player>"));
+        }
+        if !l.is_empty() {
+            context_lines.push(format!("<ryza>{l}</ryza>"));
+        }
     }
+    if !context_lines.is_empty() {
+        parts.push(format!(
+            "<context>\n{}\n</context>",
+            context_lines.join("\n")
+        ));
+    }
+    let (player, line) = (player.trim(), line.trim());
+    if !player.is_empty() {
+        parts.push(format!("<player>{player}</player>"));
+    }
+    parts.push(format!("<line>{line}</line>"));
+    parts.join("\n")
 }
 
 /// Splits the leading `feeling|` off model output. `None` when the model
@@ -253,11 +287,17 @@ pub fn finish_line(
     })
 }
 
-/// Prepares one spoken reply; never fails (falls back to the
-/// action-stripped text and the given emotion).
+/// Prepares one spoken reply.
 pub trait LinePreparer: Send + Sync {
-    /// Returns what to synthesize for `text`.
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine>;
+    /// Returns what to synthesize for `text`, or `None` when it needed a
+    /// translation and that failed: speaking it anyway would record a clip in
+    /// the wrong language. Failed cue enrichment falls back to the
+    /// action-stripped text and the given emotion.
+    fn prepare<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+    ) -> BoxFuture<'a, Option<PreparedLine>>;
 }
 
 /// Returns the line unchanged (tests, replays with preparation disabled).
@@ -265,12 +305,16 @@ pub trait LinePreparer: Send + Sync {
 pub struct PassThroughPreparer;
 
 impl LinePreparer for PassThroughPreparer {
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+    fn prepare<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
-            PreparedLine {
+            Some(PreparedLine {
                 text: text.to_owned(),
                 emotion: emotion.to_owned(),
-            }
+            })
         })
     }
 }
@@ -284,8 +328,10 @@ pub struct SpeechLinePreparer<B: TranslationBackend = LlmTranslationBackend> {
     reply_lang: String,
     speech_lang: String,
     mode: String,
+    context: Vec<ContextTurn>,
     player_text: String,
     llm_max_tokens: u32,
+    fresh: bool,
 }
 
 impl SpeechLinePreparer {
@@ -306,32 +352,57 @@ impl SpeechLinePreparer {
             reply_lang: reply_lang.to_owned(),
             speech_lang: speech_lang.to_owned(),
             mode: settings.state.mode.clone(),
+            context: Vec::new(),
             player_text: player_text.to_owned(),
             llm_max_tokens: settings.llm.max_tokens,
+            fresh: false,
         }
     }
 }
 
 impl<B: TranslationBackend> SpeechLinePreparer<B> {
-    /// The model's version of the line, or `None` to speak it as-is.
-    async fn run(&self, text: &str, spoken: &str, emotion: &str) -> Option<PreparedLine> {
-        let backend = self.backend.as_ref()?;
-        let task = plan_line(
-            text,
-            &self.reply_lang,
-            &self.speech_lang,
-            self.cue.is_some(),
-        )?;
+    /// Supplies earlier turns (oldest first) as read-only context before the
+    /// current turn, keeping at most `MAX_CONTEXT_TURNS - 1` most recent turns.
+    #[must_use]
+    pub fn with_context(mut self, mut context: Vec<ContextTurn>) -> Self {
+        let cap = MAX_CONTEXT_TURNS.saturating_sub(1);
+        if context.len() > cap {
+            context.drain(..context.len() - cap);
+        }
+        self.context = context;
+        self
+    }
+
+    /// With `fresh`, asks the model again instead of reusing its cached answer
+    /// (which is kept even when [`finish_line`] rejected it).
+    #[must_use]
+    pub fn with_fresh(mut self, fresh: bool) -> Self {
+        self.fresh = fresh;
+        self
+    }
+
+    /// The model's version of the line, or `None` when it gave no usable one.
+    async fn run(
+        &self,
+        backend: &B,
+        task: LineTask,
+        text: &str,
+        spoken: &str,
+        emotion: &str,
+    ) -> Option<PreparedLine> {
         let cue = self
             .cue
             .as_ref()
             .map(|(engine, label)| (*engine, label.as_str()));
         let instructions = build_instructions(task, &self.speech_lang, emotion, &self.mode, cue);
-        let message = turn_message(&self.player_text, text);
+        let message = turn_message(&self.context, &self.player_text, text);
         let request = TranslationRequest {
             instructions: &instructions,
             text: &message,
         };
+        if self.fresh {
+            self.translator.forget(&request);
+        }
         let out = self
             .translator
             .translate(&request, backend, self.llm_max_tokens)
@@ -341,16 +412,31 @@ impl<B: TranslationBackend> SpeechLinePreparer<B> {
 }
 
 impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
-    fn prepare<'a>(&'a self, text: &'a str, emotion: &'a str) -> BoxFuture<'a, PreparedLine> {
+    fn prepare<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
             let spoken = sanitize_dashes(&strip_actions(text));
-            match self.run(text, &spoken, emotion).await {
-                Some(line) => line,
-                None => PreparedLine {
-                    text: spoken,
-                    emotion: emotion.to_owned(),
-                },
+            let task = plan_line(
+                text,
+                &self.reply_lang,
+                &self.speech_lang,
+                self.cue.is_some(),
+            );
+            // Without a configured translator no retry could ever succeed, so
+            // the plain line is spoken even across languages.
+            if let (Some(task), Some(backend)) = (task, &self.backend) {
+                let line = self.run(backend, task, text, &spoken, emotion).await;
+                if line.is_some() || task == LineTask::Translate {
+                    return line;
+                }
             }
+            Some(PreparedLine {
+                text: spoken,
+                emotion: emotion.to_owned(),
+            })
         })
     }
 }
@@ -406,8 +492,10 @@ mod tests {
             reply_lang: "en".to_owned(),
             speech_lang: speech_lang.to_owned(),
             mode: "chat".to_owned(),
+            context: Vec::new(),
             player_text: "Did you sleep?".to_owned(),
             llm_max_tokens: 600,
+            fresh: false,
         };
         (preparer, messages)
     }
@@ -517,7 +605,7 @@ mod tests {
         let (preparer, messages) = preparer("en", Ok("sad|[voice trembling] I'm fine."));
         assert_eq!(
             preparer.prepare("*looks away* I'm fine.", "neutral").await,
-            line("[voice trembling] I'm fine.", "sad")
+            Some(line("[voice trembling] I'm fine.", "sad"))
         );
         assert_eq!(
             *messages.lock().expect("messages"),
@@ -526,16 +614,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failing_or_missing_backend_speaks_the_plain_line() {
-        let (mut preparer, _) = preparer("ja", Err(()));
+    async fn earlier_turns_are_capped_and_sent_in_context() {
+        let (preparer, messages) = preparer("en", Ok("sad|[sigh] Still tired."));
+        let preparer = preparer.with_context(vec![
+            ContextTurn {
+                player: "Turn 0".to_owned(),
+                line: "Reply 0".to_owned(),
+            },
+            ContextTurn {
+                player: "Late night?".to_owned(),
+                line: "Yeah, alchemy.".to_owned(),
+            },
+            ContextTurn {
+                player: "Find anything?".to_owned(),
+                line: "Not yet.".to_owned(),
+            },
+        ]);
+        let _ = preparer.prepare("Still tired.", "neutral").await;
+        assert_eq!(
+            *messages.lock().expect("messages"),
+            [
+                "<context>\n<player>Late night?</player>\n<ryza>Yeah, alchemy.</ryza>\n<player>Find anything?</player>\n<ryza>Not yet.</ryza>\n</context>\n<player>Did you sleep?</player>\n<line>Still tired.</line>"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_translation_is_not_spoken() {
+        let (preparer, _) = preparer("ja", Err(()));
+        assert_eq!(preparer.prepare("*waves* Hi", "happy").await, None);
+    }
+
+    #[tokio::test]
+    async fn failed_enrichment_speaks_the_plain_line() {
+        let (preparer, _) = preparer("en", Err(()));
         assert_eq!(
             preparer.prepare("*waves* Hi", "happy").await,
-            line("Hi", "happy")
+            Some(line("Hi", "happy"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_missing_translator_speaks_the_plain_line() {
+        let (mut preparer, _) = preparer("ja", Err(()));
         preparer.backend = None;
         assert_eq!(
             preparer.prepare("*waves* Hi", "happy").await,
-            line("Hi", "happy")
+            Some(line("Hi", "happy"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_fresh_preparer_asks_the_model_again() {
+        let (preparer, messages) = preparer("ja", Ok("happy|やあ"));
+        let _ = preparer.prepare("Hi", "happy").await;
+        let _ = preparer.prepare("Hi", "happy").await;
+        assert_eq!(messages.lock().expect("messages").len(), 1, "cached");
+        let preparer = preparer.with_fresh(true);
+        let _ = preparer.prepare("Hi", "happy").await;
+        assert_eq!(messages.lock().expect("messages").len(), 2);
     }
 }
