@@ -270,6 +270,8 @@ pub struct GameState {
     pub stamina: u32,
     /// Gold balance (never negative).
     pub money: i64,
+    /// Gold ever received (spending does not lower it).
+    pub money_earned_total: u64,
     /// Player bag tier.
     pub bag_you: BagSize,
     /// Ryza bag tier.
@@ -302,6 +304,7 @@ impl Default for GameState {
             exp_total: 0,
             stamina: 0,
             money: 30,
+            money_earned_total: 0,
             bag_you: BagSize::Normal,
             bag_ryza: BagSize::Normal,
             inventory: vec![
@@ -495,6 +498,9 @@ impl GameState {
             return;
         }
         self.money = (self.money + delta).max(0);
+        self.money_earned_total = self
+            .money_earned_total
+            .saturating_add(u64::try_from(delta).unwrap_or(0));
     }
 
     /// Adds exp; on level-up grants +10 stamina per level and remembers
@@ -895,6 +901,15 @@ fn parse_chara_entry(entry: &Value) -> (String, String) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn add_money_tracks_cumulative_earnings_only_on_positive_deltas() {
+        let mut game = GameState::default();
+        game.add_money(50, false);
+        game.add_money(-20, false);
+        game.add_money(30, true);
+        assert_eq!(game.money_earned_total, 80);
+    }
 
     #[test]
     fn level_curve_matches_legacy_formula() {
