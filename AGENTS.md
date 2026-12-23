@@ -68,8 +68,8 @@ comment, never a blanket `#[allow]`.
 Compare against this list before blaming a change. Update it in place (replace superseded counts/status rather than appending phase logs).
 
 - **Verified baseline (Phases 1–4.4b + B-001/B-002 landed):**
-  - `cargo test --workspace --no-fail-fast`: **767 passed** (+15 `#[ignore]` real-`.assets/` tests; 12 `avatar` `.assets/` tests also verified passing).
-  - `nsh test`: **758 tests — 743 passed, 0 failed, 15 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
+  - `cargo test --workspace --no-fail-fast`: **803 passed** (+15 `#[ignore]` real-`.assets/` tests; 12 `avatar` `.assets/` tests also verified passing).
+  - `nsh test`: **806 tests — 791 passed, 0 failed, 15 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
   - `cargo clippy --workspace --all-targets --all-features --locked`: **0 errors**, ~160 advisory `pedantic` warnings (casts, `missing_errors_doc`, style; `avatar`: 0).
   - `nsh check` / `nsh build`: clean on NSH `0.10.1`.
   - **Known noise / flakiness:** `nsh-base 0.10.1` fixed `Tab` (`Segmented`) `roving.rs`; `Toast` (`toast/root.rs::announce_once`) still writes `global::<Moves>()` in its component body when `accessibilityLabel` is set, so `ToastHost` omits `accessibilityLabel` and `toast.show` announces via `RyzaCore.announce` (`announce_for_accessibility`) for zero warnings.

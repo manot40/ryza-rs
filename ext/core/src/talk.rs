@@ -892,15 +892,14 @@ impl SpeechSession {
                 crate::diag::log_error("tts", "reply synthesis failed", &error.to_string());
                 error.to_string()
             })?;
-        let decoded = decode_beat(&clip.audio, position, &self.output).map_err(|error| {
-            crate::diag::log_error("tts", "synthesized beat failed to decode", &error);
+        let decoded = decode_beat(&clip.audio, position, &self.output).inspect_err(|error| {
+            crate::diag::log_error("tts", "synthesized beat failed to decode", error);
             if let Some(cache) = self.synth.cache()
                 && let Err(error) = cache.remove_digest(&clip.digest)
             {
                 // An unplayable clip left in the cache would fail every retry.
                 tracing::warn!(%error, "failed to drop an unplayable clip");
             }
-            error
         })?;
         let duration_ms = u32::try_from(decoded.playback_duration_ms()).unwrap_or(u32::MAX);
         let id = queue_clip(self.output.sink.as_ref(), &self.cancel, decoded)

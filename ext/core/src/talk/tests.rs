@@ -806,11 +806,13 @@ fn beat_started(index: u32, text: &str, duration_ms: u32) -> SpeechSessionEvent 
 }
 
 fn clips_ready(events: &[SpeechSessionEvent]) -> Vec<&[String]> {
-    let clips = |event| match event {
-        &SpeechSessionEvent::ClipsReady(ref clips) => Some(clips.as_slice()),
-        _ => None,
-    };
-    events.iter().filter_map(clips).collect()
+    let mut clips = Vec::new();
+    for event in events {
+        if let SpeechSessionEvent::ClipsReady(digests) = event {
+            clips.push(digests.as_slice());
+        }
+    }
+    clips
 }
 
 /// Events other than `ClipsReady`, whose place among them does not matter.
