@@ -10,6 +10,7 @@
 //! - `<think>...</think>` -> [`StreamEvent::ThinkingDelta`] only.
 //! - Line-1 `[emotion:... attitude:...]` -> [`StreamEvent::FirstLineTags`].
 //! - Visible dialogue -> [`StreamEvent::TextDelta`].
+//! - `<state>` after dialogue, or end of stream -> [`StreamEvent::DialogueEnd`], once.
 //! - Trailing `<state>{...}</state>` -> validated [`StreamEvent::StateDelta`].
 
 use std::collections::BTreeMap;
@@ -81,6 +82,8 @@ pub enum StreamEvent {
     },
     /// Visible dialogue chunk for the typewriter UI.
     TextDelta(String),
+    /// Visible dialogue ended (`<state>` opened or stream finished).
+    DialogueEnd,
     /// Validated `<state>` delta ready to apply atomically.
     StateDelta(Box<StateDelta>),
 }
@@ -727,6 +730,7 @@ pub struct StreamParser {
     phase: Phase,
     in_think: bool,
     in_state: bool,
+    dialogue_ended: bool,
     thinking: String,
     dialogue: String,
 }
@@ -746,6 +750,7 @@ impl StreamParser {
             phase: Phase::Leading,
             in_think: false,
             in_state: false,
+            dialogue_ended: false,
             thinking: String::new(),
             dialogue: String::new(),
         }
@@ -824,6 +829,7 @@ impl StreamParser {
                 self.emit_visible(&text, &mut events);
             }
         }
+        self.end_dialogue(&mut events);
 
         events
     }
@@ -933,6 +939,10 @@ impl StreamParser {
                 if is_state {
                     self.buf.drain(..OPEN_STATE.len());
                     self.in_state = true;
+                    // A `<state>` before any dialogue ends nothing.
+                    if !self.dialogue.trim().is_empty() {
+                        self.end_dialogue(&mut events);
+                    }
                 } else {
                     self.buf.drain(..OPEN_THINK.len());
                     self.in_think = true;
@@ -982,6 +992,13 @@ impl StreamParser {
         };
         if !scene.is_empty() {
             events.push(StreamEvent::StateDelta(Box::new(scene)));
+        }
+    }
+
+    fn end_dialogue(&mut self, events: &mut Vec<StreamEvent>) {
+        if !self.dialogue_ended {
+            self.dialogue_ended = true;
+            events.push(StreamEvent::DialogueEnd);
         }
     }
 
@@ -1091,6 +1108,51 @@ mod tests {
         assert_eq!(text_of(&events), "Hello there.");
         assert!(!text_of(&events).contains('<'));
         assert_eq!(parser.dialogue(), "Hello there.");
+    }
+
+    fn dialogue_ends(events: &[StreamEvent]) -> usize {
+        events
+            .iter()
+            .filter(|event| **event == StreamEvent::DialogueEnd)
+            .count()
+    }
+
+    #[test]
+    fn dialogue_end_emits_once_when_state_opens_before_state_json_finishes() {
+        let mut parser = StreamParser::new();
+        let events = parser.push("[emotion:happy]\nHi there! <state>{\"exp");
+        assert_eq!(
+            events[events.len() - 2..],
+            [
+                StreamEvent::TextDelta("Hi there! ".to_owned()),
+                StreamEvent::DialogueEnd
+            ]
+        );
+        let mut rest = parser.push("_delta\":5}</state>");
+        rest.extend(parser.finish());
+        assert_eq!(state_delta(&rest).and_then(|d| d.exp_delta), Some(5));
+        assert_eq!(dialogue_ends(&rest), 0);
+    }
+
+    #[test]
+    fn dialogue_end_emits_on_finish_when_reply_has_no_state() {
+        let mut parser = StreamParser::new();
+        let events = parser.push("[emotion:happy]\nJust talking.");
+        assert_eq!(dialogue_ends(&events), 0);
+
+        let mut last = parser.push(" 1 <");
+        last.extend(parser.finish());
+        assert_eq!(dialogue_ends(&last), 1);
+        assert_eq!(last.last(), Some(&StreamEvent::DialogueEnd));
+    }
+
+    #[test]
+    fn dialogue_end_waits_for_finish_when_state_comes_first() {
+        let mut parser = StreamParser::new();
+        let events = parser.push("[emotion:happy]\n<state>{\"exp_delta\":5}</state>Hi there!");
+        assert_eq!(text_of(&events), "Hi there!");
+        assert_eq!(dialogue_ends(&events), 0);
+        assert_eq!(parser.finish(), [StreamEvent::DialogueEnd]);
     }
 
     #[test]

@@ -237,6 +237,10 @@ async fn openai_sse_streams_think_tags_text_sentence_and_state() {
     let state_json: Value =
         serde_json::from_str(state.state_json.as_deref().expect("state_json")).expect("state json");
     assert_eq!(state_json["stamina_delta"], -2);
+    let order = kinds(&events);
+    let at = |kind: &str| order.iter().position(|k| *k == kind);
+    assert!(at("dialogue_end").is_some(), "{order:?}");
+    assert!(at("dialogue_end") < at("state"), "{order:?}");
     assert!(events.iter().all(|event| event.turn_id == "turn-1"));
     assert_eq!(events.last().map(|event| event.kind.as_str()), Some("done"));
 

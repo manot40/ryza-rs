@@ -245,9 +245,11 @@ pub fn provider_kind_from_id(
 /// One event delivered to TSX subscribers.
 ///
 /// A flat struct (not an enum) because NSH's `#[derive(JsObject)]` applies
-/// to structs; `kind` discriminates: `thinking`, `tags`, `text`, `state`,
-/// `done`, `error`, `cancelled`. Payload fields are `null` unless the kind
-/// carries them.
+/// to structs; `kind` discriminates: `thinking`, `tags`, `text`,
+/// `dialogue_end`, `state`, `done`, `error`, `cancelled`. Payload fields are
+/// `null` unless the kind carries them. `dialogue_end` arrives once, when a
+/// `<state>` block opens after dialogue or right before `done`; text may
+/// still follow it.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct JsStreamEvent {
     /// Event discriminator (see the struct docs).
@@ -312,6 +314,7 @@ impl JsStreamEvent {
                 text: Some(text),
                 ..Self::bare("text", turn_id)
             },
+            StreamEvent::DialogueEnd => Self::bare("dialogue_end", turn_id),
             StreamEvent::StateDelta(delta) => Self {
                 state_json: Some(delta.to_json_value().to_string()),
                 ..Self::bare("state", turn_id)
