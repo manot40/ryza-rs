@@ -157,6 +157,14 @@ class Turn {
   started = false;
   /** Length of the reply the started beats cover. */
   beatEnd = 0;
+  /** Length of the reply handed to the voice. */
+  voiced = 0;
+  /** The voice was told that the reply is complete. */
+  inputClosed = false;
+  /** Every beat started: the last one may still be speaking. */
+  covered = false;
+  /** Dialogue arrived too late for the voice, so its clips do not cover the reply. */
+  unspoken = false;
   /** Length of the reply already handed to the typewriter. */
   revealed = 0;
   /** The player tapped the text away: show the rest as it arrives. */
@@ -423,7 +431,7 @@ export class TalkLoop {
           }
           case 'dialogue_end':
             // Only a head start on `done`: more dialogue may follow it.
-            if (turn.speech === 'active') this.#backend.finishSpeechText(turn.id);
+            if (turn.speech === 'active') this.#closeInput(turn);
             else if (turn.speech === 'off') this.#endSpeech(turn);
             break;
           case 'state': {
@@ -449,6 +457,7 @@ export class TalkLoop {
   /** Hands one streamed chunk to the voice, or to the reader when no voice will cover it. */
   async #speakChunk(turn: Turn, chunk: string): Promise<void> {
     if (turn.aborted) return;
+    if (turn.inputClosed && chunk.trim()) turn.unspoken = true;
     if (turn.speech === 'idle' && turn.reply.trim()) {
       // `active` before the answer: the session may end while it opens.
       turn.speech = 'active';
@@ -458,7 +467,7 @@ export class TalkLoop {
         // The stop came before the session existed.
         if (open) this.#backend.stopSpeech();
       } else if (turn.speech === 'active') {
-        if (open) this.#backend.pushSpeechText(turn.id, turn.reply);
+        if (open) this.#feedVoice(turn, turn.reply);
         else turn.speech = 'off';
       } else {
         this.#endSpeech(turn);
@@ -466,11 +475,22 @@ export class TalkLoop {
       return;
     }
     if (turn.speech === 'active') {
-      this.#backend.pushSpeechText(turn.id, chunk);
+      if (!turn.inputClosed) this.#feedVoice(turn, chunk);
       if (turn.skipped) this.#revealTo(turn, turn.reply.length);
     } else if (turn.speech === 'ended') {
       this.#endSpeech(turn);
     }
+  }
+
+  #feedVoice(turn: Turn, text: string): void {
+    turn.voiced += text.length;
+    this.#backend.pushSpeechText(turn.id, text);
+  }
+
+  /** Tells the voice that the reply is complete. */
+  #closeInput(turn: Turn): void {
+    turn.inputClosed = true;
+    this.#backend.finishSpeechText(turn.id);
   }
 
   /** Applies one event of the turn's speech session. */
@@ -499,6 +519,8 @@ export class TalkLoop {
         this.#endSpeech(turn);
         break;
       case 'speech_done':
+        // Otherwise something else stopped the voice.
+        turn.covered = turn.inputClosed && turn.beatEnd >= turn.voiced;
         this.#endSpeech(turn);
         break;
       default:
@@ -523,12 +545,15 @@ export class TalkLoop {
     turn.markStarted();
   }
 
-  /** No more beats will come: shows what the voice did not cover at the player's text speed. */
+  /** No more beats will come: shows what the voice did not cover, at the player's text speed. */
   #endSpeech(turn: Turn): void {
     turn.closeSpeech();
     this.#start(turn);
-    if (turn.revealed < turn.reply.length) {
-      this.typewriter.setSyncedIntervalMs(undefined);
+    const rest = turn.reply.slice(turn.revealed);
+    if (rest) {
+      // A late remainder must not make the last beat's text run ahead of its voice.
+      if (!turn.covered || (rest.trim() && !this.typewriter.typing))
+        this.typewriter.setSyncedIntervalMs(undefined);
       this.#revealTo(turn, turn.reply.length);
     }
     this.#settleIfRevealed();
@@ -548,7 +573,7 @@ export class TalkLoop {
     const failure: TurnFailure | undefined =
       end.kind === 'done' ? undefined : end.kind === 'cancelled' ? 'cancelled' : failureOf(end.error);
     if (end.kind === 'done') {
-      if (turn.speech === 'active') this.#backend.finishSpeechText(turn.id);
+      if (turn.speech === 'active') this.#closeInput(turn);
       else this.#endSpeech(turn);
       // Busy until the voice starts, so the view keeps its thinking indicator.
       turn.awaitingVoice = true;
@@ -565,7 +590,7 @@ export class TalkLoop {
       if (end.kind === 'error') this.#onFailure?.(failure ?? 'network', end.error);
     }
     const record: JsTurnRecord = {
-      turnId: turn.id,
+      turnId: turn.unspoken ? '' : turn.id,
       userText: live.userText,
       replyText: turn.reply,
       emotion: live.emotion,

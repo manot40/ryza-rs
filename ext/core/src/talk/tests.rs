@@ -894,6 +894,29 @@ async fn action_only_trailing_beat_skips_tts_and_emits_zero_duration_beat_starte
 }
 
 #[tokio::test]
+async fn a_wordless_tail_is_shown_but_not_spoken() {
+    for tail in ["😊", " ♪", "...", "*grins*."] {
+        let backend = Arc::new(ToneBackend::default());
+        let preparer = Arc::new(ScriptedPreparer::default());
+        let session = Session::new(backend.clone(), preparer.clone(), RecordingSink::new(9));
+        let events = session.speak(&[BEATS[0], tail]).await;
+        assert_eq!(backend.inputs().len(), 1, "{tail}");
+        assert_eq!(preparer.calls.lock().expect("calls").len(), 1, "{tail}");
+        assert_eq!(spoken(&events)[1], beat_started(1, tail, 0));
+        assert_eq!(clips_ready(&events).concat().len(), 1, "{tail}");
+    }
+    // On its own it is all the reply has, so the engine gets to try.
+    let backend = Arc::new(ToneBackend::default());
+    let session = Session::new(
+        backend.clone(),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    session.speak(&["♪"]).await;
+    assert_eq!(backend.inputs(), ["<♪>"]);
+}
+
+#[tokio::test]
 async fn a_reply_with_nothing_to_say_is_revealed_and_records_no_clips() {
     let session = Session::new(
         Arc::new(ToneBackend::default()),

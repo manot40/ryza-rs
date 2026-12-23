@@ -386,7 +386,7 @@ pub fn apply_state_delta(
 /// One finished (or interrupted) exchange, as reported by TSX.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct JsTurnRecord {
-    /// The turn id (links speech clips to the reply entry).
+    /// The turn id (links speech clips to the reply entry). Empty when the voice missed part of the reply, so that its clips do not become the recording.
     pub turn_id: String,
     /// The player's message.
     pub user_text: String,
@@ -793,7 +793,15 @@ impl SpeechSession {
         let mut prepared_so_far = String::new();
         while let Some(beat) = beats.recv().await {
             let mut line = None;
-            if !strip_actions(&beat.raw_text).is_empty() {
+            let spoken = strip_actions(&beat.raw_text);
+            // A tail like `😊` or the `.` after an action closes a reply that
+            // was already spoken: it is not worth a pause and a request.
+            let worth_saying = if locked_emotion.is_some() {
+                spoken.contains(char::is_alphanumeric)
+            } else {
+                !spoken.is_empty()
+            };
+            if worth_saying {
                 let prior = locked_emotion.as_deref().map(|locked_emotion| BeatPrior {
                     locked_emotion,
                     source_so_far: &source_so_far,
@@ -907,8 +915,7 @@ impl SpeechSession {
         let path = self
             .synth
             .cache()
-            .map(|cache| cache.path_for_digest(&clip.digest))
-            .unwrap_or_default();
+            .map_or_else(PathBuf::new, |cache| cache.path_for_digest(&clip.digest));
         Ok(id.map(|id| {
             let spoken = SpokenBeat {
                 path,

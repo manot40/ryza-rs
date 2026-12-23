@@ -536,6 +536,33 @@ test('dialogue after the state block is shown and speech input still finishes', 
   expect(plain.fake.calls).toContain('finish-speech');
 });
 
+test('text after the state block leaves the last beat at the pace of its voice', async () => {
+  for (const late of ['\n', 'And you?']) {
+    const { fake, clock, loop, seen, stream, speak, beat } = await voicedTurn();
+    await stream({ kind: 'text', text: BEAT_0 });
+    await stream({ kind: 'dialogue_end' });
+    await stream({ kind: 'text', text: late });
+    await beat(0, BEAT_0, 500);
+    await speak({ kind: 'speech_done' });
+    expect(loop.typewriter.target()).toBe(BEAT_0 + late);
+    expect(seen.paces).toEqual([45]);
+    await stream({ kind: 'done' });
+    // Clips that miss part of the reply must not become its recording.
+    expect(fake.records.map((record) => record.turnId)).toEqual([late.trim() ? '' : 'turn-1']);
+    clock.tick(BEAT_0.length + late.length);
+    expect(loop.live()).toBe(null);
+  }
+});
+
+test('a voice stopped mid-beat hands the rest to the text speed', async () => {
+  const { loop, seen, stream, speak, beat } = await voicedTurn();
+  await stream({ kind: 'text', text: BEAT_0 + BEAT_1 });
+  await beat(0, BEAT_0, 500);
+  await speak({ kind: 'speech_done' });
+  expect(loop.typewriter.target()).toBe(BEAT_0 + BEAT_1);
+  expect(seen.paces.at(-1)).toBe(20);
+});
+
 test('without a voice the reply shows when the dialogue ends, not when the state block does', async () => {
   const { fake, loop, seen, stream } = await voicedTurn();
   fake.backend.beginSpeech = () => Promise.reject(new Error('no audio'));
