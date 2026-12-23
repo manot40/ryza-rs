@@ -114,6 +114,7 @@ export function closeStudio(): void {
 function pointerEventsWhen(shown: boolean): ViewStyle['pointerEvents'] {
   return shown ? 'box-none' : 'none';
 }
+export const pointerEventsWhenHidden = () => pointerEventsWhen(!hudHidden());
 
 /** Slides `value` (0 → 1) out by `[dx, dy]` and fades it. */
 function slideOut(value: AnimatedValue, dx: number, dy: number): ViewStyle {
@@ -128,13 +129,19 @@ function slideOut(value: AnimatedValue, dx: number, dy: number): ViewStyle {
 
 /** Style for the top bar: slides up 80 pt and fades (reactive: read it in a binding). */
 export function hudTopStyle(): ViewStyle {
-  return { pointerEvents: pointerEventsWhen(!hudHidden()), ...slideOut(hudMotion, 0, -80) };
+  return { pointerEvents: pointerEventsWhenHidden(), ...slideOut(hudMotion, 0, -80) };
 }
 
-/** Style for the rail: slides right 80 pt and fades (reactive: read it in a binding). */
-export function hudRailStyle(): ViewStyle {
-  return { pointerEvents: pointerEventsWhen(!hudHidden()), ...slideOut(hudMotion, 80, 0) };
+/** A rail slides `dx` pt off its own edge and fades; its empty space passes taps to the stage. */
+function railStyle(dx: number): ViewStyle {
+  return { pointerEvents: pointerEventsWhenHidden(), ...slideOut(hudMotion, dx, 0) };
 }
+
+/** Style for the left rail (reactive: read it in a binding). */
+export const hudLeftRailStyle = (): ViewStyle => railStyle(-80);
+
+/** Style for the right rail (reactive: read it in a binding). */
+export const hudRightRailStyle = (): ViewStyle => railStyle(80);
 
 /** Style for the dialogue box: slides down 320 pt and fades (reactive: read it in a binding). */
 export function hudBottomStyle(): ViewStyle {

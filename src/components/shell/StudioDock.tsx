@@ -17,7 +17,6 @@ import {
   Text,
   untracked,
   View,
-  windowSize,
 } from 'nsh';
 import { RyzaRpg } from 'core';
 import { t } from '../../i18n';
@@ -29,7 +28,7 @@ import { toastRejection } from '../../views/rpg-text';
 import { Button, DURATION, EASE_SETTLE, Icon, LINE_LEAVE, LINE_REVEAL } from '../../ui';
 import { CostumePicker } from './CostumePicker';
 import { HUD_GLASS, HUD_VIGNETTE, studioDockStyle } from './hud';
-import { WIDE_BREAKPOINT } from './layout';
+import { isWide } from './layout';
 
 /** Expressions every bundled rig ships (`EmotionProfilesV4`). */
 const EMOTIONS = [
@@ -144,7 +143,6 @@ export function StudioDock() {
       0,
       POSTURES.findIndex((p) => p.id === shell().posture)
     );
-  const wide = () => windowSize().width >= WIDE_BREAKPOINT;
   const togglePosture = () =>
     void RyzaRpg.setPosture(POSTURES[(posture() + 1) % POSTURES.length].id).catch(toastRejection);
   const resetCamera = () => {
@@ -247,14 +245,14 @@ export function StudioDock() {
           <View class="shrink-0 flex-row items-center gap-1.5">
             <Button
               testID="studio-posture"
-              size={wide() ? 'sm' : 'icon'}
+              size={isWide() ? 'sm' : 'icon'}
               variant="toggle"
               accessibilityLabel={t('talkview.toggle_posture')}
-              class={wide() ? undefined : 'size-7'}
+              class={isWide() ? undefined : 'size-7'}
               style={HUD_GLASS}
               onPress={togglePosture}>
               <Icon name={POSTURES[posture()].icon} size={14} color="foreground" />
-              <If when={wide()}>
+              <If when={isWide()}>
                 <Text class="text-xs font-medium text-foreground">{POSTURES[posture()].label()}</Text>
               </If>
             </Button>

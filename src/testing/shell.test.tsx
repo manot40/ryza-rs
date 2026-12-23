@@ -72,7 +72,8 @@ test('the rail opens missions and toggles the studio dock in place of the dialog
   expect(posture!.width).toBe(reset!.width);
   expect(app.shows('id:studio-posture >> text:Stand')).toBe(false);
   expect(app.shows('id:studio-posture >> text:Sit')).toBe(false);
-  await app.setViewport(1280, 800);
+  // The labels come in at the wide breakpoint (`layout.ts` `WIDE_BREAKPOINT`).
+  await app.setViewport(672, 800);
   await app.waitUntil(
     () => app.shows('id:studio-posture >> text:Stand') || app.shows('id:studio-posture >> text:Sit')
   );
@@ -81,7 +82,7 @@ test('the rail opens missions and toggles the studio dock in place of the dialog
   await app.waitFor('text:studio:false');
 });
 
-test('the top bar shows every chip on narrow and wide, with no mode chip', async () => {
+test('the HUD shows every chip on narrow and wide, with no mode chip', async () => {
   for (const [width, height] of [
     [390, 844],
     [1280, 800],
@@ -101,6 +102,63 @@ test('the top bar shows every chip on narrow and wide, with no mode chip', async
     expect(gold!.y).toBeGreaterThanOrEqual(stamina!.y + stamina!.height);
     expect(gold!.x).toBe(stamina!.x);
     expect(hide!.x + hide!.width).toBeLessThanOrEqual(width);
+
+    // Stamina and gold form the left rail, level with the right one; both stay
+    // inside the centred column the top bar uses.
+    expect(app.count('id:left-rail-menus >> id:stamina-chip')).toBe(1);
+    expect(app.count('id:left-rail-menus >> id:gold-chip')).toBe(1);
+    const left = app.layout('id:left-rail-menus')!;
+    const right = app.layout('id:right-rail-menus')!;
+    const column = app.layout('id:top-bar')!;
+    expect(left.y).toBe(right.y);
+    expect(left.x + left.width).toBeLessThan(right.x);
+    expect(left.x).toBeGreaterThan(column.x);
+    expect(right.x + right.width).toBeLessThan(column.x + column.width);
+  }
+});
+
+test('the empty space of the rails and photo controls passes taps through', async () => {
+  // Those layers alone over one full-screen button, which stands in for the stage.
+  const app = await open('./harness.tsx', {
+    width: 390,
+    height: 844,
+    platform: 'windows',
+    host: { params: { underRail: true } },
+  });
+  await app.waitFor('id:gold-chip');
+  const gold = app.layout('id:gold-chip')!;
+  const [quest, studio] = [app.layout('id:rail-quest')!, app.layout('id:rail-studio')!];
+  // A press rejects (`ERR_NSH_TEST_COVERED`) when another view sits over that point.
+  const points = [
+    // Below the gold chip, still level with the right rail.
+    { x: gold.x + gold.width / 2, y: gold.y + gold.height + 20 },
+    // The gap between two right-rail buttons.
+    { x: quest.x + quest.width / 2, y: (quest.y + quest.height + studio.y) / 2 },
+  ];
+  for (const position of points) {
+    await app.press('id:under-rail', { position });
+  }
+
+  // Photo mode: the row the two buttons sit in, left of them.
+  await app.host.send('probe-hide-hud');
+  await app.waitFor('id:photo-show-hud');
+  const show = app.layout('id:photo-show-hud')!;
+  await app.press('id:under-rail', { position: { x: 40, y: show.y + show.height / 2 } });
+});
+
+test('the location name stays inside its chip when the top bar runs out of room', async () => {
+  // 300 px is too narrow for the default stage's name, with or without `.assets/`.
+  for (const width of [300, 390]) {
+    const app = await open('./harness.tsx', { width, height: 844, platform: 'windows' });
+    await app.waitFor('id:location-name');
+    const chip = app.layout('id:location-chip')!;
+    const name = app.layout('id:location-name')!;
+    const tod = app.layout('id:tod-toggle')!;
+    const hide = app.layout('id:rail-hide-hud')!;
+    expect(name.x).toBeGreaterThan(chip.x);
+    expect(name.x + name.width).toBeLessThan(chip.x + chip.width);
+    expect(chip.x + chip.width).toBeLessThanOrEqual(tod.x);
+    expect(tod.x + tod.width).toBeLessThanOrEqual(hide.x);
   }
 });
 

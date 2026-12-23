@@ -1,12 +1,11 @@
-// Top-left HUD: hamburger, location and time of day in a row, then stamina and
-// gold below it. Its empty space passes taps straight through to the avatar stage.
+// Top HUD row: hamburger, location, time of day and the hide-HUD (photo mode)
+// toggle. Its empty space passes taps straight through to the avatar stage.
 import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { t } from '../../i18n';
-import { config, shell } from '../../state/game-loop';
-import { openSheet, setView, sidebarOpen } from '../../state/views';
+import { shell } from '../../state/game-loop';
+import { setView, sidebarOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
-import { StaminaAppleRow } from '../StaminaAppleRow';
 import { hideHud, HUD_GLASS, hudTopStyle, SAFE_OFFSET } from './hud';
 import { TodToggle } from './TodToggle';
 
@@ -18,7 +17,7 @@ const CHIP = 'h-7 gap-1.5 px-2.5 text-xs font-medium';
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
 const GLASS = HUD_GLASS;
 
-/** The HUD status strip: hamburger, location, time of day, then stamina and gold. */
+/** The HUD status strip: hamburger, location, time of day and hide HUD. */
 export function TopBar() {
   return (
     <View
@@ -36,21 +35,21 @@ export function TopBar() {
           onPress={() => sidebarOpen.set(true)}>
           <Icon name="menu" size={18} />
         </Button>
-        <View class="flex flex-1 gap-1.5 items-center">
+        <View class="flex flex-1 min-w-0 gap-1.5 items-center">
           <Button
             size="sm"
             variant="toggle"
             testID="location-chip"
             accessibilityLabel={t('shell.location')}
-            class={cn(CHIP, 'max-w-28')}
+            class={cn(CHIP, 'min-w-0 shrink')}
             style={GLASS}
             onPress={() => setView('world')}>
             <Icon name="map-pin" size={ICON_SIZE} color="gold" />
-            <Text class="line-clamp-1 text-xs font-medium text-foreground">
+            <Text testID="location-name" class="min-w-0 shrink truncate text-xs font-medium text-foreground">
               {shell().stageName || t('topbar.hideout')}
             </Text>
           </Button>
-          <TodToggle class={CHIP} style={GLASS} iconSize={ICON_SIZE} />
+          <TodToggle class={cn(CHIP, 'shrink-0')} style={GLASS} iconSize={ICON_SIZE} />
         </View>
         <Button
           size="icon"
@@ -60,32 +59,7 @@ export function TopBar() {
           class="size-10 self-end"
           style={GLASS}
           onPress={hideHud}>
-          <Icon name="eye-off" size={18} />
-        </Button>
-      </View>
-      <View class="self-start">
-        <Button
-          size="sm"
-          variant="toggle"
-          testID="stamina-chip"
-          accessibilityLabel={`${t('shell.stamina')}: ${config().cheat ? '∞' : `${shell().stamina}/${shell().maxStamina}`}`}
-          class={CHIP}
-          style={GLASS}
-          onPress={() => openSheet('status')}>
-          <StaminaAppleRow fills={shell().appleFills} size={14} testID="top-stamina-apples" />
-        </Button>
-      </View>
-      <View class="self-start">
-        <Button
-          size="sm"
-          variant="toggle"
-          testID="gold-chip"
-          accessibilityLabel={t('shell.gold')}
-          class={CHIP}
-          style={GLASS}
-          onPress={() => openSheet('inv')}>
-          <Icon name="coins" size={ICON_SIZE} color="gold" />
-          <Text class="text-xs font-medium text-foreground">{shell().money}</Text>
+          <Icon name="fullscreen" size={18} />
         </Button>
       </View>
     </View>

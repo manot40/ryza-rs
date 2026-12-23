@@ -5,6 +5,8 @@ import { host, signal, Text, View, mount } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { AppShell } from '../components/shell/AppShell';
 import { hideHud } from '../components/shell/hud';
+import { PhotoControls } from '../components/shell/PhotoControls';
+import { RailMenu } from '../components/shell/RailMenu';
 import { bindCoreState } from '../state/game-loop';
 import { confirmDialog } from '../state/confirm';
 import { hudHidden, modePopoverOpen, sidebarOpen, studioOpen } from '../state/views';
@@ -105,4 +107,16 @@ function Harness() {
   );
 }
 
-mount(() => <Window id="main">{Harness}</Window>);
+// `host.params.underRail`: only the rails and photo controls, over a button a
+// test can press through their empty space.
+function UnderRail() {
+  return (
+    <View class="flex-1">
+      <Button testID="under-rail" class="absolute inset-0" />
+      <RailMenu />
+      <PhotoControls />
+    </View>
+  );
+}
+
+mount(() => <Window id="main">{host.params.underRail === true ? UnderRail : Harness}</Window>);

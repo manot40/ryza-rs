@@ -18,31 +18,36 @@ export function PhotoControls() {
   return (
     <View
       testID="photo-controls"
-      class={cn('absolute right-3 top-0 flex-row items-center gap-2', SAFE_OFFSET.TOP)}
+      class={cn('absolute top-0 w-full px-3', SAFE_OFFSET.TOP)}
       style={photoControlsStyle()}
       accessibilityElementsHidden={!hudHidden()}
       importantForAccessibility={hudHidden() ? 'auto' : 'no-hide-descendants'}>
-      <Button
-        testID="photo-studio"
-        size="icon"
-        variant="toggle"
-        selected={studioOpen()}
-        accessibilityLabel={t('shell.character_adjust')}
-        class={PHOTO_BUTTON}
-        style={HUD_GLASS}
-        onPress={toggleStudio}>
-        <Icon name="cat" size={16} color={studioOpen() ? 'primary-foreground' : 'foreground'} />
-      </Button>
-      <Button
-        testID="photo-show-hud"
-        size="icon"
-        variant="toggle"
-        accessibilityLabel={t('shell.show_hud')}
-        class={PHOTO_BUTTON}
-        style={HUD_GLASS}
-        onPress={showHud}>
-        <Icon name="eye" size={16} color="foreground" />
-      </Button>
+      {/* The row spans the column: only its buttons take taps. */}
+      <View
+        class="max-w-2xl w-full mx-auto flex items-center justify-end gap-2"
+        style={{ pointerEvents: 'box-none' }}>
+        <Button
+          testID="photo-studio"
+          size="icon"
+          variant="toggle"
+          selected={studioOpen()}
+          accessibilityLabel={t('shell.character_adjust')}
+          class={PHOTO_BUTTON}
+          style={HUD_GLASS}
+          onPress={toggleStudio}>
+          <Icon name="cat" size={16} color={studioOpen() ? 'primary-foreground' : 'foreground'} />
+        </Button>
+        <Button
+          testID="photo-show-hud"
+          size="icon"
+          variant="toggle"
+          accessibilityLabel={t('shell.show_hud')}
+          class={PHOTO_BUTTON}
+          style={HUD_GLASS}
+          onPress={showHud}>
+          <Icon name="minimize" size={16} color="foreground" />
+        </Button>
+      </View>
     </View>
   );
 }

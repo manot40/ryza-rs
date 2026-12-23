@@ -33,7 +33,7 @@ export function TodToggle(props: { class?: string; style?: StyleProp<ViewStyle>;
         setTimeOfDay(nextTimeOfDay(tod())).catch((error: unknown) => toast.error(String(error)));
       }}>
       <Icon name={ICON[tod()]} size={props.iconSize || 18} color="gold" />
-      <Text class="text-[11px] font-medium text-foreground">{LABEL[tod()]()}</Text>
+      <Text class="text-xs font-medium text-foreground">{LABEL[tod()]()}</Text>
     </Button>
   );
 }
