@@ -46,6 +46,7 @@ pub(crate) fn publish_derived() {
             &settings.state.stage,
             location.as_ref(),
             &settings.app.lang,
+            settings.app.cheat,
         )
     });
     let stage_name = game.stage_name.clone();

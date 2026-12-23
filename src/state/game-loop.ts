@@ -38,6 +38,7 @@ export type {
 export const DEFAULT_SHELL: ShellSnapshot = {
   stamina: 0,
   maxStamina: 0,
+  appleFills: [],
   money: 0,
   level: 1,
   stage: '',
@@ -114,6 +115,7 @@ export const config = configState.read;
 const gameState = rustState<GameSnapshot>({
   stamina: 0,
   maxStamina: 0,
+  appleFills: [],
   money: 0,
   level: 1,
   expTotal: 0,

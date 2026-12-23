@@ -53,6 +53,8 @@ pub struct GameSnapshot {
     pub stamina: u32,
     /// Max stamina for the current level.
     pub max_stamina: u32,
+    /// Fill of each of the 5 stamina apples, first to last (`0..1`; all `1` under cheat).
+    pub apple_fills: Vec<f64>,
     /// Gold balance.
     pub money: i64,
     /// Current level.
@@ -109,12 +111,14 @@ impl GameSnapshot {
         stage: &str,
         location: Option<&StageLocation>,
         lang: &str,
+        cheat: bool,
     ) -> Self {
         let (exp_into, exp_span) = game.exp_into_level();
         let capacity = |owner| u32::try_from(game.bag_capacity(owner)).unwrap_or(u32::MAX);
         Self {
             stamina: game.stamina,
             max_stamina: game.max_stamina(),
+            apple_fills: game.apple_fills(cheat).map(f64::from).to_vec(),
             money: game.money,
             level: game.level(),
             exp_total: game.exp_total,
@@ -199,6 +203,8 @@ pub struct ShellSnapshot {
     pub stamina: u32,
     /// Max stamina for the current level.
     pub max_stamina: u32,
+    /// Fill of each of the 5 stamina apples, first to last (`0..1`; all `1` under cheat).
+    pub apple_fills: Vec<f64>,
     /// Gold balance.
     pub money: i64,
     /// Current level.
@@ -241,6 +247,7 @@ impl ShellSnapshot {
         Self {
             stamina: game.stamina,
             max_stamina: game.max_stamina(),
+            apple_fills: game.apple_fills(settings.app.cheat).map(f64::from).to_vec(),
             money: game.money,
             level: game.level(),
             stage: settings.state.stage.clone(),
@@ -859,7 +866,8 @@ mod tests {
             field: String::new(),
             stage_id: "stage_01_001_04".to_owned(),
         };
-        let snapshot = GameSnapshot::from_parts(&game, "stage_01_001_04", Some(&location), "en");
+        let snapshot =
+            GameSnapshot::from_parts(&game, "stage_01_001_04", Some(&location), "en", false);
         assert_eq!(snapshot.stage_name, "Ryza’s Home", "localized stage name");
         assert_eq!(snapshot.area_id, "area_01", "area id");
         assert_eq!(snapshot.bag_you, "normal", "default bag tier");
@@ -894,5 +902,27 @@ mod tests {
             "en",
         );
         assert_eq!(unknown.name, "mystery", "unknown ids name themselves");
+    }
+
+    #[test]
+    fn apple_fills_and_snapshots_fill_all_under_cheat() {
+        let mut settings = Settings::default();
+        let mut game = GameState {
+            stamina: 30, // 2.5 of 5 apples at Lv1 (max 60)
+            ..GameState::default()
+        };
+        let nsfw = NsfwState::default();
+        let fills = |settings: &Settings, game: &GameState| {
+            (
+                GameSnapshot::from_parts(game, "", None, "en", settings.app.cheat).apple_fills,
+                ShellSnapshot::from_parts(settings, game, &nsfw, String::new()).apple_fills,
+            )
+        };
+        let half = vec![1.0, 1.0, 0.5, 0.0, 0.0];
+        assert_eq!(fills(&settings, &game), (half.clone(), half));
+
+        settings.app.cheat = true;
+        game.stamina = 0;
+        assert_eq!(fills(&settings, &game), (vec![1.0; 5], vec![1.0; 5]));
     }
 }

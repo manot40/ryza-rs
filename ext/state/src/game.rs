@@ -420,6 +420,16 @@ impl GameState {
         (filled.min(APPLE_SLOTS), APPLE_SLOTS, size)
     }
 
+    /// Fill of each apple, first to last (`0.0..=1.0`); cheat fills all.
+    #[must_use]
+    pub fn apple_fills(&self, cheat: bool) -> [f32; APPLE_SLOTS] {
+        if cheat {
+            return [1.0; APPLE_SLOTS];
+        }
+        let slot = self.max_stamina().max(1) as f32 / APPLE_SLOTS as f32;
+        std::array::from_fn(|i| (self.stamina as f32 / slot - i as f32).clamp(0.0, 1.0))
+    }
+
     /// Stamina cost of a turn by mode/style.
     #[must_use]
     pub fn turn_cost(mode: Option<&str>, style: Option<&str>, cheat: bool) -> u32 {
@@ -1016,5 +1026,21 @@ mod tests {
         assert_eq!(stacks.len(), 2);
         assert_eq!(stacks[0].count, 96);
         assert_eq!(stacks[1].count, 1);
+    }
+
+    #[test]
+    fn apple_fills_clamps_bounds_and_partial_slots() {
+        let mut game = GameState::default(); // Lv1: max 60, 12 per apple
+        assert_eq!(game.apple_fills(false), [1.0; APPLE_SLOTS]);
+
+        game.stamina = 0;
+        assert_eq!(game.apple_fills(false), [0.0; APPLE_SLOTS]);
+        assert_eq!(game.apple_fills(true), [1.0; APPLE_SLOTS]);
+
+        game.stamina = 30;
+        assert_eq!(game.apple_fills(false), [1.0, 1.0, 0.5, 0.0, 0.0]);
+
+        game.stamina = 999;
+        assert_eq!(game.apple_fills(false), [1.0; APPLE_SLOTS]);
     }
 }
