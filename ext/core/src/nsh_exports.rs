@@ -603,6 +603,25 @@ impl RyzaCore {
             .map_err(|error| error.to_string())
     }
 
+    /// Exports the current saves, without API keys, atomically to an absolute file path.
+    ///
+    /// # Errors
+    ///
+    /// Rejects when `path` is relative or the bundle cannot be serialized or written.
+    pub fn save_bundle_to_file(path: String, _cx: &mut ModuleCx) -> Result<(), String> {
+        let target = std::path::Path::new(&path);
+        if !target.is_absolute() {
+            return Err("export path must be absolute".to_owned());
+        }
+        ensure_initialized();
+        let mut snapshot = snapshot_all();
+        snapshot.settings.clear_api_keys();
+        let bundle = RyzaSaveBundle::new(snapshot, now_ms());
+        store()
+            .save_to(target, &bundle)
+            .map_err(|error| error.to_string())
+    }
+
     /// Sets the UI language, persisting it to `config.json`; TSX should
     /// also call `setLocale` from `nsh/i18n` so catalogs switch (see
     /// `src/i18n/index.ts`).
@@ -1015,6 +1034,29 @@ mod tests {
         }
         assert_eq!(engine.disk(), disk, "a refused import writes nothing");
         assert_eq!(global::<GameState>().with(|game| game.money), 4_321);
+    }
+
+    #[test]
+    fn save_bundle_to_file_writes_atomically_without_keys_and_rejects_relative_paths() {
+        let engine = Engine::start();
+        let mut cx = ModuleCx::default();
+        assert!(RyzaCore::save_bundle_to_file("relative.json".to_owned(), &mut cx).is_err());
+
+        transact(|stores| {
+            stores.settings.llm.api_key = "sk-secret".to_owned();
+            stores.game.money = 987;
+            Ok(())
+        })
+        .expect("seed state");
+
+        let out = engine.dir.path().join("exports").join("backup.json");
+        RyzaCore::save_bundle_to_file(out.to_string_lossy().into_owned(), &mut cx)
+            .expect("export to file");
+
+        let json = std::fs::read_to_string(&out).expect("read exported bundle");
+        assert!(!json.contains("sk-secret"));
+        let bundle = RyzaSaveBundle::from_json_string(&json).expect("parse exported bundle");
+        assert_eq!(bundle.current.game.money, 987);
     }
 
     /// A cache holding clips `chat`, `slot` and `unused`, and a session whose
