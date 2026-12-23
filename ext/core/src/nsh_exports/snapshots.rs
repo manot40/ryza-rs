@@ -224,7 +224,8 @@ pub struct ShellSnapshot {
     pub posture: String,
     /// Skin id the avatar stage loads: the outfit plus the rig suffix of the
     /// current posture (`_99` standing, `_01` sitting) when the bundled skin
-    /// index ships that rig, else the outfit id itself.
+    /// index ships that rig, else the outfit's other rig, else the outfit id
+    /// itself.
     pub stage_skin: String,
     /// The current main quest waits for its claim.
     pub main_quest_ready: bool,

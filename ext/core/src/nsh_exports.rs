@@ -110,21 +110,21 @@ fn equip_skin(skin_id: &str) -> Result<(), String> {
 
 /// Skin id the avatar stage loads for `skin` in `posture`: the outfit with
 /// the posture's rig suffix when `rigs` (the bundled skin index ids) ships
-/// it, else `skin` unchanged (imported outfits, missing assets).
+/// it, else the outfit's other rig (most outfits only sit), else `skin`
+/// unchanged (imported outfits, missing assets).
 #[must_use]
 pub(crate) fn stage_skin_id(skin: &str, posture: &str, rigs: &[String]) -> String {
     let outfit = crate::state::config::outfit_id(skin);
-    let suffix = if posture.contains("sit") {
-        "_01"
+    let suffixes = if posture.contains("sit") {
+        ["_01", "_99"]
     } else {
-        "_99"
+        ["_99", "_01"]
     };
-    let candidate = format!("{outfit}{suffix}");
-    if rigs.contains(&candidate) {
-        candidate
-    } else {
-        skin.to_owned()
-    }
+    suffixes
+        .iter()
+        .map(|suffix| format!("{outfit}{suffix}"))
+        .find(|candidate| rigs.contains(candidate))
+        .unwrap_or_else(|| skin.to_owned())
 }
 
 /// Commits the stores of `after` that differ from `before` (all of them
@@ -895,6 +895,15 @@ mod tests {
         assert_eq!(
             stage_skin_id("crf_skn_002_0001", "posture_sitting", &rigs),
             "crf_skn_002_0001_01"
+        );
+    }
+
+    #[test]
+    fn stage_skin_id_falls_back_to_the_only_rig_an_outfit_ships() {
+        let rigs = vec!["crf_skn_002_0002_01".to_owned()];
+        assert_eq!(
+            stage_skin_id("crf_skn_002_0002", "posture_standing", &rigs),
+            "crf_skn_002_0002_01"
         );
     }
 

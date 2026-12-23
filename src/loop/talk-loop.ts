@@ -54,6 +54,10 @@ export interface StageSink {
   set(patch: Partial<Pick<StageUiState, 'emotion' | 'attitude'>>): void;
   /** Current avatar tags (the shared stage exposes `state()`). */
   state?: () => Pick<StageUiState, 'emotion' | 'attitude'>;
+  /** Applies an LLM-chosen semantic gesture (`null` returns to automatic gestures). */
+  setGesture?: (gesture: string | null) => void;
+  /** Releases an LLM-set gesture (no-op if Studio overrode it). */
+  clearLlmGesture?: () => void;
 }
 
 export type TurnStatus = 'pending' | 'streaming' | 'done' | 'error' | 'cancelled';
@@ -88,9 +92,13 @@ export interface TalkLoopOptions {
   typewriter?: TypewriterOptions;
   /** Turn-id generator (tests pin it). */
   nextTurnId?: () => string;
+  /** Extra hold after reply audio before an LLM gesture auto-releases (ms; default 4000). */
+  gestureHoldMs?: number;
   /** A turn could not start or failed, or its voice did (the view toasts and routes). */
   onFailure?: (failure: LoopFailure, message: string) => void;
 }
+
+const DEFAULT_GESTURE_HOLD_MS = 4000;
 
 let turnCounter = 0;
 const defaultTurnId = () => `t${Date.now().toString(36)}-${(turnCounter += 1)}`;
@@ -117,6 +125,8 @@ class Turn {
   readonly state: Signal<LiveTurn>;
   reply = '';
   questReported = false;
+  sawTags = false;
+  gesture: string | null = null;
 
   constructor(id: string, userText: string) {
     this.id = id;
@@ -153,9 +163,11 @@ export class TalkLoop {
   #backend: TalkBackend;
   readonly #stage: StageSink;
   readonly #nextTurnId: () => string;
+  readonly #gestureHoldMs: number;
   #onFailure: ((failure: LoopFailure, message: string) => void) | undefined;
   /** The current turn's consume-and-record task, awaited before the next send. */
   #current: Promise<void> | null = null;
+  #gestureTimer: ReturnType<typeof setTimeout> | null = null;
   #lastEmotion = 'neutral';
   #lastAttitude = '';
   /** Mounted talk views (`attach()`). */
@@ -167,6 +179,7 @@ export class TalkLoop {
     this.#backend = options.backend ?? rustTalkBackend;
     this.#stage = options.stage ?? stage;
     this.#nextTurnId = options.nextTurnId ?? defaultTurnId;
+    this.#gestureHoldMs = options.gestureHoldMs ?? DEFAULT_GESTURE_HOLD_MS;
     this.#onFailure = options.onFailure;
     this.typewriter = new TypewriterBuffer({ ...options.typewriter, onIdle: () => this.#settleIfRevealed() });
   }
@@ -239,6 +252,7 @@ export class TalkLoop {
     if (this.busy()) return;
     const id = this.#nextTurnId();
     this.#settle();
+    this.#clearGestureTimer();
     this.#backend.stopSpeech();
     const turn = new Turn(id, userText);
     this.typewriter.reset();
@@ -275,6 +289,7 @@ export class TalkLoop {
   async abort(): Promise<void> {
     const turn = this.#turn();
     if (!turn || !turn.busy) return;
+    this.#clearGestureTimer();
     this.#backend.stopSpeech();
     const cancelled = await this.#backend.abortTurn(turn.id).catch(() => false);
     // Nothing in flight in Rust: no `cancelled` event will come, end it here.
@@ -299,6 +314,8 @@ export class TalkLoop {
   #fail(turn: Turn, message: string): void {
     const failure = failureOf(message);
     turn.patch({ status: 'error', failure, error: message });
+    // `send` cancelled the previous turn's release timer.
+    this.#stage.clearLlmGesture?.();
     this.#onFailure?.(failure, message);
   }
 
@@ -317,6 +334,10 @@ export class TalkLoop {
             this.#lastEmotion = emotion;
             this.#lastAttitude = attitude;
             this.#stage.set({ emotion, attitude });
+            // Every reply takes over the gesture: without one, even a studio pick is reset.
+            turn.gesture = event.gesture && event.gesture !== 'auto' ? event.gesture : null;
+            turn.sawTags = true;
+            this.#stage.setGesture?.(turn.gesture);
             turn.patch({ status: 'streaming', emotion, attitude });
             break;
           }
@@ -367,11 +388,16 @@ export class TalkLoop {
         this.typewriter.push(turn.reply);
         if (this.#away) this.typewriter.flush();
       }
+      if (!turn.sawTags) this.#stage.setGesture?.(null);
+      else if (turn.gesture !== null) {
+        this.#scheduleGestureRelease(Math.max(0, durationMs) + this.#gestureHoldMs);
+      }
     } else {
       turn.patch({ status: end.kind, failure, error: end.error || undefined });
       if (turn.reply) this.typewriter.push(turn.reply);
       this.typewriter.flush();
       this.#backend.stopSpeech();
+      this.#stage.setGesture?.(null);
       if (end.kind === 'error') this.#onFailure?.(failure ?? 'network', end.error);
     }
     const record: JsTurnRecord = {
@@ -406,6 +432,21 @@ export class TalkLoop {
   #settleIfRevealed(): void {
     const live = this.#turn()?.state();
     if (live?.status === 'done' && live.recorded && !this.typewriter.typing) this.#settle();
+  }
+
+  #clearGestureTimer(): void {
+    if (this.#gestureTimer !== null) {
+      clearTimeout(this.#gestureTimer);
+      this.#gestureTimer = null;
+    }
+  }
+
+  #scheduleGestureRelease(delayMs: number): void {
+    this.#clearGestureTimer();
+    this.#gestureTimer = setTimeout(() => {
+      this.#gestureTimer = null;
+      this.#stage.clearLlmGesture?.();
+    }, delayMs);
   }
 
   /**

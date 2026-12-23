@@ -21,7 +21,12 @@ import {
 import { RyzaRpg } from 'core';
 import { t } from '../../i18n';
 import { nsfw, shell } from '../../state/game-loop';
-import { stage } from '../../state/stage-handle';
+import {
+  isStandingRig as isStandingRigFor,
+  SITTING_GESTURE_IDS,
+  stage,
+  STANDING_GESTURE_IDS,
+} from '../../state/stage-handle';
 import { studioOpen, studioTab, type StudioTab } from '../../state/views';
 import { toast } from '../../state/toast';
 import { toastRejection } from '../../views/rpg-text';
@@ -58,31 +63,31 @@ interface GesturePreset {
 
 /** Curated additive arm/sway presets (`MotionGroups`) for the standing rig (`_99`). */
 const STANDING_GESTURES: readonly GesturePreset[] = [
-  { id: 'grp_fg_004', label: () => t('rpg.gesture_hands_back') },
-  { id: 'grp_fg_001', label: () => t('rpg.gesture_hands_hips') },
-  { id: 'grp_fg_002', label: () => t('rpg.gesture_arms_crossed') },
-  { id: 'grp_fg_003', label: () => t('rpg.gesture_wave') },
-  { id: 'grp_fg_g_009', label: () => t('rpg.gesture_hand_cheek') },
-  { id: 'grp_fg_g_008', label: () => t('rpg.gesture_whisper') },
-  { id: 'grp_fg_g_006', label: () => t('rpg.gesture_cat_paw') },
-  { id: 'grp_eh_11', label: () => t('rpg.gesture_sway') },
-  { id: 'grp_eh_21', label: () => t('rpg.gesture_bounce') },
+  { id: STANDING_GESTURE_IDS.behind_back, label: () => t('rpg.gesture_hands_back') },
+  { id: STANDING_GESTURE_IDS.hips, label: () => t('rpg.gesture_hands_hips') },
+  { id: STANDING_GESTURE_IDS.crossed, label: () => t('rpg.gesture_arms_crossed') },
+  { id: STANDING_GESTURE_IDS.wave, label: () => t('rpg.gesture_wave') },
+  { id: STANDING_GESTURE_IDS.cheek, label: () => t('rpg.gesture_hand_cheek') },
+  { id: STANDING_GESTURE_IDS.whisper, label: () => t('rpg.gesture_whisper') },
+  { id: STANDING_GESTURE_IDS.cat_paw, label: () => t('rpg.gesture_cat_paw') },
+  { id: STANDING_GESTURE_IDS.sway, label: () => t('rpg.gesture_sway') },
+  { id: STANDING_GESTURE_IDS.bounce, label: () => t('rpg.gesture_bounce') },
 ];
 
 /** Curated additive arm/sway presets (`MotionGroups`) for the sitting rigs (`_01`). */
 const SITTING_GESTURES: readonly GesturePreset[] = [
-  { id: 'grp_b_05', label: () => t('rpg.gesture_arms_crossed') },
-  { id: 'grp_b_03', label: () => t('rpg.gesture_hands_hips') },
-  { id: 'grp_b_07', label: () => t('rpg.gesture_hands_chest') },
-  { id: 'grp_b_02', label: () => t('rpg.gesture_hands_clasped') },
-  { id: 'grp_b_12', label: () => t('rpg.gesture_stretch') },
-  { id: 'grp_fg_016', label: () => t('rpg.gesture_double_peace') },
-  { id: 'grp_fg_018', label: () => t('rpg.gesture_whisper') },
-  { id: 'grp_fg_020', label: () => t('rpg.gesture_shush') },
-  { id: 'grp_fg_021', label: () => t('rpg.gesture_point') },
-  { id: 'grp_fg_024', label: () => t('rpg.gesture_clap') },
-  { id: 'grp_eh_10', label: () => t('rpg.gesture_sway') },
-  { id: 'grp_eh_30', label: () => t('rpg.gesture_bounce') },
+  { id: SITTING_GESTURE_IDS.crossed, label: () => t('rpg.gesture_arms_crossed') },
+  { id: SITTING_GESTURE_IDS.hips, label: () => t('rpg.gesture_hands_hips') },
+  { id: SITTING_GESTURE_IDS.chest, label: () => t('rpg.gesture_hands_chest') },
+  { id: SITTING_GESTURE_IDS.clasped, label: () => t('rpg.gesture_hands_clasped') },
+  { id: SITTING_GESTURE_IDS.stretch, label: () => t('rpg.gesture_stretch') },
+  { id: SITTING_GESTURE_IDS.double_peace, label: () => t('rpg.gesture_double_peace') },
+  { id: SITTING_GESTURE_IDS.whisper, label: () => t('rpg.gesture_whisper') },
+  { id: SITTING_GESTURE_IDS.shush, label: () => t('rpg.gesture_shush') },
+  { id: SITTING_GESTURE_IDS.point, label: () => t('rpg.gesture_point') },
+  { id: SITTING_GESTURE_IDS.clap, label: () => t('rpg.gesture_clap') },
+  { id: SITTING_GESTURE_IDS.sway, label: () => t('rpg.gesture_sway') },
+  { id: SITTING_GESTURE_IDS.bounce, label: () => t('rpg.gesture_bounce') },
 ];
 
 const EMOTION_LABEL: Record<(typeof EMOTIONS)[number], () => string> = {
@@ -180,12 +185,11 @@ export function StudioDock() {
     pinnedPose.set(resolved);
     stage.handle()?.setPose(resolved);
   };
-  /** Manually pinned additive gesture (`null` = automatic gestures). */
-  const pinnedGesture = signal<string | null>(null);
+  /** Active pinned additive gesture (`null` = automatic gestures; shared with LLM turns). */
+  const pinnedGesture = stage.gesture;
   const selectGesture = (next: string | null) => {
     const resolved = next !== null && untracked(pinnedGesture) === next ? null : next;
-    pinnedGesture.set(resolved);
-    stage.handle()?.setGesture(resolved);
+    stage.setGestureId(resolved);
   };
   /** Clear any pinned pose/gesture when posture or outfit changes (rig sets differ). */
   let pinnedFor = '';
@@ -199,16 +203,10 @@ export function StudioDock() {
       stage.handle()?.setPose(null);
     }
     if (untracked(pinnedGesture) !== null) {
-      pinnedGesture.set(null);
-      stage.handle()?.setGesture(null);
+      stage.setGestureId(null);
     }
   });
-  const isStandingRig = () => {
-    const loaded = shell().stageSkin || shell().skin;
-    if (loaded.endsWith('_99')) return true;
-    if (loaded.endsWith('_01')) return false;
-    return shell().posture === 'posture_standing';
-  };
+  const isStandingRig = () => isStandingRigFor(shell().skin, shell().stageSkin, shell().posture);
   const poses = () => {
     if (isStandingRig()) return STANDING_POSES;
     return shell().posture === 'posture_sitting_agura' ? AGURA_POSES : SITTING_POSES;

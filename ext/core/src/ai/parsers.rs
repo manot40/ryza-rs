@@ -22,7 +22,7 @@ use crate::state::quests::{CHAIN, DynamicQuest};
 use crate::state::world::WorldData;
 use crate::tts::emotion::known_emotion;
 
-use super::prompt::ATTITUDES;
+use super::prompt::{ATTITUDES, SITTING_GESTURES, STANDING_GESTURES};
 
 const OPEN_THINK: &str = "<think>";
 const CLOSE_THINK: &str = "</think>";
@@ -30,9 +30,10 @@ const OPEN_STATE: &str = "<state>";
 const CLOSE_STATE: &str = "</state>";
 
 /// Machine keys understood in a Line-1 screen tag.
-const MACHINE_KEYS: [&str; 9] = [
+const MACHINE_KEYS: [&str; 10] = [
     "emotion",
     "attitude",
+    "gesture",
     "undress",
     "nsfw",
     "stage",
@@ -75,6 +76,8 @@ pub enum StreamEvent {
         emotion: Option<&'static str>,
         /// New attitude; `None` keeps the current one.
         attitude: Option<&'static str>,
+        /// Optional gesture (`"auto"` or a known semantic gesture name).
+        gesture: Option<&'static str>,
     },
     /// Visible dialogue chunk for the typewriter UI.
     TextDelta(String),
@@ -588,11 +591,22 @@ fn strip_trailing_commas(raw: &str) -> String {
 struct TagLine {
     emotion: Option<&'static str>,
     attitude: Option<&'static str>,
+    gesture: Option<&'static str>,
     stage: Option<String>,
     tod: Option<TimeOfDay>,
     time_advance: Option<f64>,
     nsfw: Option<bool>,
     sleep: bool,
+}
+
+fn known_gesture(value: &str) -> Option<&'static str> {
+    match value {
+        "auto" | "none" | "off" => Some("auto"),
+        _ => STANDING_GESTURES
+            .into_iter()
+            .chain(SITTING_GESTURES)
+            .find(|name| *name == value),
+    }
 }
 
 impl TagLine {
@@ -605,6 +619,7 @@ impl TagLine {
         let mut parsed = Self {
             emotion: None,
             attitude: None,
+            gesture: None,
             stage: None,
             tod: None,
             time_advance: None,
@@ -626,6 +641,7 @@ impl TagLine {
                 "attitude" => {
                     parsed.attitude = ATTITUDES.into_iter().find(|name| *name == lower);
                 }
+                "gesture" => parsed.gesture = known_gesture(&lower),
                 "stage" | "place" => match lower.as_str() {
                     "" | "keep" | "same" | "omit" | "here" => {}
                     "sleep" => parsed.sleep = true,
@@ -944,10 +960,11 @@ impl StreamParser {
         sailed: bool,
         events: &mut Vec<StreamEvent>,
     ) {
-        if tags.emotion.is_some() || tags.attitude.is_some() {
+        if tags.emotion.is_some() || tags.attitude.is_some() || tags.gesture.is_some() {
             events.push(StreamEvent::FirstLineTags {
                 emotion: tags.emotion,
                 attitude: tags.attitude,
+                gesture: tags.gesture,
             });
         }
         // The prompt's screen-tag line also carries scene state; surface
@@ -1044,7 +1061,9 @@ mod tests {
 
     fn first_tags(events: &[StreamEvent]) -> Option<(String, String)> {
         events.iter().find_map(|event| match event {
-            StreamEvent::FirstLineTags { emotion, attitude } => Some((
+            StreamEvent::FirstLineTags {
+                emotion, attitude, ..
+            } => Some((
                 emotion.unwrap_or_default().to_owned(),
                 attitude.unwrap_or_default().to_owned(),
             )),
@@ -1101,6 +1120,24 @@ mod tests {
         assert_eq!(tags("emotion:Smile|attitude:agree"), pair("happy", "agree"));
         assert_eq!(tags("emotion:zesty|attitude:Agree"), pair("", "agree"));
         assert_eq!(tags("emotion:zesty|undress:off"), None);
+    }
+
+    #[test]
+    fn line_tags_parse_known_gestures_and_normalize_auto() {
+        let gesture_of = |line: &str| {
+            let mut parser = StreamParser::new();
+            let events = parser.push(&format!("[{line}]\nHi"));
+            events.into_iter().find_map(|event| match event {
+                StreamEvent::FirstLineTags { gesture, .. } => gesture,
+                _ => None,
+            })
+        };
+        assert_eq!(gesture_of("emotion:happy|gesture:wave"), Some("wave"));
+        assert_eq!(gesture_of("gesture:Double_Peace"), Some("double_peace"));
+        assert_eq!(gesture_of("gesture:none"), Some("auto"));
+        assert_eq!(gesture_of("gesture:off"), Some("auto"));
+        assert_eq!(gesture_of("gesture:auto"), Some("auto"));
+        assert_eq!(gesture_of("emotion:happy|gesture:backflip"), None);
     }
 
     #[test]

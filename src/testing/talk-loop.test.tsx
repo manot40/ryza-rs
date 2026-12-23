@@ -2,6 +2,7 @@ import { expect, open, test, type App, type LayoutTreeNode } from 'nsh/test';
 import type { JsStreamEvent, JsTurnIds, JsTurnRecord } from 'core';
 import { TalkLoop, type TalkBackend } from '../loop/talk-loop';
 import { TypewriterBuffer, type TypewriterClock } from '../loop/typewriter';
+import { resolveGestureId, stage } from '../state/stage-handle';
 
 /** A clock the test steps by hand. */
 function manualClock() {
@@ -856,4 +857,66 @@ test('the voice toggle binds the mic level only while listening', async () => {
     await app.press('id:probe-mic-mount');
     await app.waitFor('text:mic-bindings:0|mic-total:2');
   });
+});
+
+/** A loop driving the real shared stage, whose turns are scripted by `reply`. */
+function gestureLoop(gestureHoldMs = 15) {
+  const fake = fakeBackend();
+  const backend = { ...fake.backend };
+  const loop = new TalkLoop({ backend, stage, gestureHoldMs, nextTurnId: () => 't-gesture' });
+  const reply = async (tags: Partial<JsStreamEvent>) => {
+    await loop.send('hey!');
+    fake.emit({ kind: 'tags', turnId: 't-gesture', emotion: 'happy', ...tags });
+    fake.emit({ kind: 'text', turnId: 't-gesture', text: 'Hi!' });
+    fake.emit({ kind: 'done', turnId: 't-gesture' });
+    await settle();
+  };
+  return { backend, loop, reply };
+}
+
+test('an LLM gesture releases itself after the hold, or when the next reply omits one', async () => {
+  stage.reset();
+  const { reply } = gestureLoop(50);
+  await reply({ gesture: 'crossed' });
+  expect(stage.gesture()).not.toBeNull();
+  await reply({});
+  expect(stage.gesture()).toBeNull();
+
+  await reply({ gesture: 'crossed' });
+  expect(stage.gesture()).not.toBeNull();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  expect(stage.gesture()).toBeNull();
+});
+
+test('a reply without a gesture resets one picked in the studio', async () => {
+  stage.reset();
+  const { reply } = gestureLoop();
+  stage.setGestureId('grp_studio');
+  await reply({});
+  expect(stage.gesture()).toBeNull();
+});
+
+test('a gesture picked in the studio during a hold outlives the release', async () => {
+  stage.reset();
+  const { reply } = gestureLoop(15);
+  await reply({ gesture: 'crossed' });
+  stage.setGestureId('grp_studio');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(stage.gesture()).toBe('grp_studio');
+});
+
+test('a send that fails to start still releases the previous reply gesture', async () => {
+  stage.reset();
+  const { backend, loop, reply } = gestureLoop(50);
+  await reply({ gesture: 'crossed' });
+  backend.beginTurn = () => Promise.reject(new Error('no-stamina'));
+  await loop.send('again');
+  expect(stage.gesture()).toBeNull();
+});
+
+test('semantic gesture names resolve per rig', () => {
+  expect(resolveGestureId('wave', true)).toBe('grp_fg_003');
+  expect(resolveGestureId('wave', false)).toBeNull();
+  expect(resolveGestureId('double_peace', false)).toBe('grp_fg_016');
+  expect(resolveGestureId('auto', true)).toBeNull();
 });

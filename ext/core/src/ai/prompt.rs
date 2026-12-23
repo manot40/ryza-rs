@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use shared::{Attitude, Emotion, HOME_STAGE, StageId, TimeOfDay};
 
 use crate::SaveSnapshot;
-use crate::state::config::Settings;
+use crate::state::config::{BUNDLED_SKIN_PREFIX, Settings};
 use crate::state::game::{GameState, ITEMS};
 use crate::state::longmem::{LongMemState, SELECT_LIMIT};
 use crate::state::memory::MemoryState;
@@ -27,6 +27,60 @@ pub const EMOTIONS: [&str; 9] = [
 
 /// Attitude tags accepted by the Line-1 screen tag.
 pub const ATTITUDES: [&str; 3] = ["agree", "deny", "question"];
+
+/// Standing-rig gesture names accepted by the Line-1 screen tag.
+pub const STANDING_GESTURES: [&str; 9] = [
+    "behind_back",
+    "hips",
+    "crossed",
+    "wave",
+    "cheek",
+    "whisper",
+    "cat_paw",
+    "sway",
+    "bounce",
+];
+
+/// Sitting-rig gesture names accepted by the Line-1 screen tag.
+pub const SITTING_GESTURES: [&str; 12] = [
+    "crossed",
+    "hips",
+    "chest",
+    "clasped",
+    "stretch",
+    "double_peace",
+    "whisper",
+    "shush",
+    "point",
+    "clap",
+    "sway",
+    "bounce",
+];
+
+/// Gesture names available for the current outfit and posture (empty for
+/// custom `.crf` outfits, whose additive groups are user-defined).
+#[must_use]
+pub fn available_gestures(settings: &Settings) -> &'static [&'static str] {
+    let skin = settings.state.skin.trim();
+    if !skin.is_empty() && !skin.starts_with(BUNDLED_SKIN_PREFIX) {
+        return &[];
+    }
+    // The loaded rig decides, not the posture setting: most outfits only sit.
+    let posture = settings.state.posture.as_str();
+    let rig = crate::nsh_exports::stage_skin_id(skin, posture, crate::rpg::skin_rig_ids());
+    let standing = if rig.ends_with("_99") {
+        true
+    } else if rig.ends_with("_01") {
+        false
+    } else {
+        posture == "posture_standing"
+    };
+    if standing {
+        &STANDING_GESTURES
+    } else {
+        &SITTING_GESTURES
+    }
+}
 
 /// Conversation-mode directives keyed by `state.mode`.
 pub const MODES: [(&str, &str); 5] = [
@@ -193,7 +247,11 @@ pub fn compile_system_prompt(ctx: &PromptContext<'_>) -> String {
         &ctx.settings.state.mode,
         &ctx.settings.state.style,
     ));
-    blocks.push(output_format_block(true, ctx.screen.llm_drives_clock));
+    blocks.push(output_format_block(
+        true,
+        ctx.screen.llm_drives_clock,
+        available_gestures(ctx.settings),
+    ));
 
     let memory = memory_block(ctx.memory, ctx.longmem, ctx.user_text);
     if !memory.is_empty() {
@@ -328,17 +386,25 @@ pub fn mode_block(mode: &str, style: &str) -> String {
 
 /// Line-1 tag + `<state>` output-format rules.
 #[must_use]
-pub fn output_format_block(has_rpg: bool, llm_drives_clock: bool) -> String {
+pub fn output_format_block(has_rpg: bool, llm_drives_clock: bool, gestures: &[&str]) -> String {
     let mut lines = vec![
         "## 出力形式（厳守）".to_owned(),
         "毎ターン1行目から書く。変わる欄だけ直す。".to_owned(),
         "セリフ本文の前に話者名を付けず、セリフだけを直接書くこと。".to_owned(),
         format!("emotion: {}", EMOTIONS.join(" ")),
         format!("attitude: {}", ATTITUDES.join(" ")),
+    ];
+    if !gestures.is_empty() {
+        lines.push(format!(
+            "gesture: auto {}（動作を添えたいときだけ。通常は省略か auto）",
+            gestures.join(" ")
+        ));
+    }
+    lines.extend([
         "undress: on=脱いだ / off=着た。断るなら値を変えない。セリフで脱いだ/着たなら必ず合わせる。"
             .to_owned(),
         "stage: 移動なら一覧のidか地名。寝るなら sleep。".to_owned(),
-    ];
+    ]);
     if llm_drives_clock {
         lines.push("tod: 時を進めるなら mor|aft|eve|ngt か +N時間。".to_owned());
     }
@@ -917,5 +983,27 @@ mod tests {
         snap.settings.app.lang = String::new();
         let ctx_fallback = PromptContext::from_snapshot(&snap, "hi");
         assert_eq!(ctx_fallback.output_lang, "en");
+    }
+
+    #[test]
+    fn prompt_lists_posture_gestures_and_omits_custom_crf_outfits() {
+        let mut snap = SaveSnapshot::default();
+        snap.settings.state.posture = "posture_standing".to_owned();
+        snap.settings.state.skin = "crf_skn_002_0001_99".to_owned();
+        let standing = compile_system_prompt(&PromptContext::from_snapshot(&snap, "hi"));
+        assert!(standing.contains("gesture: auto behind_back"), "{standing}");
+        assert!(standing.contains("wave"), "{standing}");
+        assert!(!standing.contains("double_peace"), "{standing}");
+
+        snap.settings.state.posture = "posture_sitting".to_owned();
+        snap.settings.state.skin = "crf_skn_002_0001_01".to_owned();
+        let sitting = compile_system_prompt(&PromptContext::from_snapshot(&snap, "hi"));
+        assert!(sitting.contains("gesture: auto crossed"), "{sitting}");
+        assert!(sitting.contains("double_peace"), "{sitting}");
+        assert!(!sitting.contains("cat_paw"), "{sitting}");
+
+        snap.settings.state.skin = "my_custom_crf".to_owned();
+        let custom = compile_system_prompt(&PromptContext::from_snapshot(&snap, "hi"));
+        assert!(!custom.contains("gesture: auto"), "{custom}");
     }
 }

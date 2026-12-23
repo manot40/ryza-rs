@@ -260,6 +260,8 @@ pub struct JsStreamEvent {
     pub emotion: Option<String>,
     /// New attitude (`tags` events); absent when the reply keeps the current one.
     pub attitude: Option<String>,
+    /// Optional gesture (`tags` events): `auto` or a semantic gesture name.
+    pub gesture: Option<String>,
     /// Serialized `<state>` JSON delta (`state` events).
     pub state_json: Option<String>,
     /// Failure message (`error` and `cancelled` events).
@@ -296,9 +298,14 @@ impl JsStreamEvent {
                 text: Some(text),
                 ..Self::bare("thinking", turn_id)
             },
-            StreamEvent::FirstLineTags { emotion, attitude } => Self {
+            StreamEvent::FirstLineTags {
+                emotion,
+                attitude,
+                gesture,
+            } => Self {
                 emotion: emotion.map(str::to_owned),
                 attitude: attitude.map(str::to_owned),
+                gesture: gesture.map(str::to_owned),
                 ..Self::bare("tags", turn_id)
             },
             StreamEvent::TextDelta(text) => Self {
