@@ -20,6 +20,7 @@ use thiserror::Error;
 
 use super::rim::RIM_TEXTURE_FORMAT;
 use super::{FrameSnapshot, RendererConfig};
+use crate::controllers::camera::Placement;
 
 /// WGSL source of the Spine two-color tint shader.
 ///
@@ -262,6 +263,22 @@ impl SpineBatcher {
         blend: BlendMode,
         mesh: MeshInput<'_>,
     ) -> Result<(), BatchError> {
+        self.push_mesh_at(layer, blend, mesh, Placement::IDENTITY)
+    }
+
+    /// Like [`Self::push_mesh`], drawn at `placement`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BatchError`] when attribute lengths disagree, an index is out of range,
+    /// or the frame exceeds `u32` vertex addressing. The batcher is unchanged on error.
+    pub fn push_mesh_at(
+        &mut self,
+        layer: RigLayer,
+        blend: BlendMode,
+        mesh: MeshInput<'_>,
+        placement: Placement,
+    ) -> Result<(), BatchError> {
         let vertex_count = mesh.positions.len();
         if mesh.uvs.len() != vertex_count
             || mesh.colors.len() != vertex_count
@@ -306,7 +323,10 @@ impl SpineBatcher {
                 .zip(mesh.uvs)
                 .zip(mesh.colors.iter().zip(mesh.dark_colors))
                 .map(|((&position, &uv), (light, dark))| SpineVertex {
-                    position,
+                    position: [
+                        position[0] * placement.scale + placement.x,
+                        position[1] * placement.scale + placement.y,
+                    ],
                     uv,
                     light: pack_unorm8x4(light),
                     dark: pack_unorm8x4(dark),
@@ -337,7 +357,12 @@ impl SpineBatcher {
     /// Malformed renderables are skipped (and logged) rather than aborting the frame.
     /// ponytail: one atlas per rig (every bundled atlas has one page and `.crf` import
     /// rejects more); key batches by `attachment_renderer_object` if that ever changes.
-    pub fn push_combined(&mut self, layer: RigLayer, renderables: &[CombinedRenderable]) {
+    pub fn push_combined(
+        &mut self,
+        layer: RigLayer,
+        renderables: &[CombinedRenderable],
+        placement: Placement,
+    ) {
         for renderable in renderables {
             let mesh = MeshInput {
                 positions: &renderable.vertices,
@@ -346,7 +371,7 @@ impl SpineBatcher {
                 dark_colors: &renderable.dark_colors,
                 indices: &renderable.indices,
             };
-            if let Err(err) = self.push_mesh(layer, renderable.blend_mode, mesh) {
+            if let Err(err) = self.push_mesh_at(layer, renderable.blend_mode, mesh, placement) {
                 tracing::warn!(?layer, %err, "skipping malformed spine renderable");
             }
         }

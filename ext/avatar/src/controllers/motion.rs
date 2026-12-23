@@ -25,16 +25,18 @@ use super::{
     pick_anim, random_range, rate_smoothing, weighted,
 };
 use crate::types::{
-    ArmInOutPartConfig, DEFAULT_POSE_TYPE, DEFAULT_SITTING_ID, EmotionProfile, GestureData,
-    IntensityProfile, MotionGroup, ProjectConfig, nonzero_or, positive_or,
+    ArmInOutPartConfig, BasePose, DEFAULT_POSE_TYPE, DEFAULT_SITTING_ID, EmotionProfile,
+    GestureData, IntensityProfile, MotionGroup, ProjectConfig, TensionProfile, nonzero_or,
+    positive_or,
 };
 
 /// Idle base pose track.
 pub const IDLE_TRACK: usize = 0;
 /// One-shot gesture track.
 pub const ONE_SHOT_TRACK: usize = 1;
-/// Tap reaction (poke) track.
-pub const POKE_TRACK: usize = 6;
+/// Tap reaction (poke) track — sits above [`ADD_TRACKS`] so the initial jump/flinch impulse
+/// is never overwritten by fading-out idle additives.
+pub const POKE_TRACK: usize = 17;
 /// All additive layer tracks.
 pub const ADD_TRACKS: [usize; 6] = [8, 9, 11, 12, 13, 14];
 /// Idles tried when no base pose matches.
@@ -226,6 +228,17 @@ fn csv_allows(list: Option<&str>, value: &str) -> bool {
 fn group_applies(group: &MotionGroup, idle_name: &str, sitting_id: &str) -> bool {
     csv_allows(group.applicable_sitting_ids.as_deref(), sitting_id)
         && csv_allows(group.applicable_pose_ids.as_deref(), idle_name)
+}
+
+/// Group weights for `pose_type`, else the untyped (`""`) entry; `None` when empty.
+fn pose_type_weights<'a>(
+    by_type: &'a HashMap<String, HashMap<String, f32>>,
+    pose_type: &str,
+) -> Option<&'a HashMap<String, f32>> {
+    by_type
+        .get(pose_type)
+        .or_else(|| by_type.get(""))
+        .filter(|weights| !weights.is_empty())
 }
 
 fn anim_names(group: &MotionGroup) -> [&str; 2] {
@@ -494,23 +507,45 @@ pub struct MotionContext<'a> {
     pub profile: Option<&'a EmotionProfile>,
     /// Active intensity tables.
     pub intensity: Option<&'a IntensityProfile>,
+    /// Active tension tables (for torso/waist additive weights).
+    pub tension: Option<&'a TensionProfile>,
     sitting_id: &'a str,
     /// Idle time scale (legacy `animTimeScale`).
     pub time_scale: f32,
 }
 
 impl<'a> MotionContext<'a> {
-    /// Resolves the tables for `emotion` at intensity `band`.
+    /// Resolves the tables for `emotion` at intensity `band` and tension `t_band`.
     #[must_use]
-    pub fn new(gesture: &'a GestureData, emotion: &str, band: &str, sitting_id: &'a str) -> Self {
+    pub fn new(
+        gesture: &'a GestureData,
+        emotion: &str,
+        band: &str,
+        t_band: &str,
+        sitting_id: &'a str,
+    ) -> Self {
         let profile = gesture.profile(emotion);
         Self {
             gesture,
             profile,
             intensity: profile.and_then(|p| p.intensity(band)),
+            tension: profile.and_then(|p| p.tension(t_band)),
             sitting_id,
             time_scale: anim_time_scale(gesture, profile, band),
         }
+    }
+
+    /// Whether `pose` is allowed under the current sitting id.
+    fn sitting_allows(&self, pose: &BasePose) -> bool {
+        let sits = &pose.applicable_sitting_ids;
+        sits.is_empty() || sits.iter().any(|s| s == self.sitting_id)
+    }
+
+    /// Whether `idle` is allowed under the current sitting id (unlisted idles always are).
+    fn idle_applies(&self, idle: &str) -> bool {
+        self.intensity
+            .and_then(|ip| ip.base_poses.iter().find(|p| p.id == idle))
+            .is_none_or(|pose| self.sitting_allows(pose))
     }
 
     fn groups(&self) -> &'a [MotionGroup] {
@@ -550,10 +585,7 @@ impl<'a> MotionContext<'a> {
             .intensity
             .map_or(&[][..], |ip| ip.base_poses.as_slice())
             .iter()
-            .filter(|pose| {
-                let sits = &pose.applicable_sitting_ids;
-                sits.is_empty() || sits.iter().any(|s| s == self.sitting_id)
-            })
+            .filter(|pose| self.sitting_allows(pose))
             .filter(|pose| {
                 let types = if pose.pose_type_ids.is_empty() {
                     self.listed_pose_types(&pose.id).unwrap_or_default()
@@ -627,9 +659,15 @@ impl<'a> MotionContext<'a> {
 
         let by_pose_type = self
             .intensity
-            .and_then(|ip| ip.arm_group_weights_by_pose_type.get(pose_type));
+            .and_then(|ip| pose_type_weights(&ip.arm_group_weights_by_pose_type, pose_type));
         let weights = match kind {
-            OccupancyKind::Torso => by_pose_type,
+            OccupancyKind::Torso => self
+                .tension
+                .and_then(|tp| {
+                    pose_type_weights(&tp.torso_waist_group_weights_by_pose_type, pose_type)
+                        .or(Some(&tp.torso_waist_group_weights).filter(|w| !w.is_empty()))
+                })
+                .or(by_pose_type),
             _ => by_pose_type.or_else(|| self.intensity.map(|ip| &ip.arm_group_weights)),
         };
         pick(&|g| {
@@ -755,7 +793,7 @@ impl MotionController {
         self.add_muted = on;
         if on {
             for track in ADD_TRACKS {
-                tracks.set_empty_animation(track, 0.18);
+                tracks.set_empty_animation(track, 0.08);
             }
             return;
         }
@@ -889,21 +927,60 @@ impl MotionController {
             }
             return true;
         }
+        self.crossfade_idle(current_idle, name, mode, tracks, ctx, rng);
+        true
+    }
+
+    /// Applies a live sitting-style change (`sitting_normal` ↔ `sitting_agura`) without
+    /// reloading the rig: swaps away from any incompatible base pose and repicks all
+    /// additive layers so mandatory leg/arm groups engage immediately.
+    pub fn switch_sitting<T: AnimationTracks + ?Sized>(
+        &mut self,
+        tracks: &mut T,
+        current_idle: &str,
+        ctx: &MotionContext<'_>,
+        rng: &mut impl RandomSource,
+    ) {
+        if current_idle.is_empty() {
+            self.start_idle(tracks, ctx, rng);
+            return;
+        }
+        if !ctx.idle_applies(current_idle) {
+            let pose_type = non_empty(Some(&self.pose_type)).unwrap_or(DEFAULT_POSE_TYPE);
+            let idles = ctx.idles_for_type(&*tracks, pose_type);
+            if let Some((name, _)) = weighted(&idles, |(_, weight)| *weight, rng) {
+                self.set_pose_type(ctx.pose_types(name)[0]);
+                self.crossfade_idle(current_idle, name, SyncMode::Repick, tracks, ctx, rng);
+                return;
+            }
+        }
+        self.sync_additives(current_idle, SyncMode::Repick, tracks, ctx, rng);
+    }
+
+    /// Plays idle `to` over `from` with the rig's crossfade between them.
+    fn crossfade_idle<T: AnimationTracks + ?Sized>(
+        &mut self,
+        from: &str,
+        to: &str,
+        mode: SyncMode,
+        tracks: &mut T,
+        ctx: &MotionContext<'_>,
+        rng: &mut impl RandomSource,
+    ) {
         let shares_pose_type = || {
-            let to = ctx.pose_types(name);
-            ctx.pose_types(current_idle).iter().any(|t| to.contains(t))
+            let to = ctx.pose_types(to);
+            ctx.pose_types(from).iter().any(|t| to.contains(t))
         };
         let mix = calc_mix_duration(
-            current_idle,
-            name,
+            from,
+            to,
             ctx.profile,
             ctx.gesture.mix_poses(),
             &ctx.gesture.project_config,
             shares_pose_type,
             rng,
         );
-        self.play_idle(name, mix, mode, tracks, ctx, rng);
-        true
+        self.play_idle(to, mix, mode, tracks, ctx, rng);
     }
 
     fn play_idle<T: AnimationTracks + ?Sized>(

@@ -1053,7 +1053,11 @@ pub fn claim_welcome(
 // --- Avatar & customization ------------------------------------------------------
 
 /// Postures the stage knows.
-pub const POSTURES: [&str; 2] = ["posture_standing", "posture_sitting"];
+pub const POSTURES: [&str; 3] = [
+    "posture_standing",
+    "posture_sitting",
+    "posture_sitting_agura",
+];
 
 /// Sets the live alternate texture (only when opted in).
 ///
@@ -1615,7 +1619,7 @@ impl RyzaRpg {
         transact(|stores| set_nsfw_active(stores, active).map_err(String::from))
     }
 
-    /// Sets the avatar posture (`posture_standing` or `posture_sitting`); the stage loads the outfit's rig for it.
+    /// Sets the avatar posture (`posture_standing`, `posture_sitting` or `posture_sitting_agura`); the stage loads the outfit's rig for it.
     ///
     /// # Errors
     ///

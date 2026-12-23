@@ -360,6 +360,34 @@ fn wheel_up_zooms_in_and_down_zooms_out_one_step() {
     assert!((engine.camera().zoom() - 1.0).abs() < 1e-6);
 }
 
+#[test]
+fn avatar_view_maps_screen_points_into_avatar_local_space_under_zoom_and_pan() {
+    let mut engine = engine();
+    engine.apply_props(&stage_props(None, Some("crf_skn_002_0001_99")));
+    engine.resize(540.0, 960.0);
+    engine.command(&StageCommand::ZoomBy(0.75));
+    engine.command(&StageCommand::PanBy {
+        dx: 80.0,
+        dy: -40.0,
+    });
+    for _ in 0..30 {
+        engine.step(1.0 / 60.0);
+    }
+
+    let view = engine.view().expect("view");
+    let placement = engine.shown_placement().expect("placement");
+    assert!(placement.scale > 1.2, "zoomed scale = {}", placement.scale);
+    let av_view = engine.avatar_view().expect("avatar_view");
+    let css = Vec2::new(200.0, 350.0);
+    let expected =
+        (screen_to_world(view, css) - Vec2::new(placement.x, placement.y)) / placement.scale;
+    let actual = screen_to_world(&av_view, css);
+    assert!(
+        (actual - expected).length() < 1e-3,
+        "actual={actual:?} expected={expected:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Layout and frame step
 // ---------------------------------------------------------------------------
@@ -830,6 +858,20 @@ fn every_part_of_the_character_can_be_panned_into_view_at_any_zoom() {
         engine.resize(400.0, 800.0);
         for zoom in [1.0, 2.5] {
             engine.command(&StageCommand::ZoomBy(zoom - engine.camera().zoom()));
+            engine.step(1.0 / 60.0);
+            let skeleton = engine.stage().avatar.as_ref().expect("avatar").skeleton();
+            assert_eq!(skeleton.x(), 0.0, "{skin}: skeleton must stay at origin");
+            assert_eq!(skeleton.y(), 0.0, "{skin}: skeleton must stay at origin");
+            assert_eq!(
+                skeleton.scale_x(),
+                1.0,
+                "{skin}: skeleton must stay unscaled"
+            );
+            assert_eq!(
+                skeleton.scale_y(),
+                1.0,
+                "{skin}: skeleton must stay unscaled"
+            );
             let mut drag = |dx, dy| {
                 engine.command(&StageCommand::PanBy { dx, dy });
                 let view = *engine.view().unwrap();

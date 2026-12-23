@@ -324,7 +324,7 @@ fn context<'a>(
 ) -> MotionContext<'a> {
     MotionContext {
         intensity,
-        ..MotionContext::new(gesture, "neutral", "normal", sitting_id)
+        ..MotionContext::new(gesture, "neutral", "normal", "low", sitting_id)
     }
 }
 
@@ -425,7 +425,7 @@ fn start_idle_snaps_to_the_pose_type_with_resting_arms() {
         new_id: DEFAULT_POSE_TYPE.into(),
         weight: Some(1.0),
     }];
-    let ctx = MotionContext::new(&g, "neutral", "normal", DEFAULT_SITTING_ID);
+    let ctx = MotionContext::new(&g, "neutral", "normal", "low", DEFAULT_SITTING_ID);
     let mut tracks = FakeTracks::with_animations(&["crossed_idle", "free_idle", "busy", "rest"]);
     let mut motion = MotionController::new();
     motion.set_pose_type("posetype_02");
@@ -447,6 +447,36 @@ fn start_idle_snaps_to_the_pose_type_with_resting_arms() {
         tracks.ops[0]
     );
     assert_eq!(motion.pose_type(), "posetype_02");
+}
+
+#[test]
+fn switch_sitting_leaves_an_idle_only_when_the_new_sitting_id_forbids_it() {
+    let pose = |id: &str, sitting: &str| BasePose {
+        id: id.into(),
+        applicable_sitting_ids: vec![sitting.into()],
+        pose_type_ids: vec![DEFAULT_POSE_TYPE.into()],
+        ..BasePose::default()
+    };
+    let ip = IntensityProfile {
+        base_poses: vec![
+            pose("sit_idle", DEFAULT_SITTING_ID),
+            pose("agura_idle", "sitting_agura"),
+        ],
+        ..IntensityProfile::default()
+    };
+    let g = gesture_with_groups(vec![]);
+    let ctx = context(&g, "sitting_agura", Some(&ip));
+    let idle_after = |current: &str| {
+        let mut tracks = FakeTracks::with_animations(&["sit_idle", "agura_idle"]);
+        let mut rng = SeqRandom::constant(0.5);
+        MotionController::new().switch_sitting(&mut tracks, current, &ctx, &mut rng);
+        tracks.ops.into_iter().find_map(|op| match op {
+            TrackOp::Set { track, name, .. } if track == IDLE_TRACK => Some(name),
+            _ => None,
+        })
+    };
+    assert_eq!(idle_after("sit_idle").as_deref(), Some("agura_idle"));
+    assert_eq!(idle_after("agura_idle"), None);
 }
 
 #[test]

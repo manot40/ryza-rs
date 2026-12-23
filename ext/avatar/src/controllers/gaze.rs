@@ -35,10 +35,20 @@ const LOOK_HISTORY_SECONDS: f64 = 2.8;
 const AIM_UNIT: f32 = 110.0;
 /// Vertical share of [`AIM_UNIT`].
 const PITCH_SCALE: f32 = 0.85;
-/// Aim smoothing time constant (seconds).
+/// Aim smoothing time constant for eyes and ambient roll (seconds).
 const AIM_SMOOTH_TAU: f32 = 0.12;
-/// Maximum aim travel per second (control bone units).
+/// Maximum aim travel per second for eyes and ambient roll (control bone units).
 const AIM_MAX_SPEED: f32 = 600.0;
+/// Aim smoothing time constant for head tracking (seconds) — lags the eyes so hair physics
+/// never whips on fast pointer sweeps.
+const HEAD_AIM_SMOOTH_TAU: f32 = 0.15;
+/// Maximum head aim travel per second (control bone units).
+const HEAD_AIM_MAX_SPEED: f32 = 360.0;
+/// Aim smoothing time constant for body/center tracking (seconds) — softer than head so
+/// bust/thigh/accessory physics follow hover motion naturally.
+const BODY_AIM_SMOOTH_TAU: f32 = 0.2;
+/// Maximum body/center aim travel per second (control bone units).
+const BODY_AIM_MAX_SPEED: f32 = 260.0;
 /// Default pointer saturation distance (`fingerTrackMaxRange`).
 const DEFAULT_FINGER_MAX_RANGE: f32 = 514.0;
 /// Default bone the pointer is measured from.
@@ -578,11 +588,19 @@ impl GazeController {
     }
 
     /// Eases every offset toward its target (exponential, speed-capped); snaps at first.
+    ///
+    /// Eyes lead (`AIM_*`), while head and body/center follow more softly so fast pointer
+    /// sweeps never whip Spine physics constraints.
     fn smooth_offsets(&mut self, targets: &Offsets, dt: f32) {
         let offsets = self.offsets.get_or_insert(*targets);
-        let k = exp_smoothing(dt, AIM_SMOOTH_TAU);
-        for (offset, target) in offsets.iter_mut().zip(targets) {
-            *offset += ((*target - *offset) * k).clamp_length_max(AIM_MAX_SPEED * dt);
+        for (i, (offset, target)) in offsets.iter_mut().zip(targets).enumerate() {
+            let (tau, max_speed) = match i {
+                1 => (HEAD_AIM_SMOOTH_TAU, HEAD_AIM_MAX_SPEED),
+                2 | 3 => (BODY_AIM_SMOOTH_TAU, BODY_AIM_MAX_SPEED),
+                _ => (AIM_SMOOTH_TAU, AIM_MAX_SPEED),
+            };
+            let k = exp_smoothing(dt, tau);
+            *offset += ((*target - *offset) * k).clamp_length_max(max_speed * dt);
         }
     }
 }
@@ -879,6 +897,48 @@ mod tests {
 
         let (eye, head) = (bones.offsets[EYE].x, bones.offsets[HEAD].x);
         assert!(eye > 200.0 && head > 0.0 && head < eye, "{eye} / {head}");
+    }
+
+    #[test]
+    fn hover_head_and_body_follow_more_softly_than_eyes() {
+        let mut gaze = GazeController::new();
+        let mut bones = all_bones();
+        gaze.set_pointer(Some(Vec2::new(500.0, 0.0)));
+        // Establish engaged baseline at far right.
+        for _ in 0..180 {
+            frame(&mut gaze, &mut bones, None, FRAME);
+        }
+        let prev = gaze.offsets.expect("offsets initialized");
+
+        // Sudden sweep to the opposite side.
+        gaze.set_pointer(Some(Vec2::new(-500.0, 0.0)));
+        let mut max_step = [0.0_f32; 4];
+        let mut last = prev;
+        for _ in 0..30 {
+            frame(&mut gaze, &mut bones, None, FRAME);
+            let now = gaze.offsets.expect("offsets");
+            for (i, step) in max_step.iter_mut().enumerate() {
+                *step = step.max((now[i] - last[i]).length());
+            }
+            last = now;
+        }
+        let head_cap = HEAD_AIM_MAX_SPEED * FRAME + 1e-3;
+        let body_cap = BODY_AIM_MAX_SPEED * FRAME + 1e-3;
+        assert!(
+            max_step[1] <= head_cap,
+            "head step {} exceeded cap {head_cap}",
+            max_step[1]
+        );
+        assert!(
+            max_step[2] <= body_cap && max_step[3] <= body_cap,
+            "body/center steps {}/{} exceeded cap {body_cap}",
+            max_step[2],
+            max_step[3]
+        );
+        assert!(
+            max_step[0] > max_step[1] && max_step[1] > max_step[2],
+            "expected eye > head > body step, got {max_step:?}"
+        );
     }
 
     #[test]

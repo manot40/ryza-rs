@@ -70,6 +70,13 @@ const TABS: readonly { tab: StudioTab; label: () => string }[] = [
   { tab: 'display', label: () => t('rpg.display') },
 ];
 
+/** Postures in the order the chip cycles through them. */
+const POSTURES = [
+  { id: 'posture_standing', icon: 'person-standing', label: () => t('talkview.stand') },
+  { id: 'posture_sitting', icon: 'armchair', label: () => t('talkview.sit') },
+  { id: 'posture_sitting_agura', icon: 'armchair', label: () => t('talkview.sit_agura') },
+] as const;
+
 /** A row-1 pill: glass when idle, gold when picked. */
 const PILL = 'h-auto shrink-0 gap-1.5 px-3 py-1.5';
 const TOGGLE_PILL = cn(
@@ -131,10 +138,15 @@ export function StudioDock() {
     if (!untracked(studioOpen)) shown.set(next);
     else if (!swapping) void swapRow();
   });
-  const sitting = () => shell().posture === 'posture_sitting';
+  /** Index into `POSTURES`; standing until the shell snapshot arrives. */
+  const posture = () =>
+    Math.max(
+      0,
+      POSTURES.findIndex((p) => p.id === shell().posture)
+    );
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
   const togglePosture = () =>
-    void RyzaRpg.setPosture(sitting() ? 'posture_standing' : 'posture_sitting').catch(toastRejection);
+    void RyzaRpg.setPosture(POSTURES[(posture() + 1) % POSTURES.length].id).catch(toastRejection);
   const resetCamera = () => {
     stage.handle()?.zoomReset();
     void resetSpin.play({ keyframes: { rotate: [0, -360] }, duration: 420, easing: EASE_SETTLE });
@@ -241,11 +253,9 @@ export function StudioDock() {
               class={wide() ? undefined : 'size-7'}
               style={HUD_GLASS}
               onPress={togglePosture}>
-              <Icon name={sitting() ? 'armchair' : 'person-standing'} size={14} color="foreground" />
+              <Icon name={POSTURES[posture()].icon} size={14} color="foreground" />
               <If when={wide()}>
-                <Text class="text-xs font-medium text-foreground">
-                  {sitting() ? t('talkview.sit') : t('talkview.stand')}
-                </Text>
+                <Text class="text-xs font-medium text-foreground">{POSTURES[posture()].label()}</Text>
               </If>
             </Button>
             <Button

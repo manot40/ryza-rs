@@ -27,6 +27,8 @@ export interface AvatarStageNativeProps {
   attitude?: string;
   /** Forced idle pose type (`posetype_01_freehand`). */
   poseType?: string;
+  /** Requested posture (`posture_sitting`, `posture_sitting_agura`, `posture_standing`). */
+  posture?: string;
   /** Scene lighting bucket. */
   timeOfDay?: StageTimeOfDay;
   /** Rim-light post-process (default true). */
@@ -73,6 +75,7 @@ const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatar
     'emotion',
     'attitude',
     'poseType',
+    'posture',
     'timeOfDay',
     'rimEnabled',
     'maxFps',

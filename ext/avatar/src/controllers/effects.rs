@@ -73,6 +73,25 @@ pub struct EffectsController {
     memo_names: Option<Vec<String>>,
 }
 
+/// Fallback facial effects when a rig ships `fxOnAnimNames` (blush/tear/sweat clips) but
+/// leaves `effectSets` empty (e.g. the bundled standing rig `crf_skn_002_0001_99`).
+fn fallback_effect_names(emotion: &str, band: &str, pc: Option<&ProjectConfig>) -> Vec<String> {
+    let Some(pc) = pc else {
+        return Vec::new();
+    };
+    let candidates: &[&str] = match emotion {
+        "shy" | "cuddle" => &["blush001"],
+        "crying" => &["tear001", "blush001"],
+        "sad" if band == "strong" => &["tear001"],
+        _ => &[],
+    };
+    candidates
+        .iter()
+        .filter(|name| pc.fx_on_anim_names.contains_key(**name))
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
 impl EffectsController {
     /// Creates a controller with effects off.
     #[must_use]
@@ -125,9 +144,12 @@ impl EffectsController {
         rng: &mut impl RandomSource,
     ) {
         let pc = ctx.project;
-        let names = self
-            .effect_names(ctx.emotion, ctx.band, ctx.intensity, rng)
-            .to_vec();
+        let names = if ctx.intensity.is_none_or(|i| i.effect_sets.is_empty()) {
+            fallback_effect_names(ctx.emotion, ctx.band, pc)
+        } else {
+            self.effect_names(ctx.emotion, ctx.band, ctx.intensity, rng)
+                .to_vec()
+        };
         let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
         sorted.sort_unstable();
         let key = sorted.join(",");
@@ -308,6 +330,44 @@ mod tests {
             tracks.ops,
             Vec::new(),
             "unchanged effect set must not requeue"
+        );
+    }
+
+    #[test]
+    fn sync_fx_falls_back_when_effect_sets_are_empty_but_rig_ships_fx() {
+        let mut pc = ProjectConfig::default();
+        pc.fx_on_anim_names
+            .insert("blush001".into(), "facial_add_blush_on".into());
+        pc.fx_on_anim_names
+            .insert("tear001".into(), "facial_add_tear_on".into());
+        let mut tracks =
+            FakeTracks::with_animations(&["facial_add_blush_on", "facial_add_tear_on"]);
+        let mut fx = EffectsController::new();
+        let mut rng = SeqRandom::constant(0.5);
+        let ctx = FxContext {
+            emotion: "crying",
+            band: "normal",
+            intensity: None,
+            project: Some(&pc),
+        };
+        fx.sync_fx(true, &mut tracks, &ctx, &mut rng);
+        assert!(fx.fx_on());
+        assert_eq!(
+            tracks.ops[..2],
+            [
+                TrackOp::Set {
+                    track: FX_TRACK,
+                    name: "facial_add_tear_on".into(),
+                    looping: true,
+                    params: EntryParams::mix(0.0),
+                },
+                TrackOp::Set {
+                    track: 7,
+                    name: "facial_add_blush_on".into(),
+                    looping: true,
+                    params: EntryParams::mix(0.0),
+                },
+            ]
         );
     }
 }

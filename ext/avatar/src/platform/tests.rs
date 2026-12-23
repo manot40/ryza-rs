@@ -75,6 +75,7 @@ fn every_declared_prop_name_is_understood() {
         json!("happy"),
         json!("deny"),
         json!("posetype_02"),
+        json!("posture_sitting_agura"),
         json!("ngt"),
         json!(false),
         json!("120"),

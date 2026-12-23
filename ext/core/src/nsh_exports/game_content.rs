@@ -54,8 +54,8 @@ pub(crate) fn localize_canonical(locale: &str, canonical: &str) -> String {
 }
 
 /// `key -> text` entries of a locale YAML's flat `gamecontent:` section, as
-/// `cargo xtask migrate-locales` writes it (two-space indent, JSON-quoted
-/// values), without pulling in a YAML dependency.
+/// `cargo xtask migrate-locales` or the formatter writes it (two-space indent,
+/// quoted values), without pulling in a YAML dependency.
 fn gamecontent_entries(yaml: &str) -> impl Iterator<Item = (&str, String)> {
     yaml.lines()
         .skip_while(|line| line.trim_end() != "gamecontent:")
@@ -63,8 +63,16 @@ fn gamecontent_entries(yaml: &str) -> impl Iterator<Item = (&str, String)> {
         .take_while(|line| line.starts_with("  "))
         .filter_map(|line| {
             let (key, value) = line.trim().split_once(": ")?;
-            Some((key, serde_json::from_str(value).ok()?))
+            Some((key, unquote(value)?))
         })
+}
+
+/// Text of a double-quoted (JSON) or single-quoted (`''` escapes `'`) YAML scalar.
+fn unquote(value: &str) -> Option<String> {
+    match value.strip_prefix('\'') {
+        Some(rest) => Some(rest.strip_suffix('\'')?.replace("''", "'")),
+        None => serde_json::from_str(value).ok(),
+    }
 }
 
 /// `{locale: {english_msgid: text}}` from the committed `locales/*.yml`,
@@ -140,6 +148,18 @@ mod tests {
             localized_stage_name(&catalog, "en", "魔石の灯台"),
             "魔石の灯台",
             "unmapped stage keeps the canonical name"
+        );
+    }
+
+    #[test]
+    fn unquote_reads_both_yaml_quote_styles() {
+        assert_eq!(
+            unquote("'Ryza''s \"Home\"'").as_deref(),
+            Some("Ryza's \"Home\"")
+        );
+        assert_eq!(
+            unquote(r#""Ryza's \"Home\"""#).as_deref(),
+            Some("Ryza's \"Home\"")
         );
     }
 

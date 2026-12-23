@@ -371,6 +371,8 @@ fn nsfw_toggle_needs_the_opt_in_and_postures_are_validated() {
     assert!(stores.nsfw.active);
     set_posture(&mut stores, "posture_sitting").expect("sit");
     assert_eq!(stores.settings.state.posture, "posture_sitting");
+    set_posture(&mut stores, "posture_sitting_agura").expect("agura");
+    assert_eq!(stores.settings.state.posture, "posture_sitting_agura");
     assert_eq!(
         set_posture(&mut stores, "posture_flying"),
         Err(RpgError::InvalidPosture)

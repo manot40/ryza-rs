@@ -121,6 +121,8 @@ pub struct AvatarEngine<S: RigSource> {
     poke_mouth_hold: bool,
     /// The avatar skipped posing/physics while hidden; the next visible step resets physics.
     avatar_parked: bool,
+    /// Placement drawn on the previous visible frame (for translating physics on pan/zoom).
+    last_avatar_placement: Option<Placement>,
 }
 
 impl<S: RigSource> std::fmt::Debug for AvatarEngine<S> {
@@ -181,6 +183,7 @@ impl<S: RigSource> AvatarEngine<S> {
             face_band: "",
             poke_mouth_hold: false,
             avatar_parked: false,
+            last_avatar_placement: None,
         }
     }
 
@@ -252,6 +255,7 @@ impl<S: RigSource> AvatarEngine<S> {
             || changed(|a, b| a.scene_key != b.scene_key || a.time_of_day != b.time_of_day);
         let skin_changed = cap_changed || changed(|a, b| a.skin_id != b.skin_id);
         let pose_changed = changed(|a, b| a.pose_type != b.pose_type);
+        let posture_changed = changed(|a, b| a.posture != b.posture);
         let mut loaded = true;
         if scene_changed {
             loaded &= self.load_scene(props.scene_key.as_deref(), props.time_of_day);
@@ -268,6 +272,9 @@ impl<S: RigSource> AvatarEngine<S> {
             if !skin_changed {
                 self.reroll_idle();
             }
+        }
+        if posture_changed && !skin_changed {
+            self.switch_sitting();
         }
         if skin_changed || changed(|a, b| a.emotion != b.emotion || a.attitude != b.attitude) {
             self.set_emotion(
@@ -336,6 +343,7 @@ impl<S: RigSource> AvatarEngine<S> {
         self.eye_closed = None;
         self.mouth_idle = None;
         self.poke_mouth_hold = false;
+        self.last_avatar_placement = None;
         self.motion.reset();
         self.gaze.reset();
         self.blinking.reset();
@@ -351,6 +359,9 @@ impl<S: RigSource> AvatarEngine<S> {
                         .ok()
                 });
                 self.stage.set_avatar(Some(rig));
+                if let Some(avatar) = self.stage.avatar.as_mut() {
+                    loosen_avatar_physics(avatar.skeleton_mut());
+                }
                 self.measure_character();
                 self.play_wind();
             }
@@ -431,7 +442,29 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn sitting_id(&self) -> &'static str {
-        sitting_from_posture(self.loaded_posture())
+        let rig = sitting_from_posture(self.loaded_posture());
+        let requested = self
+            .applied
+            .as_ref()
+            .and_then(|p| p.posture.as_deref())
+            .map(sitting_from_posture);
+        match requested {
+            // The setting picks the sitting style, but only the rig decides sitting or standing.
+            Some(requested) if rig != "standing" && requested != "standing" => requested,
+            _ => rig,
+        }
+    }
+
+    fn switch_sitting(&mut self) {
+        let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
+            return;
+        };
+        let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
+        let current = avatar.current_animation(IDLE_TRACK).unwrap_or_default();
+        self.motion
+            .switch_sitting(avatar.animation_state_mut(), &current, &ctx, &mut self.rng);
     }
 
     /// Legacy `setEmotion`: idle, one-shot gesture, face, effects, gaze target, and blink
@@ -451,7 +484,7 @@ impl<S: RigSource> AvatarEngine<S> {
         else {
             return;
         };
-        let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
+        let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
         let (motion, rng) = (&mut self.motion, &mut self.rng);
         let current_idle = avatar.current_animation(IDLE_TRACK);
         let state = avatar.animation_state_mut();
@@ -567,12 +600,12 @@ impl<S: RigSource> AvatarEngine<S> {
 
     /// Legacy `rerollIdle`.
     fn reroll_idle(&mut self) {
-        let (band, sitting) = (self.band(), self.sitting_id());
+        let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
         let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
         else {
             return;
         };
-        let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
+        let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
         let current = avatar.current_animation(IDLE_TRACK).unwrap_or_default();
         let picked =
             self.motion
@@ -609,13 +642,13 @@ impl<S: RigSource> AvatarEngine<S> {
 
     /// Moves the idle speed, additives, face, and effects to the current intensity band.
     fn refresh_band(&mut self) {
-        let (band, sitting) = (self.band(), self.sitting_id());
+        let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
         let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
         else {
             return;
         };
         if let Some(idle) = avatar.current_animation(IDLE_TRACK) {
-            let ctx = MotionContext::new(gesture, &self.emotion, band, sitting);
+            let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
             let state = avatar.animation_state_mut();
             AnimationTracks::set_current_timing(state, IDLE_TRACK, ctx.time_scale, None);
             self.motion
@@ -629,7 +662,7 @@ impl<S: RigSource> AvatarEngine<S> {
 
     /// Legacy `poke`: plays a tap reaction for `zone`; returns the overlay id.
     fn poke(&mut self, zone: HitZone) -> Option<String> {
-        let avatar = self.stage.avatar.as_mut()?;
+        let avatar = self.stage.avatar.as_ref()?;
         let gesture = self.gesture.as_ref()?;
         let reactions: Vec<_> = gesture
             .emotional_gesture
@@ -637,8 +670,21 @@ impl<S: RigSource> AvatarEngine<S> {
             .iter()
             .filter(|r| r.part_name == zone.part_name())
             .collect();
-        let overlay = &weighted(&reactions, |_| 1.0, &mut self.rng)?.overlay_id;
-        let anim = pick_anim(avatar.animation_state(), Some(overlay))?;
+        let overlay = weighted(&reactions, |_| 1.0, &mut self.rng)?
+            .overlay_id
+            .clone();
+        let anim = pick_anim(avatar.animation_state(), Some(&overlay))?.into_owned();
+        self.play_reaction(&anim);
+        Some(overlay)
+    }
+
+    /// Plays `anim` once on [`POKE_TRACK`] with the additive layers and the resting mouth
+    /// out of its way: they would pull the arms, torso, and legs out of a full-body clip.
+    fn play_reaction(&mut self, anim: &str) {
+        let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
+        else {
+            return;
+        };
         let pc = &gesture.project_config;
         let mut enter = pc
             .tap_reaction_enter_mix
@@ -649,7 +695,7 @@ impl<S: RigSource> AvatarEngine<S> {
         }
         let exit = self
             .motion
-            .poke_exit_mix(&anim, pc, avatar.skeleton_data_arc());
+            .poke_exit_mix(anim, pc, avatar.skeleton_data_arc());
         let state = avatar.animation_state_mut();
         self.motion
             .mute_additives(true, state, gesture, &mut self.rng);
@@ -657,9 +703,8 @@ impl<S: RigSource> AvatarEngine<S> {
             AnimationTracks::set_empty_animation(state, MOUTH_TRACK, 0.08);
             self.poke_mouth_hold = true;
         }
-        AnimationTracks::set_animation(state, POKE_TRACK, &anim, false, EntryParams::mix(enter));
+        AnimationTracks::set_animation(state, POKE_TRACK, anim, false, EntryParams::mix(enter));
         AnimationTracks::add_empty_animation(state, POKE_TRACK, exit, 0.0);
-        Some(overlay.clone())
     }
 
     fn restore_mouth_after_poke(&mut self) {
@@ -696,18 +741,16 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn trigger_motion(&mut self, name: &str) {
-        let Some(avatar) = self.stage.avatar.as_mut() else {
+        let Some(avatar) = self.stage.avatar.as_ref() else {
             self.error(format!("triggerMotion {name:?}: no character loaded"));
             return;
         };
-        let state = avatar.animation_state_mut();
-        let Some(anim) = pick_anim(&*state, Some(name)).map(std::borrow::Cow::into_owned) else {
+        let anim = pick_anim(avatar.animation_state(), Some(name));
+        let Some(anim) = anim.map(std::borrow::Cow::into_owned) else {
             self.error(format!("triggerMotion: no animation {name:?}"));
             return;
         };
-        let pc = self.gesture.as_ref().map(|g| &g.project_config);
-        let profile = self.gesture.as_ref().and_then(|g| g.profile(&self.emotion));
-        play_one_shot(state, &anim, profile, pc);
+        self.play_reaction(&anim);
     }
 
     fn pan_by(&mut self, dx: f32, dy: f32) {
@@ -759,7 +802,7 @@ impl<S: RigSource> AvatarEngine<S> {
         if self.hidden() {
             return;
         }
-        let (Some(view), Some(avatar)) = (self.view, self.stage.avatar.as_ref()) else {
+        let (Some(view), Some(avatar)) = (self.avatar_view(), self.stage.avatar.as_ref()) else {
             return;
         };
         let names = self
@@ -821,18 +864,39 @@ impl<S: RigSource> AvatarEngine<S> {
             let size = cover.size();
             let aspect = w / h;
             let frac = panel_frac(h);
-            let vh = win
-                .world_h
-                .min((size.y / (1.0 - frac).max(0.4)).min(size.x / aspect));
+            // Keep vertical framing consistent across desktop/landscape viewports instead of
+            // shrinking `vh` to `size.x / aspect` (which over-zoomed the character on wide
+            // windows). When the view is wider than the portrait scene cover, scale the
+            // background scene uniformly around its anchor pivot so it fills cleanly.
+            let vh = win.world_h.min(size.y / (1.0 - frac).max(0.4));
             let vw = vh * aspect;
+            let fill = (vw / size.x).max(1.0);
+            let pivot = self
+                .stage
+                .scene_mid_bone_bind()
+                .unwrap_or_else(|| (cover.min + cover.max) / 2.0);
+            let origin = pivot * (1.0 - fill);
+            if let Some(scene) = self.stage.scene.as_mut() {
+                let skeleton = scene.skeleton_mut();
+                skeleton.set_x(origin.x);
+                skeleton.set_y(origin.y);
+                skeleton.set_scale_x(fill);
+                skeleton.set_scale_y(fill);
+                skeleton.update_world_transform(Physics::None);
+            }
+            let cover = cover.placed(&Placement {
+                x: origin.x,
+                y: origin.y,
+                scale: fill,
+            });
             let bottom = win
                 .bottom
                 .max(cover.min.y - vh * frac)
                 .min(cover.max.y - vh);
-            let mut left = (win.left + (win.world_w - vw) / 2.0).max(cover.min.x);
-            if size.x >= vw {
-                left = left.min(cover.max.x - vw);
-            }
+            // `fill` makes the cover at least `vw` wide, so both clamps can hold.
+            let left = (win.left + (win.world_w - vw) / 2.0)
+                .max(cover.min.x)
+                .min(cover.max.x - vw);
             win.left = left;
             win.bottom = bottom;
             win.world_w = vw;
@@ -864,15 +928,32 @@ impl<S: RigSource> AvatarEngine<S> {
         }))
     }
 
-    fn place_avatar(&mut self) {
-        let placement = self.placement(self.camera.shown_zoom(), self.camera.shown_pan());
-        if let (Some(placement), Some(avatar)) = (placement, self.stage.avatar.as_mut()) {
-            let skeleton = avatar.skeleton_mut();
-            skeleton.set_x(placement.x);
-            skeleton.set_y(placement.y);
-            skeleton.set_scale_x(placement.scale);
-            skeleton.set_scale_y(placement.scale);
-        }
+    /// Where the character is drawn this frame (eased zoom and pan).
+    fn shown_placement(&self) -> Option<Placement> {
+        self.placement(self.camera.shown_zoom(), self.camera.shown_pan())
+    }
+
+    /// Camera view expressed in the avatar skeleton's local space (`(world - origin) / scale`).
+    ///
+    /// Keeping the avatar skeleton at `(0, 0, scale = 1)` during `Physics::Update` ensures
+    /// Spine `PhysicsConstraint`s simulate in native authoring space (immune to `spine-c`'s
+    /// unscaled `limit`/`wind`/`gravity` and to camera pan/zoom velocity spikes).
+    fn avatar_view(&self) -> Option<CameraView> {
+        let view = self.view?;
+        let placement = self.shown_placement()?;
+        let scale = if placement.scale.abs() > f32::EPSILON {
+            placement.scale
+        } else {
+            1.0
+        };
+        Some(CameraView {
+            left: (view.left - placement.x) / scale,
+            bottom: (view.bottom - placement.y) / scale,
+            world_w: view.world_w / scale,
+            world_h: view.world_h / scale,
+            css_w: view.css_w,
+            css_h: view.css_h,
+        })
     }
 
     /// Advances one frame (legacy `renderFrame`, minus drawing). `raw_dt` is clamped to
@@ -892,9 +973,6 @@ impl<S: RigSource> AvatarEngine<S> {
         }
 
         if self.stage.avatar.is_some() {
-            // Placement keeps tracking the animated scene anchor, camera, and viewport even
-            // while hidden, so revealing never teleports the skeleton.
-            self.place_avatar();
             if self.hidden() {
                 // Hidden (character toggle): the avatar is not batched, so skip gaze, pose,
                 // and physics. The animation state still advances so motions, mixes, and
@@ -903,6 +981,7 @@ impl<S: RigSource> AvatarEngine<S> {
                     avatar.advance_animation(dt);
                 }
                 self.avatar_parked = true;
+                self.last_avatar_placement = None;
             } else {
                 // First visible step after parking: physics restarts from the current pose
                 // instead of reacting to the whole hidden interval (hair/cloth whip).
@@ -937,10 +1016,41 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn step_avatar(&mut self, dt: f32, level: Option<LipSyncLevel>, physics: Physics) {
+        let view = self.avatar_view();
+        let placement = self.shown_placement();
+        let pan_delta = match (
+            matches!(physics, Physics::Update),
+            self.last_avatar_placement,
+            placement,
+        ) {
+            (true, Some(prev), Some(curr)) => {
+                let scale = if curr.scale.abs() > f32::EPSILON {
+                    curr.scale
+                } else {
+                    1.0
+                };
+                let dx = (curr.x - prev.x) / scale;
+                let dy = (curr.y - prev.y) / scale;
+                (dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON).then_some((dx, dy))
+            }
+            _ => None,
+        };
+        self.last_avatar_placement = placement;
         let Some(avatar) = self.stage.avatar.as_mut() else {
             return;
         };
-        let view = self.view;
+        if let Some((dx, dy)) = pan_delta {
+            const PAN_PHYSICS_SCALE: f32 = 0.25;
+            const BODY_PAN_PHYSICS_SCALE: f32 = 0.20;
+            for mut constraint in avatar.skeleton_mut().physics_constraints_mut() {
+                let gain = if is_soft_body_constraint(&constraint) {
+                    BODY_PAN_PHYSICS_SCALE
+                } else {
+                    PAN_PHYSICS_SCALE
+                };
+                constraint.translate(dx * gain, dy * gain);
+            }
+        }
         let pc = self.gesture.as_ref().map(|g| &g.project_config);
         let one_shot_busy = is_track_busy(avatar.animation_state(), ONE_SHOT_TRACK);
         let poke_ready = poke_unmute_ready(avatar.animation_state());
@@ -1018,19 +1128,53 @@ impl<S: RigSource> AvatarEngine<S> {
         out.release_atlases();
 
         let hidden = self.hidden();
-        let mut batch = |layer, rig: Option<&mut SpineRig>| {
+        let avatar_placement = self.shown_placement().unwrap_or(Placement::IDENTITY);
+        let mut batch = |layer, rig: Option<&mut SpineRig>, placement| {
             let rig = rig?;
             let renderables = rig
                 .controller_mut()
                 .combined_renderables_into(&mut self.draw_buffer);
-            out.batcher.push_combined(layer, renderables);
+            out.batcher.push_combined(layer, renderables, placement);
             rig.pages().first()?.bind_group.clone()
         };
-        out.scene_atlas = batch(RigLayer::Scene, self.stage.scene.as_mut());
+        out.scene_atlas = batch(
+            RigLayer::Scene,
+            self.stage.scene.as_mut(),
+            Placement::IDENTITY,
+        );
         if !hidden {
-            out.avatar_atlas = batch(RigLayer::Avatar, self.stage.avatar.as_mut());
+            out.avatar_atlas = batch(
+                RigLayer::Avatar,
+                self.stage.avatar.as_mut(),
+                avatar_placement,
+            );
         }
         true
+    }
+}
+
+/// Pure X/Y translation constraints (bust and thighs) vs rotational hair/accessory chains.
+fn is_soft_body_constraint(constraint: &rusty_spine::PhysicsConstraint) -> bool {
+    let data = constraint.data();
+    data.x() > 0.0 && data.y() > 0.0 && data.rotate() == 0.0
+}
+
+/// Loosens a character rig's Spine physics constraints (hair, accessories, bust, thighs)
+/// slightly so secondary motion carries through naturally without over-oscillating.
+fn loosen_avatar_physics(skeleton: &mut Skeleton) {
+    for mut c in skeleton.physics_constraints_mut() {
+        let (strength_scale, inertia_scale, max_inertia, damping_loss_scale, max_damping) =
+            if is_soft_body_constraint(&c) {
+                (0.96, 1.02, 1.02, 0.96, 0.865)
+            } else {
+                (0.95, 1.04, 1.03, 0.95, 0.87)
+            };
+        let strength = c.strength() * strength_scale;
+        let inertia = (c.inertia() * inertia_scale).min(max_inertia);
+        let damping = (1.0 - (1.0 - c.damping()) * damping_loss_scale).clamp(0.0, max_damping);
+        c.set_strength(strength);
+        c.set_intertia(inertia);
+        c.set_damping(damping);
     }
 }
 

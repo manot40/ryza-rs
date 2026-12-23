@@ -39,6 +39,9 @@ pub struct StageProps {
     pub attitude: Attitude,
     /// Forced idle pose type (`poseType`), e.g. `posetype_01_freehand`.
     pub pose_type: Option<String>,
+    /// Requested posture id (`posture`), e.g. `posture_sitting`, `posture_sitting_agura`,
+    /// or `posture_standing`.
+    pub posture: Option<String>,
     /// Scene lighting bucket (`timeOfDay`).
     pub time_of_day: TimeOfDay,
     /// Rim light toggle (`rimEnabled`, default `true`).
@@ -65,6 +68,7 @@ impl Default for StageProps {
             emotion: Emotion::default(),
             attitude: Attitude::default(),
             pose_type: None,
+            posture: None,
             time_of_day: TimeOfDay::default(),
             rim_enabled: true,
             max_fps: MaxFps::platform_default(),
@@ -78,13 +82,14 @@ impl Default for StageProps {
 
 impl StageProps {
     /// TSX prop names this component reads.
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "skinId",
         "sceneKey",
         "atlasVariant",
         "emotion",
         "attitude",
         "poseType",
+        "posture",
         "timeOfDay",
         "rimEnabled",
         "maxFps",
@@ -116,6 +121,7 @@ impl StageProps {
                 Attitude::parse(value.and_then(Value::as_str).unwrap_or_default()),
             ),
             "poseType" => replace(&mut self.pose_type, non_empty_string(value)),
+            "posture" => replace(&mut self.posture, non_empty_string(value)),
             "timeOfDay" => replace(
                 &mut self.time_of_day,
                 TimeOfDay::parse(value.and_then(Value::as_str).unwrap_or_default()),

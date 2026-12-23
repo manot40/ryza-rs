@@ -1002,6 +1002,7 @@ talkview:
   say_something_to_ryza: 'Say something to Ryza...'
   send: 'Send'
   sit: 'Sit'
+  sit_agura: 'Cross-legged'
   stand: 'Stand'
   toggle_posture: 'Toggle Posture'
 titleoverlay:

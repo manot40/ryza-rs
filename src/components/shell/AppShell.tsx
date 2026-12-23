@@ -95,6 +95,7 @@ export function AppShell() {
         emotion={stage.state().emotion}
         attitude={stage.state().attitude}
         poseType={stage.state().poseType}
+        posture={shell().posture}
         hidden={stage.state().hidden}
         asmr={shell().mode === 'asmr'}
         interactive={stage.state().interactive}

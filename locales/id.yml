@@ -1002,6 +1002,7 @@ talkview:
   say_something_to_ryza: 'Bicarakan sesuatu dengan Ryza...'
   send: 'Kirim'
   sit: 'Duduk'
+  sit_agura: 'Bersila'
   stand: 'Berdiri'
   toggle_posture: 'Ganti Postur'
 titleoverlay:

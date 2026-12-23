@@ -24,6 +24,8 @@ pub const PLAYER_PAN_LIMIT: f32 = 0.35;
 pub const PLAYER_CAMERA_TAU: f32 = 0.08;
 /// Default posture key.
 pub const POSTURE_SITTING: &str = "posture_sitting";
+/// Cross-legged sitting posture key (`sitting_agura`).
+pub const POSTURE_SITTING_AGURA: &str = "posture_sitting_agura";
 /// Standing posture key.
 pub const POSTURE_STANDING: &str = "posture_standing";
 
@@ -108,9 +110,9 @@ pub fn get_cam_params(
     let mut world_h = REF_H / tight.max(0.45);
     if asmr_pack.is_none() {
         if posture_key == POSTURE_STANDING {
-            world_h *= 1.53;
-        } else if posture_key == POSTURE_SITTING {
-            world_h *= 1.45;
+            world_h *= 1.85;
+        } else if posture_key == POSTURE_SITTING || posture_key == POSTURE_SITTING_AGURA {
+            world_h *= 1.75;
         }
     }
 
@@ -307,6 +309,15 @@ pub struct Placement {
     pub scale: f32,
 }
 
+impl Placement {
+    /// At the origin, unscaled.
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+    };
+}
+
 /// Places the avatar skeleton (legacy `placeCharacter`).
 #[must_use]
 pub fn place_character(input: &PlacementInput<'_>) -> Placement {
@@ -501,7 +512,7 @@ mod tests {
         assert_eq!(p.pan_x, 0.0);
         assert_eq!(p.pan_y, 900.0);
         assert!(
-            (p.world_h - REF_H * 1.45).abs() < 0.1,
+            (p.world_h - REF_H * 1.75).abs() < 0.1,
             "world_h {}",
             p.world_h
         );
@@ -514,10 +525,17 @@ mod tests {
     fn cam_params_standing_scales_world_height() {
         let p = get_cam_params(POSTURE_STANDING, false, None, 1000.0, 2000.0);
         assert!(
-            (p.world_h - REF_H * 1.53).abs() < 0.1,
+            (p.world_h - REF_H * 1.85).abs() < 0.1,
             "world_h {}",
             p.world_h
         );
+    }
+
+    #[test]
+    fn cam_params_agura_uses_sitting_framing() {
+        let sit = get_cam_params(POSTURE_SITTING, false, None, 1000.0, 2000.0);
+        let agura = get_cam_params(POSTURE_SITTING_AGURA, false, None, 1000.0, 2000.0);
+        assert_eq!(sit, agura);
     }
 
     #[test]

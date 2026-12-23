@@ -1002,6 +1002,7 @@ talkview:
   say_something_to_ryza: 'ライザに何か話しかけてみて…'
   send: '送信'
   sit: '座る'
+  sit_agura: 'あぐら'
   stand: '立つ'
   toggle_posture: '姿勢切替'
 titleoverlay:

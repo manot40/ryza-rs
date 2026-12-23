@@ -297,6 +297,10 @@ test('the studio dock drives posture, rim, expression, motion and camera reset o
     await app.waitUntil(() => probe(app).emotion === 'happy');
     await app.press('id:studio-posture');
     await app.waitUntil(() => probe(app).posture === 'posture_sitting');
+    await app.press('id:studio-posture');
+    await app.waitUntil(() => probe(app).posture === 'posture_sitting_agura');
+    await app.press('id:studio-posture');
+    await app.waitUntil(() => probe(app).posture === 'posture_standing');
     await app.press('id:studio-tab-display');
     await app.press('id:studio-rim');
     await app.waitUntil(() => probe(app).rim === 'false');

@@ -1002,6 +1002,7 @@ talkview:
   say_something_to_ryza: '和莱莎说点什么…'
   send: '发送'
   sit: '坐下'
+  sit_agura: '盘腿'
   stand: '站立'
   toggle_posture: '切换姿态'
 titleoverlay:
