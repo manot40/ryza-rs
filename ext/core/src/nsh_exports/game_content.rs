@@ -120,6 +120,22 @@ mod tests {
     }
 
     #[test]
+    fn every_main_quest_text_localizes_in_every_language() {
+        for def in crate::state::quests::CHAIN {
+            for text in [def.title, def.desc, def.goal] {
+                for locale in ["en", "id", "zh"] {
+                    assert_ne!(
+                        localize_canonical(locale, text),
+                        text,
+                        "quest #{} in {locale}",
+                        def.no
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn stage_name_localizes_the_japanese_canonical_name_per_locale() {
         let catalog = stage_catalog();
         for (locale, expected) in [

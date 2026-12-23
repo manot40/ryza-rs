@@ -223,6 +223,8 @@ pub struct ShellSnapshot {
     /// current posture (`_99` standing, `_01` sitting) when the bundled skin
     /// index ships that rig, else the outfit id itself.
     pub stage_skin: String,
+    /// The current main quest waits for its claim.
+    pub main_quest_ready: bool,
     /// Conversation mode (`chat`, `story`, `asmr`, `immersive`).
     pub mode: String,
     /// In-game day counter.
@@ -256,6 +258,7 @@ impl ShellSnapshot {
             skin: settings.state.skin.clone(),
             posture: settings.state.posture.clone(),
             stage_skin: settings.state.skin.clone(),
+            main_quest_ready: false,
             mode: settings.state.mode.clone(),
             day: settings.state.day,
             rim: settings.app.rim,
@@ -388,7 +391,7 @@ impl From<&Settings> for ConfigSnapshot {
 /// Quest progress exposed to TSX as a signal.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct QuestSnapshot {
-    /// Current chain quest number; `9` means the chain is finished.
+    /// Current chain quest number; `25` means the chain is finished.
     pub chain_no: u32,
     /// Progress on the current chain quest.
     pub step: u32,
@@ -396,6 +399,8 @@ pub struct QuestSnapshot {
     pub side_index: Option<u32>,
     /// Progress on the active side quest (`0` without one).
     pub side_step: u32,
+    /// The active side quest is one Ryza made up in chat (`side_step` is `1` once it is done).
+    pub has_dynamic_side: bool,
 }
 
 impl From<&QuestState> for QuestSnapshot {
@@ -404,7 +409,11 @@ impl From<&QuestState> for QuestSnapshot {
             chain_no: quests.chain_no,
             step: quests.step,
             side_index: quests.side.and_then(|(index, _)| u32::try_from(index).ok()),
-            side_step: quests.side.map_or(0, |(_, step)| step),
+            side_step: quests.dynamic_side.as_ref().map_or_else(
+                || quests.side.map_or(0, |(_, step)| step),
+                |quest| u32::from(quest.complete),
+            ),
+            has_dynamic_side: quests.dynamic_side.is_some(),
         }
     }
 }

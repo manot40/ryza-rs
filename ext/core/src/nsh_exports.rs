@@ -59,15 +59,24 @@ pub(crate) fn publish_derived() {
         &settings.state.posture,
         crate::rpg::skin_rig_ids(),
     );
+    shell.main_quest_ready = global::<GameState>().with(|game| {
+        global::<QuestState>().with(|quests| quests.main_ready(game, settings.app.cheat))
+    });
     global::<GameSnapshot>().set(game);
     global::<ShellSnapshot>().set(shell);
     global::<ConfigSnapshot>().set(ConfigSnapshot::from(&settings));
 }
 
+/// Brings milestone quest progress up to date before stores are saved.
+pub(crate) fn sync_quests(quests: &mut QuestState, game: &GameState, settings: &Settings) {
+    let area = crate::talk::world_data().and_then(|world| world.area_of(&settings.state.stage));
+    quests.sync(game, area.as_deref(), settings.app.cheat);
+}
+
 /// Runs `op` on a copy of every store, persists the stores it changed, and
 /// only then commits them to the live signals and republishes their
-/// snapshots (plus the derived shell/game/config ones when settings, game or
-/// nsfw changed). A failed `op` or write leaves memory unchanged.
+/// snapshots (plus the derived shell/game/config ones when settings, game,
+/// quests or nsfw changed). A failed `op` or write leaves memory unchanged.
 ///
 /// # Errors
 ///
@@ -79,6 +88,7 @@ pub(crate) fn transact<T>(
     let before = snapshot_all();
     let mut after = before.clone();
     let value = op(&mut after)?;
+    sync_quests(&mut after.quests, &after.game, &after.settings);
     persist_snapshot(&store(), Some(&before), &after)?;
     publish_snapshot(Some(&before), after);
     Ok(value)
@@ -136,7 +146,7 @@ fn publish_snapshot(before: Option<&SaveSnapshot>, after: SaveSnapshot) {
         };
     }
     let settings_changed = changed!(settings);
-    let derived = settings_changed || changed!(game) || changed!(nsfw);
+    let derived = settings_changed || changed!(game) || changed!(quests) || changed!(nsfw);
     each! {
         quests: QuestState => QuestSnapshot,
         memory: MemoryState => MemorySnapshot,
@@ -774,7 +784,14 @@ mod tests {
             "the unchanged config store is not rewritten"
         );
         assert_eq!(global::<GameState>().with(Clone::clone), game);
-        assert_eq!(global::<ShellSnapshot>().with(Clone::clone), shell);
+        assert_eq!(
+            global::<ShellSnapshot>().with(Clone::clone),
+            ShellSnapshot {
+                main_quest_ready: true,
+                ..shell
+            },
+            "the shell only learns the quest is claimable"
+        );
     }
 
     #[test]

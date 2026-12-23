@@ -41,15 +41,15 @@ use crate::state::misc::{
     DailyKind, DailyReward, DailyState, WELCOME_GROUP_EXP, WELCOME_GROUP_MONEY, WELCOME_GROUPS,
     WELCOME_STEP_IDS, WelcomeGroup, WelcomeState,
 };
-use crate::state::quests::{POOL, QuestDef, QuestState, SIDE_REWARD, pool_def, reward_for};
+use crate::state::quests::{
+    POOL, QuestDef, QuestRule, SIDE_REWARD, pool_def, reward_for, ship_gate_step,
+};
 use crate::state::world::WorldData;
 use crate::talk::{interrupt_speech, world_data};
 use crate::tts::voicebank::{VoiceBank, load_clip as load_voice_clip, voice_locale};
 
 /// Stamina one trip on the world map costs (free, matching the APK and legacy).
 pub const TRAVEL_COST: u32 = 0;
-/// Gold the Quest #8 sailing claim spends (waived under cheat).
-pub const SAIL_COST: i64 = 200;
 /// Welcome activity counter fed by stage taps.
 pub const TOUCH_ACTIVITY: &str = "touch";
 
@@ -238,6 +238,8 @@ pub struct WorldMapInfo {
     pub current_area: String,
     /// Has sailed off Kurken Island.
     pub sailed: bool,
+    /// Hint a locked area shows: `1` before the ship quests, `2` while building it, `3` ready to sail, `0` once unlocked.
+    pub ship_gate_step: u32,
     /// In-game day the guest placement is for.
     pub day: u32,
     /// Stamina one trip costs (`0` under cheat).
@@ -255,7 +257,7 @@ pub struct TravelResult {
     pub stage_name: String,
     /// Names of the NPCs met for the first time there.
     pub met: Vec<String>,
-    /// An `explore` quest reached its goal on this trip.
+    /// An `explore` side quest reached its goal on this trip (main quests: `ShellSnapshot.mainQuestReady`).
     pub quest_ready: bool,
 }
 
@@ -273,7 +275,7 @@ pub struct SleepResult {
 pub struct QuestInfo {
     /// `main` or `side`.
     pub kind: String,
-    /// Chain number (`1..=8`) for main quests; pool index + 1 for side quests.
+    /// Chain number (`1..=24`) for main quests; pool index + 1 for side quests (`0` for one Ryza made up).
     pub no: u32,
     /// Activity type (`talk`, `explore`, `gather`, `craft`, `battle`, `shop`, `build`, `sail`).
     pub quest_type: String,
@@ -283,6 +285,10 @@ pub struct QuestInfo {
     pub desc: String,
     /// Localized goal text.
     pub goal: String,
+    /// What stands in the way (empty for most quests).
+    pub obstacle: String,
+    /// Gold paid on claim (`0` for most quests).
+    pub gold_cost: u32,
     /// Progress.
     pub step: u32,
     /// Required progress.
@@ -293,7 +299,7 @@ pub struct QuestInfo {
     pub reward_exp: u32,
     /// Gold granted on claim.
     pub reward_money: u32,
-    /// The claim button is live (goal reached; for the sailing quest, the fare is affordable).
+    /// The claim button is live (goal reached; for a quest that costs gold, the price is affordable).
     pub ready: bool,
 }
 
@@ -304,7 +310,7 @@ pub struct QuestBoard {
     pub main: Option<QuestInfo>,
     /// Active side quest, if any.
     pub side: Option<QuestInfo>,
-    /// The main chain (1-8) is finished.
+    /// The main chain (1-24) is finished.
     pub chain_complete: bool,
     /// Has sailed off Kurken Island.
     pub sailed: bool,
@@ -603,6 +609,7 @@ pub fn world_map(
         available: world.is_some(),
         current_stage: settings.state.stage.clone(),
         sailed: game.sailed,
+        ship_gate_step: ship_gate_step(&stores.quests, game, settings.app.cheat),
         day: settings.state.day,
         travel_cost: TRAVEL_COST,
         home_stage: HOME_STAGE.to_owned(),
@@ -749,14 +756,14 @@ pub fn travel(
         |world| stage_display(world, stage_id, localize),
     );
     let met = meet_guests(&stores.settings, &mut stores.game, world, at_ms);
-    let main_ready = stores.quests.progress_event("explore");
-    let side_ready = stores.quests.progress_side("explore");
+    stores.quests.progress_event("explore");
+    let quest_ready = stores.quests.progress_side("explore");
     stores.welcome.mark_milestone("map");
     Ok(TravelResult {
         stage_id: stage_id.to_owned(),
         stage_name,
         met,
-        quest_ready: main_ready || side_ready,
+        quest_ready,
     })
 }
 
@@ -806,6 +813,8 @@ fn quest_info(
         title: localize(def.title),
         desc: localize(def.desc),
         goal: localize(def.goal),
+        obstacle: String::new(),
+        gold_cost: u32::try_from(def.gold_cost()).unwrap_or(0),
         step,
         need: def.need,
         cost: def.cost,
@@ -813,14 +822,6 @@ fn quest_info(
         reward_money: reward.1,
         ready,
     }
-}
-
-/// True when the current main quest can be claimed: its goal is reached,
-/// or it is the sailing quest and the fare is affordable.
-fn main_ready(quests: &QuestState, game: &GameState, cheat: bool) -> bool {
-    quests.current_def().is_some_and(|def| {
-        quests.step >= def.need || (def.quest_type == "sail" && game.can_pay(SAIL_COST, cheat))
-    })
 }
 
 /// The quest board for `stores`.
@@ -836,11 +837,25 @@ pub fn quest_board(stores: &SaveSnapshot, localize: &dyn Fn(&str) -> String) -> 
             def,
             quests.step,
             (reward.exp, reward.money),
-            main_ready(quests, &stores.game, cheat),
+            quests.main_ready(&stores.game, cheat),
             localize,
         )
     });
-    let side = quests.side.and_then(|(index, step)| {
+    let dynamic = quests.dynamic_side.as_ref().map(|quest| QuestInfo {
+        kind: "side".to_owned(),
+        quest_type: quest.quest_type.clone(),
+        title: quest.title.clone(),
+        goal: quest.goal.clone(),
+        obstacle: quest.obstacle.clone(),
+        step: u32::from(quest.complete),
+        need: 1,
+        cost: quest.cost,
+        reward_exp: SIDE_REWARD.exp,
+        reward_money: SIDE_REWARD.money,
+        ready: quest.complete,
+        ..QuestInfo::default()
+    });
+    let pool = quests.side.and_then(|(index, step)| {
         pool_def(index).map(|def| {
             quest_info(
                 "side",
@@ -855,7 +870,7 @@ pub fn quest_board(stores: &SaveSnapshot, localize: &dyn Fn(&str) -> String) -> 
     });
     QuestBoard {
         main,
-        side,
+        side: dynamic.or(pool),
         chain_complete: quests.chain_complete(),
         sailed: stores.game.sailed,
     }
@@ -875,34 +890,37 @@ fn grant(game: &mut GameState, exp: u32, money: u32, cheat: bool, at_ms: i64) {
     game.add_money(i64::from(money), cheat);
 }
 
-/// Claims the current main quest: grants its reward, sets sail on Quest #8
-/// (paying [`SAIL_COST`] unless cheat), advances the chain, marks the
-/// welcome `quest` milestone and counts a `mission_clear`. Starts a side
-/// quest from `side_seed` when the chain just finished and none is active.
+/// Claims the current main quest: pays its gold cost (waived under cheat),
+/// grants its reward, sets sail on Quest #8, advances the chain, marks the
+/// welcome `quest` milestone and counts a `mission_clear`.
 ///
 /// # Errors
 ///
 /// [`RpgError::NoQuest`] after the chain, [`RpgError::NoMoney`] when the
-/// Quest #8 fare is unaffordable, [`RpgError::NotReady`] before the goal;
+/// quest's gold cost is unaffordable, [`RpgError::NotReady`] before the goal;
 /// `stores` is then unchanged.
 pub fn claim_main(
     stores: &mut SaveSnapshot,
-    side_seed: u64,
     at_ms: i64,
     localize: &dyn Fn(&str) -> String,
 ) -> Result<QuestClaim, RpgError> {
     let def = stores.quests.current_def().ok_or(RpgError::NoQuest)?;
     let cheat = stores.settings.app.cheat;
-    let sail = def.quest_type == "sail";
-    if sail && stores.quests.step < def.need && !stores.game.can_pay(SAIL_COST, cheat) {
-        return Err(RpgError::NoMoney);
+    let sail = matches!(def.rule, QuestRule::EarnAndSail { .. });
+    let cost = def.gold_cost();
+    if !stores.quests.main_ready(&stores.game, cheat) {
+        return Err(if cost > 0 {
+            RpgError::NoMoney
+        } else {
+            RpgError::NotReady
+        });
     }
-    if !main_ready(&stores.quests, &stores.game, cheat) {
-        return Err(RpgError::NotReady);
-    }
-    if sail && stores.quests.step < def.need {
-        stores.game.add_money(-SAIL_COST, cheat);
+    if cost > 0 {
+        stores.game.add_money(-cost, cheat);
         stores.quests.step = def.need;
+    }
+    if matches!(def.rule, QuestRule::PayGold { .. }) {
+        stores.quests.milestones.quest20_paid = true;
     }
     let reward = stores.quests.clear_chain().ok_or(RpgError::NotReady)?;
     grant(&mut stores.game, reward.exp, reward.money, cheat, at_ms);
@@ -916,9 +934,6 @@ pub fn claim_main(
         .remember(&format!("クエスト「{}」クリア", def.title), at_ms);
     stores.welcome.mark_milestone("quest");
     bump_activity(&mut stores.game, "mission_clear");
-    if stores.quests.chain_complete() && stores.quests.side.is_none() {
-        stores.quests.start_side(pick_side(side_seed, None));
-    }
     Ok(QuestClaim {
         title,
         exp: reward.exp,
@@ -928,7 +943,8 @@ pub fn claim_main(
 }
 
 /// Claims the finished side quest, grants [`SIDE_REWARD`], starts the next
-/// pool quest from `side_seed`, and counts a `mission_clear`.
+/// pool quest from `side_seed` (the slot stays empty once the main chain is
+/// complete), and counts a `mission_clear`.
 ///
 /// # Errors
 ///
@@ -940,18 +956,23 @@ pub fn claim_side(
     at_ms: i64,
     localize: &dyn Fn(&str) -> String,
 ) -> Result<QuestClaim, RpgError> {
-    let (index, _) = stores.quests.side.ok_or(RpgError::NoQuest)?;
-    let def = pool_def(index).ok_or(RpgError::NoQuest)?;
-    let next = pick_side(side_seed, Some(index));
+    let index = stores.quests.side.map(|(index, _)| index);
+    let (canonical, title) = if let Some(quest) = &stores.quests.dynamic_side {
+        (quest.title.clone(), quest.title.clone())
+    } else {
+        let def = index.and_then(pool_def).ok_or(RpgError::NoQuest)?;
+        (def.title.to_owned(), localize(def.title))
+    };
+    let next = pick_side(side_seed, index);
     let reward = stores.quests.clear_side(next).ok_or(RpgError::NotReady)?;
     let cheat = stores.settings.app.cheat;
     grant(&mut stores.game, reward.exp, reward.money, cheat, at_ms);
     stores
         .game
-        .remember(&format!("クエスト「{}」クリア", def.title), at_ms);
+        .remember(&format!("クエスト「{canonical}」クリア"), at_ms);
     bump_activity(&mut stores.game, "mission_clear");
     Ok(QuestClaim {
-        title: localize(def.title),
+        title,
         exp: reward.exp,
         money: reward.money,
         sailed: false,
@@ -1707,26 +1728,24 @@ impl RyzaRpg {
         })
     }
 
-    /// The quest board: the current main quest (1-8), the active side quest, and whether each can be claimed.
+    /// The quest board: the current main quest (1-24), the active side quest, and whether each can be claimed.
     pub fn quest_board(_cx: &mut ModuleCx) -> QuestBoard {
         ensure_initialized();
         quest_board(&snapshot_all(), &localizer())
     }
 
-    /// Claims the current main quest: grants its gold and exp, sets sail on Quest #8 (paying 200 G unless cheat), and advances the chain.
+    /// Claims the current main quest: pays its gold cost (waived under cheat), grants its gold and exp, sets sail on Quest #8, and advances the chain.
     ///
     /// # Errors
     ///
-    /// Rejects with `no-quest` after the chain, `not-ready` before its goal,
+    /// Rejects with `no-quest` after the chain, `no-money` when its cost is unaffordable, `not-ready` before its goal,
     /// or a storage error; the live state is then unchanged.
     pub fn claim_main_quest(_cx: &mut ModuleCx) -> Result<QuestClaim, String> {
         let localize = localizer();
-        transact(|stores| {
-            claim_main(stores, clock_seed(), now_ms(), &localize).map_err(String::from)
-        })
+        transact(|stores| claim_main(stores, now_ms(), &localize).map_err(String::from))
     }
 
-    /// Claims the finished side quest: grants its reward and starts another one.
+    /// Claims the finished side quest: grants its reward and starts another one (after the main chain, the slot stays empty).
     ///
     /// # Errors
     ///

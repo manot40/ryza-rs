@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use shared::{HOME_STAGE, TimeOfDay};
 
 use crate::state::game::item_def;
+use crate::state::quests::{CHAIN, DynamicQuest};
 use crate::state::world::WorldData;
 use crate::tts::emotion::known_emotion;
 
@@ -50,7 +51,9 @@ const EXP_DELTA_BOUND: i32 = 500;
 /// Money delta bound.
 const MONEY_DELTA_BOUND: i64 = 2_000;
 /// Maximum quest step advance (largest `need` in the quest tables).
-const QUEST_STEP_BOUND: u32 = 4;
+const QUEST_STEP_BOUND: u32 = 5;
+/// Maximum chars kept per dynamic quest text.
+const DYNAMIC_QUEST_TEXT_MAX: usize = 120;
 /// Maximum number of free-form flag entries kept from one delta.
 const FLAGS_MAX: usize = 16;
 /// Maximum chars kept per flag key.
@@ -76,7 +79,7 @@ pub enum StreamEvent {
     /// Visible dialogue chunk for the typewriter UI.
     TextDelta(String),
     /// Validated `<state>` delta ready to apply atomically.
-    StateDelta(StateDelta),
+    StateDelta(Box<StateDelta>),
 }
 
 /// One inventory add/remove entry.
@@ -91,7 +94,7 @@ pub struct ItemDelta {
 /// Quest portion of a `<state>` delta.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QuestDelta {
-    /// Steps to add, clamped to `0..=4`.
+    /// Steps to add, clamped to `0..=5`.
     pub step_add: Option<u32>,
     /// Force-complete the current quest.
     pub complete: Option<bool>,
@@ -116,6 +119,8 @@ pub struct StateDelta {
     pub ryza_inventory_removed: Vec<ItemDelta>,
     /// Quest progress delta.
     pub quest: Option<QuestDelta>,
+    /// Side quest Ryza offers (`goal` set) or reports done (`complete`).
+    pub dynamic_quest: Option<DynamicQuest>,
     /// Resolved/validated stage id.
     pub stage: Option<String>,
     /// Time-of-day bucket.
@@ -204,6 +209,10 @@ impl StateDelta {
             }
         }
 
+        if let Some(Value::Object(quest)) = obj.get("dynamic_quest") {
+            delta.dynamic_quest = parse_dynamic_quest(quest);
+        }
+
         if let Some(raw_stage) = ["stage", "current_stage", "place"]
             .iter()
             .find_map(|key| obj.get(*key))
@@ -287,6 +296,7 @@ impl StateDelta {
             && self.ryza_inventory_added.is_empty()
             && self.ryza_inventory_removed.is_empty()
             && self.quest.is_none()
+            && self.dynamic_quest.is_none()
             && self.stage.is_none()
             && self.tod.is_none()
             && self.sleep.is_none()
@@ -345,6 +355,12 @@ impl StateDelta {
                 quest_obj.insert("complete".to_owned(), Value::from(complete));
             }
             obj.insert("quest".to_owned(), Value::Object(quest_obj));
+        }
+        if let Some(quest) = &self.dynamic_quest {
+            obj.insert(
+                "dynamic_quest".to_owned(),
+                serde_json::to_value(quest).unwrap_or_default(),
+            );
         }
         if let Some(stage) = &self.stage {
             obj.insert("stage".to_owned(), Value::String(stage.clone()));
@@ -413,6 +429,39 @@ fn parse_items(value: Option<&Value>) -> Vec<ItemDelta> {
         }
     }
     out
+}
+
+fn parse_dynamic_quest(quest: &Map<String, Value>) -> Option<DynamicQuest> {
+    let text = |key: &str| -> String {
+        let text = quest.get(key).and_then(Value::as_str).unwrap_or_default();
+        text.trim().chars().take(DYNAMIC_QUEST_TEXT_MAX).collect()
+    };
+    let goal = text("goal");
+    let complete = quest.get("complete").and_then(parse_bool).unwrap_or(false);
+    if goal.is_empty() && !complete {
+        return None;
+    }
+    // The model writes `type`; the re-serialized delta says `quest_type`.
+    let quest_type = ["type", "quest_type"]
+        .map(text)
+        .into_iter()
+        .find(|kind| CHAIN.iter().any(|def| def.quest_type == kind))
+        .unwrap_or_else(|| "talk".to_owned());
+    let title = Some(text("title"))
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| goal.clone());
+    Some(DynamicQuest {
+        quest_type,
+        title,
+        goal,
+        obstacle: text("obstacle"),
+        cost: quest
+            .get("cost")
+            .and_then(parse_u32)
+            .unwrap_or(2)
+            .clamp(1, 5),
+        complete,
+    })
 }
 
 fn parse_u32(value: &Value) -> Option<u32> {
@@ -727,7 +776,7 @@ impl StreamParser {
             let inner = tail.strip_prefix(OPEN_STATE).unwrap_or(&tail);
             let raw = inner.strip_suffix(CLOSE_STATE).unwrap_or(inner);
             if let Some(delta) = StateDelta::parse(raw, world, sailed) {
-                events.push(StreamEvent::StateDelta(delta));
+                events.push(StreamEvent::StateDelta(Box::new(delta)));
             }
             self.in_state = false;
         }
@@ -841,7 +890,7 @@ impl StreamParser {
                     self.buf.drain(..index + CLOSE_STATE.len());
                     self.in_state = false;
                     if let Some(delta) = StateDelta::parse(&raw, world, sailed) {
-                        events.push(StreamEvent::StateDelta(delta));
+                        events.push(StreamEvent::StateDelta(Box::new(delta)));
                     }
                     continue;
                 }
@@ -915,7 +964,7 @@ impl StreamParser {
             ..StateDelta::default()
         };
         if !scene.is_empty() {
-            events.push(StreamEvent::StateDelta(scene));
+            events.push(StreamEvent::StateDelta(Box::new(scene)));
         }
     }
 
@@ -1005,7 +1054,7 @@ mod tests {
 
     fn state_delta(events: &[StreamEvent]) -> Option<StateDelta> {
         events.iter().find_map(|event| match event {
-            StreamEvent::StateDelta(delta) => Some(delta.clone()),
+            StreamEvent::StateDelta(delta) => Some((**delta).clone()),
             _ => None,
         })
     }
@@ -1096,7 +1145,7 @@ mod tests {
         assert_eq!(delta.inventory_added.len(), 1);
         assert_eq!(delta.inventory_added[0].id, "honey");
         assert_eq!(delta.inventory_added[0].count, 99);
-        assert_eq!(delta.quest.expect("quest").step_add, Some(4));
+        assert_eq!(delta.quest.expect("quest").step_add, Some(5));
         assert_eq!(delta.stage.as_deref(), Some(HOME_STAGE));
 
         let text = text_of(&events);

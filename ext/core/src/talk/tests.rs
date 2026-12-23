@@ -206,6 +206,45 @@ fn apply_state_delta_ignores_time_advance_outside_flow_mode() {
 }
 
 #[test]
+fn dynamic_quest_delta_respects_active_side_quest() {
+    let mut stores = stores_from(&SaveSnapshot::default());
+    let offer =
+        r#"{"dynamic_quest":{"type":"gather","goal":"Find 2 herbs","obstacle":"Slippery rocks"}}"#;
+    let goal = |stores: &TurnStores| stores.quests.dynamic_side.as_ref().map(|q| q.goal.clone());
+
+    stores.quests.start_side(0);
+    apply_state_delta(&mut stores, offer, None, 1).expect("parsed");
+    assert_eq!(goal(&stores), None, "a pool quest is never replaced");
+
+    stores.quests.side = None;
+    let outcome = apply_state_delta(&mut stores, offer, None, 1).expect("parsed");
+    assert!(outcome.changed.quests);
+    assert_eq!(goal(&stores).as_deref(), Some("Find 2 herbs"));
+    assert!(!stores.quests.side_ready());
+
+    let other = r#"{"dynamic_quest":{"goal":"Different goal"}}"#;
+    apply_state_delta(&mut stores, other, None, 1).expect("parsed");
+    assert_eq!(goal(&stores).as_deref(), Some("Find 2 herbs"));
+
+    let done = r#"{"dynamic_quest":{"complete":true}}"#;
+    apply_state_delta(&mut stores, done, None, 1).expect("parsed");
+    assert!(stores.quests.side_ready());
+}
+
+#[test]
+fn dynamic_quest_survives_the_stream_round_trip() {
+    let raw = r#"{"dynamic_quest":{"type":"explore","goal":"See the lake","cost":9}}"#;
+    let delta = StateDelta::parse(raw, None, false).expect("parsed");
+    let quest = delta.dynamic_quest.clone().expect("quest");
+    assert_eq!(
+        (quest.quest_type.as_str(), quest.title.as_str(), quest.cost),
+        ("explore", "See the lake", 5)
+    );
+    let again = StateDelta::parse(&delta.to_json_value().to_string(), None, false);
+    assert_eq!(again.expect("reparsed").dynamic_quest, Some(quest));
+}
+
+#[test]
 fn apply_state_delta_routes_quest_progress_to_quests() {
     let mut stores = stores_from(&ready_snapshot());
     let outcome =

@@ -220,7 +220,10 @@ pub fn compile_system_prompt(ctx: &PromptContext<'_>) -> String {
 
     blocks.push(ctx.game.prompt_block(ctx.settings.app.cheat));
     blocks.push(quest_block(ctx.quests));
-    blocks.push(state_schema_block());
+    let slot_empty = ctx.quests.side.is_none() && ctx.quests.dynamic_side.is_none();
+    blocks.push(state_schema_block(
+        ctx.quests.chain_complete() && slot_empty,
+    ));
     blocks.push(format!("## いまの画面\n{}", ctx.nsfw.screen_fact()));
     blocks.push(turn_cue_block(&ctx.screen));
     blocks.join("\n\n")
@@ -541,14 +544,36 @@ pub fn quest_block(quests: &QuestState) -> String {
             def.title, def.quest_type, step, def.need
         ));
     }
+    if let Some(quest) = &quests.dynamic_side {
+        lines.push(format!(
+            "- サイド「{}」kind={}{}",
+            quest.title,
+            quest.quest_type,
+            if quest.complete {
+                "（達成済み）"
+            } else {
+                ""
+            }
+        ));
+        lines.push(format!("  目標：{}", quest.goal));
+        if !quest.obstacle.is_empty() {
+            lines.push(format!("  障害：{}", quest.obstacle));
+        }
+        if !quest.complete {
+            lines.push(
+                "  達成したら <state>{\"dynamic_quest\":{\"complete\":true}}</state>".to_owned(),
+            );
+        }
+    }
     lines.join("\n")
 }
 
-/// Constrained `<state>` schema with the 15 catalog item ids.
+/// Constrained `<state>` schema with the 15 catalog item ids; `offer_quest`
+/// adds how to propose a side quest.
 #[must_use]
-pub fn state_schema_block() -> String {
+pub fn state_schema_block(offer_quest: bool) -> String {
     let ids: Vec<&str> = ITEMS.iter().map(|def| def.id).collect();
-    let lines = [
+    let mut lines = vec![
         "## ゲーム状態の変動（<state>）".to_owned(),
         "アイテム入手・消費、経験値、お金、クエスト進行があった場合のみ、末尾に <state>...</state> を出力："
             .to_owned(),
@@ -557,6 +582,9 @@ pub fn state_schema_block() -> String {
         "例: <state>{\"stamina_delta\":-2,\"exp_delta\":15,\"money_delta\":20,\"inventory_added\":[{\"id\":\"honey\",\"count\":1}],\"quest\":{\"step_add\":1}}</state>"
             .to_owned(),
     ];
+    if offer_quest {
+        lines.push("- 会話の流れに合えば、新しいサイドクエストを1つ提案できる: {\"dynamic_quest\":{\"type\":\"gather\",\"title\":\"題名\",\"goal\":\"目標\",\"obstacle\":\"障害\",\"cost\":2}}（type: talk/explore/gather/craft/battle/shop/build）".to_owned());
+    }
     lines.join("\n")
 }
 
@@ -685,6 +713,25 @@ mod tests {
         snapshot.settings.state.stage = "stage_02_001_01".to_owned();
         snapshot.game.sailed = true;
         snapshot
+    }
+
+    #[test]
+    fn quest_offer_hint_shows_only_after_the_chain_with_an_empty_side_slot() {
+        let prompt = |quests: QuestState| {
+            let mut stores = snapshot();
+            stores.quests = quests;
+            compile_system_prompt(&PromptContext::from_snapshot(&stores, "hi"))
+        };
+        let done = QuestState {
+            chain_no: 25,
+            ..QuestState::default()
+        };
+        let offered = "\"dynamic_quest\":{\"type\"";
+        assert!(!prompt(QuestState::default()).contains(offered));
+        assert!(prompt(done.clone()).contains(offered));
+        let mut busy = done;
+        busy.start_side(0);
+        assert!(!prompt(busy).contains(offered));
     }
 
     #[test]

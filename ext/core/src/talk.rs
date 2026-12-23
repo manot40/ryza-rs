@@ -39,7 +39,7 @@ use crate::audio::decoder::decode_bytes;
 use crate::audio::mixer::{Clip, PlaybackFx, VoiceSink, mixer_control};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
-    publish_derived, snapshot_all, store,
+    publish_derived, snapshot_all, store, sync_quests,
 };
 use crate::state::config::Settings;
 use crate::state::game::GameState;
@@ -258,7 +258,8 @@ pub struct StateOutcome {
 /// to `stores`.
 ///
 /// Game fields go through [`GameState::apply_delta`], `quest` through
-/// [`QuestState::apply_delta`], `stage`/`tod`/`sleep` move the scene clock
+/// [`QuestState::apply_delta`], `dynamic_quest` through
+/// [`QuestState::apply_dynamic`], `stage`/`tod`/`sleep` move the scene clock
 /// in settings (in flow mode `time_advance`/`tod` also advance `game_hour`
 /// and re-anchor the clock), and `nsfw` toggles the alternate texture when
 /// opted in.
@@ -293,6 +294,12 @@ pub fn apply_state_delta(
 
     if let Some(quest) = value.get("quest") {
         stores.quests.apply_delta(quest);
+        outcome.changed.quests = true;
+        outcome.applied.push("quest".to_owned());
+    }
+    if let Some(quest) = delta.dynamic_quest.take()
+        && stores.quests.apply_dynamic(quest)
+    {
         outcome.changed.quests = true;
         outcome.applied.push("quest".to_owned());
     }
@@ -494,7 +501,10 @@ fn live_stores() -> TurnStores {
 /// republishes their snapshots (plus the derived shell/game/config ones).
 /// Every write happens before any signal changes, so a failed write leaves
 /// the UI showing the last persisted state.
-fn commit(stores: TurnStores, changed: Changed) -> Result<(), TalkError> {
+fn commit(mut stores: TurnStores, mut changed: Changed) -> Result<(), TalkError> {
+    let quests_before = stores.quests.clone();
+    sync_quests(&mut stores.quests, &stores.game, &stores.settings);
+    changed.quests |= stores.quests != quests_before;
     let store = store();
     let save =
         |name: &str, ok: bool, write: &dyn Fn() -> Result<(), crate::storage::StorageError>| {
@@ -553,7 +563,7 @@ fn commit(stores: TurnStores, changed: Changed) -> Result<(), TalkError> {
     if changed.settings {
         global::<Settings>().set(settings);
     }
-    if changed.game || changed.settings || changed.nsfw {
+    if changed.game || changed.quests || changed.settings || changed.nsfw {
         publish_derived();
     }
     Ok(())

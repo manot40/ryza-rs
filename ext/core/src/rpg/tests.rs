@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::misc::WELCOME_GROUPS;
-use crate::state::quests::CHAIN;
+use crate::state::quests::{CHAIN, DynamicQuest, SAIL_COST};
 
 /// Two areas: `area_01` (home island) and `area_02` (needs the ship).
 fn world() -> WorldData {
@@ -190,7 +190,7 @@ fn claiming_quest_8_without_the_fare_reports_no_money_and_changes_nothing() {
     stores.quests.chain_no = 8;
     stores.game.money = SAIL_COST - 1;
     let before = stores.clone();
-    assert_eq!(claim_main(&mut stores, 0, 1, &same), Err(RpgError::NoMoney));
+    assert_eq!(claim_main(&mut stores, 1, &same), Err(RpgError::NoMoney));
     assert_eq!(stores, before);
 }
 
@@ -204,13 +204,10 @@ fn world_map_is_empty_without_assets() {
 #[test]
 fn claim_main_requires_the_goal_then_pays_and_advances() {
     let mut stores = stores();
-    assert_eq!(
-        claim_main(&mut stores, 0, 1, &same),
-        Err(RpgError::NotReady)
-    );
+    assert_eq!(claim_main(&mut stores, 1, &same), Err(RpgError::NotReady));
     stores.quests.step = CHAIN[0].need;
     let money = stores.game.money;
-    let claim = claim_main(&mut stores, 0, 1, &same).expect("claim");
+    let claim = claim_main(&mut stores, 1, &same).expect("claim");
     assert_eq!(claim.exp, reward_for(1).exp);
     assert_eq!(stores.game.money, money + i64::from(reward_for(1).money));
     assert_eq!(stores.quests.chain_no, 2);
@@ -225,25 +222,67 @@ fn claiming_quest_8_pays_the_fare_and_sets_sail() {
     stores.quests.chain_no = 8;
     stores.game.money = 150;
     assert_eq!(
-        claim_main(&mut stores, 0, 1, &same),
+        claim_main(&mut stores, 1, &same),
         Err(RpgError::NoMoney),
         "the fare is 200 G"
     );
     stores.game.money = 250;
-    let claim = claim_main(&mut stores, 3, 1, &same).expect("sail");
+    let claim = claim_main(&mut stores, 1, &same).expect("sail");
     assert!(claim.sailed);
     assert!(stores.game.sailed);
     assert_eq!(
         stores.game.money,
         250 - SAIL_COST + i64::from(reward_for(8).money)
     );
+    assert_eq!(stores.quests.chain_no, 9);
+}
+
+#[test]
+fn finishing_the_chain_leaves_the_side_slot_empty() {
+    let mut stores = stores();
+    stores.quests.chain_no = 24;
+    stores.quests.step = CHAIN[23].need;
+    claim_main(&mut stores, 1, &same).expect("last quest");
     assert!(stores.quests.chain_complete());
+    assert_eq!(stores.quests.side, None);
+    assert_eq!(claim_main(&mut stores, 1, &same), Err(RpgError::NoQuest));
+}
+
+#[test]
+fn house_quest_costs_gold_and_cheat_waives_it() {
+    let mut stores = stores();
+    stores.quests.chain_no = 20;
+    stores.game.money = 499;
+    assert_eq!(claim_main(&mut stores, 1, &same), Err(RpgError::NoMoney));
+    let reward = i64::from(reward_for(20).money);
+    let mut cheat = stores.clone();
+    cheat.settings.app.cheat = true;
+    claim_main(&mut cheat, 1, &same).expect("cheat claim");
+    assert_eq!(cheat.game.money, 499 + reward);
+    stores.game.money = 500;
+    claim_main(&mut stores, 1, &same).expect("paid claim");
+    assert_eq!(stores.game.money, reward);
+    assert!(stores.quests.milestones.quest20_paid);
+}
+
+#[test]
+fn dynamic_side_quest_shows_its_obstacle_and_claims() {
+    let mut stores = stores();
+    stores.quests.dynamic_side = Some(DynamicQuest {
+        title: "Moonlight Dew".to_owned(),
+        obstacle: "Fog blocks the cliff path".to_owned(),
+        ..DynamicQuest::default()
+    });
+    let side = quest_board(&stores, &same).side.expect("side quest");
+    assert_eq!(side.obstacle, "Fog blocks the cliff path");
     assert_eq!(
-        stores.quests.side,
-        Some((3, 0)),
-        "a side quest starts after the chain"
+        claim_side(&mut stores, 2, 1, &same),
+        Err(RpgError::NotReady)
     );
-    assert_eq!(claim_main(&mut stores, 0, 1, &same), Err(RpgError::NoQuest));
+    stores.quests.dynamic_side.as_mut().expect("quest").complete = true;
+    let claim = claim_side(&mut stores, 2, 1, &same).expect("claimed");
+    assert_eq!(claim.title, "Moonlight Dew");
+    assert_eq!(stores.quests.dynamic_side, None);
 }
 
 #[test]
@@ -279,7 +318,7 @@ fn quest_board_reports_main_side_and_readiness() {
     let side = board.side.expect("side quest");
     assert!(side.ready);
     assert_eq!(side.kind, "side");
-    stores.quests.chain_no = 9;
+    stores.quests.chain_no = 25;
     assert!(quest_board(&stores, &same).chain_complete);
 }
 

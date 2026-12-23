@@ -651,6 +651,25 @@ impl QuestState {
         next >= def.need
     }
 
+    /// Applies a `<state>` `dynamic_quest`: offers it when the side slot is
+    /// empty, or completes the one in progress. Never replaces an active side
+    /// quest. Returns whether anything changed.
+    pub fn apply_dynamic(&mut self, quest: DynamicQuest) -> bool {
+        if let Some(active) = &mut self.dynamic_side {
+            let finished = quest.complete && !active.complete;
+            active.complete |= quest.complete;
+            return finished;
+        }
+        if self.side.is_some() || quest.goal.is_empty() {
+            return false;
+        }
+        self.dynamic_side = Some(DynamicQuest {
+            complete: false,
+            ..quest
+        });
+        true
+    }
+
     /// True when the active side quest reached its `need`.
     #[must_use]
     pub fn side_ready(&self) -> bool {
@@ -722,7 +741,7 @@ fn parse_delta_count(value: &Value) -> Option<u32> {
 /// Which "get a ship" hint a locked area shows: `1` before the ship quests,
 /// `2` while building it (#7), `3` when ready to sail (#8), `0` once unlocked.
 #[must_use]
-pub fn ship_gate_step(quests: &QuestState, game: &GameState, cheat: bool) -> u8 {
+pub fn ship_gate_step(quests: &QuestState, game: &GameState, cheat: bool) -> u32 {
     if game.sailed || cheat {
         return 0;
     }
