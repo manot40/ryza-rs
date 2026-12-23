@@ -123,7 +123,7 @@ test("the guests sheet names its stage and lists or explains today's guests", as
   await closeSheet(app, 'sheet-npc');
 });
 
-test('an open guests sheet asks for the map again when the time of day changes', async () => {
+test('an open guests sheet refreshes its map when the time of day changes', async () => {
   const app = await openHarness('npc-tod');
   await openSheetFromProbe(app, 'probe-open-npc-stage', 'sheet-npc');
   await app.waitUntil(() => shellOf(app).mapQueries > 0, { timeout: 8000 });

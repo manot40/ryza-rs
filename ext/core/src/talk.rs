@@ -20,7 +20,7 @@
 //! [`record_turn`], [`run_reply_speech`]) take plain stores and trait objects so
 //! they are unit-testable without an engine, audio device, or network.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -104,6 +104,9 @@ pub struct TurnStores {
     pub session: SessionState,
     /// Alternate-texture toggle.
     pub nsfw: NsfwState,
+    /// Time of day the turn's prompt showed (not a store, never persisted):
+    /// a reply repeating it is an echo, not a change.
+    pub prompt_tod: Option<TimeOfDay>,
 }
 
 /// Which [`TurnStores`] members an op changed (each is persisted and
@@ -272,7 +275,10 @@ pub fn apply_state_delta(
 ) -> Result<StateOutcome, TalkError> {
     // Re-validate with the same parser that produced the event: the bridge
     // must not trust a payload just because it came through TSX.
-    let delta = StateDelta::parse(raw, world, stores.game.sailed).ok_or(TalkError::InvalidState)?;
+    let mut delta =
+        StateDelta::parse(raw, world, stores.game.sailed).ok_or(TalkError::InvalidState)?;
+    // The clock may have ticked on since the prompt; an echo must not undo it.
+    delta.tod = delta.tod.filter(|tod| Some(*tod) != stores.prompt_tod);
     let value = delta.to_json_value();
     let mut outcome = StateOutcome::default();
     let cheat = stores.settings.app.cheat;
@@ -467,6 +473,10 @@ pub fn record_turn(
 
 // --- Engine-side store plumbing ---------------------------------------------
 
+thread_local! {
+    static PROMPT_TOD: Cell<Option<TimeOfDay>> = const { Cell::new(None) };
+}
+
 /// Copies the turn's stores out of the live signals.
 fn live_stores() -> TurnStores {
     TurnStores {
@@ -476,6 +486,7 @@ fn live_stores() -> TurnStores {
         memory: global::<MemoryState>().with(Clone::clone),
         session: global::<SessionState>().with(Clone::clone),
         nsfw: global::<NsfwState>().with(|nsfw| *nsfw),
+        prompt_tod: PROMPT_TOD.get(),
     }
 }
 
@@ -518,6 +529,7 @@ fn commit(stores: TurnStores, changed: Changed) -> Result<(), TalkError> {
         memory,
         session,
         nsfw,
+        prompt_tod: _,
     } = stores;
     if changed.quests {
         global::<QuestSnapshot>().set(QuestSnapshot::from(&quests));
@@ -1163,6 +1175,7 @@ impl RyzaTalk {
             &emotion,
             &attitude,
         )?;
+        PROMPT_TOD.set(Some(TimeOfDay::parse(&snapshot.settings.state.tod)));
         stop_active_speech();
         Ok(start_turn_inner(request))
     }

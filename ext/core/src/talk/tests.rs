@@ -31,6 +31,7 @@ fn stores_from(snapshot: &SaveSnapshot) -> TurnStores {
         memory: snapshot.memory.clone(),
         session: snapshot.session.clone(),
         nsfw: snapshot.nsfw,
+        prompt_tod: None,
     }
 }
 
@@ -155,6 +156,22 @@ fn a_time_of_day_set_by_the_reply_survives_the_next_clock_tick() {
         apply_state_delta(&mut stores, delta, None, 1_000).expect("applied");
         assert!(!stores.settings.tick_clock(13, 1_000), "{mode} {delta}");
         assert_eq!(stores.settings.state.tod, tod, "{mode} {delta}");
+    }
+}
+
+#[test]
+fn a_reply_repeating_the_prompts_time_of_day_does_not_wind_the_clock_back() {
+    for mode in ["flow", "real"] {
+        let mut stores = stores_from(&ready_snapshot());
+        stores.settings.app.time_mode = mode.to_owned();
+        stores.prompt_tod = Some(TimeOfDay::Aft);
+        // The clock ticked on while the reply was pending.
+        stores.settings.state.tod = "eve".to_owned();
+        stores.settings.state.game_hour = 17.0;
+        stores.settings.state.game_clock_at = 1_000;
+        let before = stores.settings.clone();
+        apply_state_delta(&mut stores, r#"{"tod":"aft"}"#, None, 1_000).expect("applied");
+        assert_eq!(stores.settings, before, "{mode}");
     }
 }
 

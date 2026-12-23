@@ -123,7 +123,7 @@ impl Settings {
         let current = TimeOfDay::parse(&state.tod);
         let hour = match self.app.time_mode.as_str() {
             "manual" => return false,
-            "flow" if state.game_clock_at <= 0 => {
+            "flow" if state.game_clock_at <= 0 || state.game_clock_at > now_ms => {
                 state.game_hour = current.start_hour();
                 state.game_clock_at = now_ms;
                 return false;
@@ -821,5 +821,14 @@ mod tests {
         settings.set_clock_mode("flow", 60.0, 500 * MINUTE);
         assert!(!settings.tick_clock(9, 500 * MINUTE), "starts at noon");
         assert_eq!(settings.state.tod, "aft");
+    }
+
+    #[test]
+    fn a_flow_anchor_from_the_future_restarts_at_the_current_band() {
+        let mut settings = clock("flow", TimeOfDay::Eve);
+        settings.state.game_clock_at = 300 * MINUTE;
+        settings.tick_clock(9, MINUTE);
+        assert!(settings.tick_clock(9, 5 * MINUTE), "17:00 + 4 h is night");
+        assert_eq!(settings.state.tod, "ngt");
     }
 }
