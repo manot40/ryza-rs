@@ -95,14 +95,11 @@ export function AreaBottomSheet(props: {
                     </If>
                   </View>
                   <View class="flex-row items-center justify-between gap-1 px-2.5 py-2">
-                    <Text
-                      class="flex-1 truncate text-left text-xs font-semibold text-card-foreground">
+                    <Text class="flex-1 truncate text-left text-xs font-semibold text-card-foreground">
                       {area().name}
                     </Text>
                     <If when={area().locked}>
-                      <Text class="text-[10px] text-muted-foreground">
-                        {t('worldmapview.area_locked')}
-                      </Text>
+                      <Text class="text-[10px] text-muted-foreground">{t('worldmapview.area_locked')}</Text>
                     </If>
                   </View>
                 </Button>

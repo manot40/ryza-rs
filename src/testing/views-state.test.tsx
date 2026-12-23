@@ -165,8 +165,6 @@ test('world_camera_focus_pan_bounds_locks_fitting_and_tightly_clamps_clipped_fie
 
 test('world_camera_focus_spot_radius_expands_for_wide_stage_clusters', () => {
   expect(focusSpotRadius(0.5, 0.5, [{ u: 0.51, v: 0.5 }])).toBe(0.19);
-  const spreadRadius = focusSpotRadius(0.854, 0.647, [
-    { u: 0.854 - 1.29 * 0.08, v: 0.647 + 0.33 * 0.08 },
-  ]);
+  const spreadRadius = focusSpotRadius(0.854, 0.647, [{ u: 0.854 - 1.29 * 0.08, v: 0.647 + 0.33 * 0.08 }]);
   expect(spreadRadius).toBeGreaterThan(0.22);
 });

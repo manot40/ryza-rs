@@ -98,9 +98,15 @@ test('the world map opens full-screen and enforces the ship gate', async () => {
     await app.press('id:go-world');
     await app.waitFor('id:view-world');
     expect(app.shows('id:view-sheet')).toBe(false);
-    await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:area-area_01') || app.shows('id:world-area-picker'), {
-      timeout: 8000,
-    });
+    await app.waitUntil(
+      () =>
+        app.shows('id:world-unavailable') ||
+        app.shows('id:area-area_01') ||
+        app.shows('id:world-area-picker'),
+      {
+        timeout: 8000,
+      }
+    );
     if (app.shows('id:world-unavailable')) return; // Asset-free run.
     await app.press('id:world-area-picker');
     await app.waitFor('id:area-area_02');
@@ -536,10 +542,9 @@ test('back unwinds area sheet, npc sheet, focused field, and world map in order'
     async (app) => {
       await app.press('id:go-world');
       await app.waitFor('id:view-world');
-      await app.waitUntil(
-        () => app.shows('id:world-unavailable') || app.shows('id:field-field_01_002'),
-        { timeout: 8000 }
-      );
+      await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:field-field_01_002'), {
+        timeout: 8000,
+      });
       if (!app.shows('id:world-unavailable')) {
         await app.press('id:world-area-picker');
         await app.waitFor('id:world-area-sheet');

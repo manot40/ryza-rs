@@ -105,9 +105,7 @@ export function WorldMapScreen() {
     if (centeredOnOpen || width <= 0 || height <= 0) return;
     centeredOnOpen = true;
     const homeArea = info.areas.find((a) => a.id === info.currentArea) ?? info.areas[0];
-    const homeField = homeArea?.fields.find((f) =>
-      f.stages.some((s) => s.id === info.currentStage)
-    );
+    const homeField = homeArea?.fields.find((f) => f.stages.some((s) => s.id === info.currentStage));
     if (!homeField) return;
     const homePose = (zoom: number): MapCameraState => ({
       ...DEFAULT_CAMERA,
@@ -238,9 +236,7 @@ export function WorldMapScreen() {
     const info = map.value();
     const homeArea = info.areas.find((a) => a.current) ?? info.areas[0];
     if (!homeArea) return;
-    const homeField = homeArea.fields.find((f) =>
-      f.stages.some((s) => s.id === info.currentStage)
-    );
+    const homeField = homeArea.fields.find((f) => f.stages.some((s) => s.id === info.currentStage));
     worldAreaSheetOpen.set(false);
     focusedFieldId.set(null);
     selectedAreaId.set(homeArea.id);
@@ -356,214 +352,212 @@ export function WorldMapScreen() {
     <View testID="view-world" class="absolute inset-0">
       <View class="absolute inset-0 bg-background" style={{ opacity: fade }}>
         <WorldMapStage
-        areaId={areaId()}
-        lowRamTextureCap={config().lowRamTextureCap}
-        camera={camera}
-        panLocked={panLocked}
-        zoomLocked={zoomLocked}
-        inputDisabled={diving}
-        onPlateReady={reveal}
-        onResize={(width, height) => {
-          viewport.set({ width, height });
-          if (!untracked(diving)) {
-            const info = untracked(map.value);
-            if (!centeredOnOpen && info.available) {
-              centerOnHomeIfReady(info, width, height);
-              if (centeredOnOpen) return;
+          areaId={areaId()}
+          lowRamTextureCap={config().lowRamTextureCap}
+          camera={camera}
+          panLocked={panLocked}
+          zoomLocked={zoomLocked}
+          inputDisabled={diving}
+          onPlateReady={reveal}
+          onResize={(width, height) => {
+            viewport.set({ width, height });
+            if (!untracked(diving)) {
+              const info = untracked(map.value);
+              if (!centeredOnOpen && info.available) {
+                centerOnHomeIfReady(info, width, height);
+                if (centeredOnOpen) return;
+              }
+              applyClamped(untracked(camera));
             }
-            applyClamped(untracked(camera));
-          }
-        }}
-        onPanDelta={panBy}
-        onZoomDelta={zoomBy}
-        onTapEmpty={() => {
-          if (focusedFieldId() !== null) zoomOut();
-        }}
-      />
+          }}
+          onPanDelta={panBy}
+          onZoomDelta={zoomBy}
+          onTapEmpty={() => {
+            if (focusedFieldId() !== null) zoomOut();
+          }}
+        />
 
-      {/* Pins mount with the reveal, so transparent ones are never focusable. */}
-      <If when={revealed() && map.value().available}>
-        <If
-          when={focusedField()}
-          else={
-            <AreaFieldPins
-              fields={() => currentArea()?.fields ?? []}
-              currentStage={() => map.value().currentStage}
-              camera={camera}
-              viewport={viewport}
-              onSelectField={focusField}
-            />
-          }>
-          {(field) => (
-            <FieldStagePins
-              field={field}
-              camera={camera}
-              viewport={viewport}
-              disabled={diving}
-              onSelectStage={startDiveToStage}
-              onSelectGuest={(stageId, guestId) => {
-                if (!diving()) openNpcSheet(stageId, guestId);
-              }}
-            />
-          )}
+        {/* Pins mount with the reveal, so transparent ones are never focusable. */}
+        <If when={revealed() && map.value().available}>
+          <If
+            when={focusedField()}
+            else={
+              <AreaFieldPins
+                fields={() => currentArea()?.fields ?? []}
+                currentStage={() => map.value().currentStage}
+                camera={camera}
+                viewport={viewport}
+                onSelectField={focusField}
+              />
+            }>
+            {(field) => (
+              <FieldStagePins
+                field={field}
+                camera={camera}
+                viewport={viewport}
+                disabled={diving}
+                onSelectStage={startDiveToStage}
+                onSelectGuest={(stageId, guestId) => {
+                  if (!diving()) openNpcSheet(stageId, guestId);
+                }}
+              />
+            )}
+          </If>
         </If>
-      </If>
 
-      <If when={map.loaded() && !map.value().available}>
+        <If when={map.loaded() && !map.value().available}>
+          <View
+            class="absolute inset-0 items-center justify-center px-6"
+            style={{ pointerEvents: 'box-none' }}>
+            <View class="rounded-xl border border-border bg-popover/90 px-4 py-3">
+              <Text testID="world-unavailable" class="text-sm text-popover-foreground">
+                {t('rpg.world_unavailable')}
+              </Text>
+            </View>
+          </View>
+        </If>
+
+        {/* Top floating bar */}
         <View
-          class="absolute inset-0 items-center justify-center px-6"
+          class={`absolute inset-x-0 top-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.TOP}`}
           style={{ pointerEvents: 'box-none' }}>
-          <View class="rounded-xl border border-border bg-popover/90 px-4 py-3">
-            <Text testID="world-unavailable" class="text-sm text-popover-foreground">
-              {t('rpg.world_unavailable')}
+          <View
+            class="flex-row items-center gap-2 rounded-full border border-border/70 bg-popover/85 py-1 pr-3 pl-1"
+            style={HUD_GLASS}>
+            <Button
+              testID="world-close"
+              size="icon"
+              variant="ghost"
+              disabled={diving()}
+              accessibilityLabel={t('worldview.close_map')}
+              class="size-8 rounded-full"
+              onPress={() => {
+                if (!diving()) closeView();
+              }}>
+              <Icon name="x" size={18} />
+            </Button>
+            <Text class="max-w-[160px] truncate text-sm font-semibold text-popover-foreground">
+              {currentArea()?.name ?? t('drawer.world_map')}
+            </Text>
+          </View>
+
+          <View
+            testID="world-current"
+            class="flex-row items-center gap-1.5 rounded-full border border-border/70 bg-popover/85 px-3 py-1.5"
+            style={HUD_GLASS}>
+            <Icon name="map-pin" size={14} color="gold" />
+            <Text class="max-w-[180px] truncate text-xs font-medium text-popover-foreground">
+              {shell().stageName || shell().stage}
             </Text>
           </View>
         </View>
-      </If>
 
-      {/* Top floating bar */}
-      <View
-        class={`absolute inset-x-0 top-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.TOP}`}
-        style={{ pointerEvents: 'box-none' }}>
-        <View
-          class="flex-row items-center gap-2 rounded-full border border-border/70 bg-popover/85 py-1 pr-3 pl-1"
-          style={HUD_GLASS}>
-          <Button
-            testID="world-close"
-            size="icon"
-            variant="ghost"
-            disabled={diving()}
-            accessibilityLabel={t('worldview.close_map')}
-            class="size-8 rounded-full"
-            onPress={() => {
-              if (!diving()) closeView();
-            }}>
-            <Icon name="x" size={18} />
-          </Button>
-          <Text class="max-w-[160px] truncate text-sm font-semibold text-popover-foreground">
-            {currentArea()?.name ?? t('drawer.world_map')}
-          </Text>
-        </View>
-
-        <View
-          testID="world-current"
-          class="flex-row items-center gap-1.5 rounded-full border border-border/70 bg-popover/85 px-3 py-1.5"
-          style={HUD_GLASS}>
-          <Icon name="map-pin" size={14} color="gold" />
-          <Text class="max-w-[180px] truncate text-xs font-medium text-popover-foreground">
-            {shell().stageName || shell().stage}
-          </Text>
-        </View>
-      </View>
-
-      {/* Desktop zoom buttons tucked above bottom-right (area overview only) */}
-      <If when={platform.os !== 'android' && !zoomLocked()}>
-        <View
-          class="absolute right-3 bottom-20 gap-1.5 rounded-full border border-border/70 bg-popover/85 p-1"
-          style={HUD_GLASS}>
-          <Button
-            testID="world-zoom-in"
-            size="icon"
-            variant="ghost"
-            disabled={diving()}
-            accessibilityLabel={t('worldmapview.zoom_in')}
-            class="size-8 rounded-full"
-            onPress={() => zoomBy(0.35)}>
-            <Icon name="plus" size={16} />
-          </Button>
-          <Button
-            testID="world-zoom-out"
-            size="icon"
-            variant="ghost"
-            disabled={diving()}
-            accessibilityLabel={t('worldmapview.zoom_out')}
-            class="size-8 rounded-full"
-            onPress={() => zoomBy(-0.35)}>
-            <Icon name="minus" size={16} />
-          </Button>
-          <Button
-            testID="world-zoom-reset"
-            size="icon"
-            variant="ghost"
-            disabled={diving()}
-            accessibilityLabel={t('worldmapview.reset_zoom')}
-            class="size-8 rounded-full"
-            onPress={() => {
-              const field = focusedField();
-              if (field) {
-                focusField(field);
-              } else {
-                tween.start(untracked(camera), DEFAULT_CAMERA, ZOOM_OUT_MS);
-              }
-            }}>
-            <Icon name="rotate-ccw" size={15} />
-          </Button>
-        </View>
-      </If>
-
-      {/* Bottom floating bar */}
-      <View
-        class={`absolute inset-x-0 bottom-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.BOTTOM}`}
-        style={{ pointerEvents: 'box-none' }}>
-        <If
-          when={focusedField()}
-          else={
+        {/* Desktop zoom buttons tucked above bottom-right (area overview only) */}
+        <If when={platform.os !== 'android' && !zoomLocked()}>
+          <View
+            class="absolute right-3 bottom-20 gap-1.5 rounded-full border border-border/70 bg-popover/85 p-1"
+            style={HUD_GLASS}>
             <Button
-              testID="world-area-picker"
-              variant="outline"
-              disabled={diving() || !map.value().available}
-              accessibilityLabel={t('worldmapview.select_area')}
-              class="rounded-full border-border/80 bg-popover/90 px-4"
-              style={HUD_GLASS}
-              onPress={() => worldAreaSheetOpen.set(true)}>
-              <Icon name="map" size={16} color="gold" />
-              <Text class="text-sm font-semibold text-popover-foreground">
-                {currentArea()?.name ?? t('worldmapview.select_area')}
-              </Text>
-              <Icon name="chevron-up" size={15} color="muted-foreground" />
-            </Button>
-          }>
-          {(field) => (
-            <Button
-              testID="world-field-back"
-              variant="outline"
+              testID="world-zoom-in"
+              size="icon"
+              variant="ghost"
               disabled={diving()}
-              accessibilityLabel={t('shell.back')}
-              class="rounded-full border-border/80 bg-popover/90 px-4"
-              style={HUD_GLASS}
-              onPress={zoomOut}>
-              <Icon name="arrow-left" size={16} />
-              <Text class="max-w-[180px] truncate text-sm font-semibold text-popover-foreground">
-                {field().name}
-              </Text>
+              accessibilityLabel={t('worldmapview.zoom_in')}
+              class="size-8 rounded-full"
+              onPress={() => zoomBy(0.35)}>
+              <Icon name="plus" size={16} />
             </Button>
-          )}
+            <Button
+              testID="world-zoom-out"
+              size="icon"
+              variant="ghost"
+              disabled={diving()}
+              accessibilityLabel={t('worldmapview.zoom_out')}
+              class="size-8 rounded-full"
+              onPress={() => zoomBy(-0.35)}>
+              <Icon name="minus" size={16} />
+            </Button>
+            <Button
+              testID="world-zoom-reset"
+              size="icon"
+              variant="ghost"
+              disabled={diving()}
+              accessibilityLabel={t('worldmapview.reset_zoom')}
+              class="size-8 rounded-full"
+              onPress={() => {
+                const field = focusedField();
+                if (field) {
+                  focusField(field);
+                } else {
+                  tween.start(untracked(camera), DEFAULT_CAMERA, ZOOM_OUT_MS);
+                }
+              }}>
+              <Icon name="rotate-ccw" size={15} />
+            </Button>
+          </View>
         </If>
 
-        <Button
-          testID="world-recenter"
-          variant="outline"
-          disabled={diving() || !map.value().available}
-          accessibilityLabel={t('worldmapview.recenter')}
-          class="rounded-full border-border/80 bg-popover/90 px-4"
-          style={HUD_GLASS}
-          onPress={recenter}>
-          <Icon name="map-pin" size={15} color="gold" />
-          <Text class="text-sm font-semibold text-popover-foreground">
-            {t('worldmapview.current')}
-          </Text>
-        </Button>
-      </View>
+        {/* Bottom floating bar */}
+        <View
+          class={`absolute inset-x-0 bottom-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.BOTTOM}`}
+          style={{ pointerEvents: 'box-none' }}>
+          <If
+            when={focusedField()}
+            else={
+              <Button
+                testID="world-area-picker"
+                variant="outline"
+                disabled={diving() || !map.value().available}
+                accessibilityLabel={t('worldmapview.select_area')}
+                class="rounded-full border-border/80 bg-popover/90 px-4"
+                style={HUD_GLASS}
+                onPress={() => worldAreaSheetOpen.set(true)}>
+                <Icon name="map" size={16} color="gold" />
+                <Text class="text-sm font-semibold text-popover-foreground">
+                  {currentArea()?.name ?? t('worldmapview.select_area')}
+                </Text>
+                <Icon name="chevron-up" size={15} color="muted-foreground" />
+              </Button>
+            }>
+            {(field) => (
+              <Button
+                testID="world-field-back"
+                variant="outline"
+                disabled={diving()}
+                accessibilityLabel={t('shell.back')}
+                class="rounded-full border-border/80 bg-popover/90 px-4"
+                style={HUD_GLASS}
+                onPress={zoomOut}>
+                <Icon name="arrow-left" size={16} />
+                <Text class="max-w-[180px] truncate text-sm font-semibold text-popover-foreground">
+                  {field().name}
+                </Text>
+              </Button>
+            )}
+          </If>
 
-      <AreaBottomSheet
-        open={worldAreaSheetOpen()}
-        onOpenChange={(open) => {
-          if (!diving()) worldAreaSheetOpen.set(open);
-        }}
-        areas={map.value().areas}
-        currentAreaId={areaId()}
-        onSelectArea={selectArea}
-      />
+          <Button
+            testID="world-recenter"
+            variant="outline"
+            disabled={diving() || !map.value().available}
+            accessibilityLabel={t('worldmapview.recenter')}
+            class="rounded-full border-border/80 bg-popover/90 px-4"
+            style={HUD_GLASS}
+            onPress={recenter}>
+            <Icon name="map-pin" size={15} color="gold" />
+            <Text class="text-sm font-semibold text-popover-foreground">{t('worldmapview.current')}</Text>
+          </Button>
+        </View>
+
+        <AreaBottomSheet
+          open={worldAreaSheetOpen()}
+          onOpenChange={(open) => {
+            if (!diving()) worldAreaSheetOpen.set(open);
+          }}
+          areas={map.value().areas}
+          currentAreaId={areaId()}
+          onSelectArea={selectArea}
+        />
       </View>
     </View>
   );

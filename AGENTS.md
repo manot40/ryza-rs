@@ -34,7 +34,7 @@ is authoritative for planned deviations.
 ## Commands (run at repo root)
 
 ```
-cargo fmt --all
+npm run fmt
 cargo clippy --workspace --all-targets --all-features --locked
 cargo test --workspace --no-fail-fast
 cargo xtask check-nsh

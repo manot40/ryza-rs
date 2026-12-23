@@ -87,13 +87,7 @@ export function uvToScreen(
 }
 
 /** Computes clamped pan + zoom to center normalized point `(u, v)` in the viewport. */
-export function focusTarget(
-  u: number,
-  v: number,
-  focusZoom: number,
-  vw: number,
-  vh: number
-): MapCameraPose {
+export function focusTarget(u: number, v: number, focusZoom: number, vw: number, vh: number): MapCameraPose {
   const { layerW, layerH } = coverSize(vw, vh);
   const zoom = Number.isFinite(focusZoom) ? Math.max(ZOOM_MIN, focusZoom) : ZOOM_MIN;
   if (layerW <= 0 || layerH <= 0) {
@@ -232,12 +226,7 @@ export function createCameraTween(onFrame: (next: MapCameraState) => void): Came
     }
   };
 
-  const start = (
-    from: MapCameraState,
-    to: MapCameraState,
-    durationMs: number,
-    onDone?: () => void
-  ) => {
+  const start = (from: MapCameraState, to: MapCameraState, durationMs: number, onDone?: () => void) => {
     cancel();
     if (durationMs <= 0 || untracked(reduceMotion)) {
       onFrame(to);

@@ -67,8 +67,7 @@ export function AreaFieldPins(props: {
     <View class="absolute inset-0" style={{ pointerEvents: 'box-none' }}>
       <Each of={props.fields()} key={(field) => field.id}>
         {(field) => {
-          const isCurrentField = () =>
-            field().stages.some((stage) => stage.id === props.currentStage());
+          const isCurrentField = () => field().stages.some((stage) => stage.id === props.currentStage());
           const pos = () =>
             uvToScreen(
               field().mapX,
@@ -82,17 +81,11 @@ export function AreaFieldPins(props: {
           const leadGuest = (): GuestInfo | undefined => field().guests[0];
           const renderLabel = () => (
             <View class="max-w-[138px] flex-row items-center gap-1 rounded-full border border-border/70 bg-popover/90 px-2 py-0.5">
-              <Text class="truncate text-[11px] font-semibold text-popover-foreground">
-                {field().name}
-              </Text>
+              <Text class="truncate text-[11px] font-semibold text-popover-foreground">{field().name}</Text>
               <If when={leadGuest()}>
                 {(guest) => (
                   <View class="flex-row items-center gap-0.5">
-                    <PortraitCircle
-                      npcId={guest().id}
-                      sizeClass="size-4"
-                      borderClass="border border-card"
-                    />
+                    <PortraitCircle npcId={guest().id} sizeClass="size-4" borderClass="border border-card" />
                     <If when={guestCount() > 1}>
                       <Text class="text-[10px] font-semibold text-gold">{guestCount()}</Text>
                     </If>
@@ -107,11 +100,7 @@ export function AreaFieldPins(props: {
                 'size-9 items-center justify-center rounded-full border-2 bg-popover/90',
                 isCurrentField() ? 'border-gold' : 'border-foreground/70'
               )}>
-              <Icon
-                name="map-pin"
-                size={18}
-                color={isCurrentField() ? 'gold' : 'foreground'}
-              />
+              <Icon name="map-pin" size={18} color={isCurrentField() ? 'gold' : 'foreground'} />
             </View>
           );
           return (
@@ -129,9 +118,7 @@ export function AreaFieldPins(props: {
                   class="mb-0.5 flex-row items-center gap-1 rounded-full border border-gold bg-popover/95 px-2 py-0.5"
                   style={{ pointerEvents: 'none' }}>
                   <PortraitCircle npcId="ryza" sizeClass="size-5" borderClass="border border-gold" />
-                  <Text class="text-[10px] font-semibold text-gold">
-                    {t('worldmapview.current')}
-                  </Text>
+                  <Text class="text-[10px] font-semibold text-gold">{t('worldmapview.current')}</Text>
                 </View>
               </If>
               <Button
@@ -176,13 +163,7 @@ export function FieldStagePins(props: {
         {(stage) => {
           const pos = () => {
             const uv = stageUv(props.field(), stage());
-            return uvToScreen(
-              uv.u,
-              uv.v,
-              props.camera(),
-              props.viewport().width,
-              props.viewport().height
-            );
+            return uvToScreen(uv.u, uv.v, props.camera(), props.viewport().width, props.viewport().height);
           };
           return (
             <View
@@ -216,9 +197,7 @@ export function FieldStagePins(props: {
                   <View
                     class={cn(
                       'max-w-[152px] flex-row items-center gap-1 rounded-full border px-2 py-0.5',
-                      stage().current
-                        ? 'border-gold bg-popover/95'
-                        : 'border-border/80 bg-popover/90'
+                      stage().current ? 'border-gold bg-popover/95' : 'border-border/80 bg-popover/90'
                     )}>
                     <Text
                       class={cn(
@@ -228,9 +207,7 @@ export function FieldStagePins(props: {
                       {stage().name}
                     </Text>
                     <If when={stage().current}>
-                      <Text class="text-[9px] font-semibold text-gold">
-                        {t('worldview.here')}
-                      </Text>
+                      <Text class="text-[9px] font-semibold text-gold">{t('worldview.here')}</Text>
                     </If>
                   </View>
                 </Button>

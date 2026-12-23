@@ -4,13 +4,7 @@
 // them. Every layer mounts a `TopLayerFx`; only the topmost one renders, inside
 // an `Overlay` that covers its whole root view and passes taps through.
 import { Overlay } from 'nsh';
-import {
-  activeOverlay,
-  activeSheet,
-  activeView,
-  sidebarOpen,
-  worldAreaSheetOpen,
-} from '../../state/views';
+import { activeOverlay, activeSheet, activeView, sidebarOpen, worldAreaSheetOpen } from '../../state/views';
 import { ConfettiCanvas } from '../fx/ConfettiCanvas';
 import { FireCanvas } from '../fx/FireCanvas';
 import { ToastHost } from './ToastHost';
