@@ -68,7 +68,7 @@ comment, never a blanket `#[allow]`.
 Compare against this list before blaming a change. Update it in place (replace superseded counts/status rather than appending phase logs).
 
 - **Verified baseline (Phases 1–4.4b + B-001/B-002 landed):**
-  - `cargo test --workspace --no-fail-fast`: **751 passed** (+14 `#[ignore]` real-`.assets/` tests; 10 `avatar` `.assets/` tests also verified passing).
+  - `cargo test --workspace --no-fail-fast`: **752 passed** (+14 `#[ignore]` real-`.assets/` tests; 10 `avatar` `.assets/` tests also verified passing).
   - `nsh test`: **722 tests — 708 passed, 0 failed, 14 skipped** (TSX suites: `dialogue`, `overlays-sheets`, `settings`, `shell`, `talk-loop`, `turn-events`, `views-state`, `views`).
   - `cargo clippy --workspace --all-targets --all-features --locked`: **0 errors**, ~160 advisory `pedantic` warnings (casts, `missing_errors_doc`, style; `avatar`: 0).
   - `nsh check` / `nsh build`: clean on NSH `0.10.1`.

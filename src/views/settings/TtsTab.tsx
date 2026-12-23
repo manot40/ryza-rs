@@ -12,10 +12,10 @@ import {
 } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
-import { Button, Segmented } from '../../ui';
+import { Button, Segmented, Select } from '../../ui';
 import { Section } from '../ViewPanel';
 import { ApiKeyField, keyDraft } from './ApiKeyField';
-import { TextSetting } from './Field';
+import { SettingsTabLayout, TextSetting } from './Field';
 import { ModelField } from './ModelField';
 import type { SettingsTabProps } from './types';
 
@@ -224,127 +224,129 @@ export function TtsTab(props: SettingsTabProps) {
   );
 
   return (
-    <View testID="settings-tab-panel-tts" class="gap-3">
+    <SettingsTabLayout
+      testID="settings-tab-panel-tts"
+      footer={
+        <>
+          <Button testID="settings-tts-test-voice" variant="outline" disabled={testing()} onPress={testVoice}>
+            <Text class="text-sm">{testing() ? t('settings.testing_voice') : t('settings.test_voice')}</Text>
+          </Button>
+          <Button testID="settings-tts-save" variant="default" onPress={save}>
+            <Text class="text-sm font-medium">{t('settings.save')}</Text>
+          </Button>
+        </>
+      }>
       <Section title={t('settings.tts_section')}>
         <Text class="text-xs text-muted-foreground">{t('settings.tts_provider')}</Text>
-        <Segmented<Provider>
+        <Select
           testID="settings-tts-provider"
-          scrollable
           accessibilityLabel={t('settings.tts_provider')}
           value={provider()}
-          onChange={(value) => provider.set(value)}
-          options={PROVIDERS.map((value) => ({
+          onChange={(value) => {
+            if (value) provider.set(asProvider(value));
+          }}
+          items={PROVIDERS.map((value) => ({
             value,
-            label: t(PROVIDER_LABEL_KEYS[value]),
-            testID: `settings-tts-provider-${value}`,
+            title: t(PROVIDER_LABEL_KEYS[value]),
           }))}
         />
+
+        <If when={provider() === 'openai'}>{openaiFields()}</If>
+        <If when={provider() === 'qwen'}>
+          <View testID="settings-tts-qwen-fields" class="gap-3">
+            <TextSetting
+              testID="settings-qwen-base-url"
+              label={t('settings.tts_qwen_base_url')}
+              placeholder="https://dashscope.aliyuncs.com"
+              draft={fields.qwenBaseUrl}
+            />
+            <ApiKeyField
+              testID="settings-qwen-api-key"
+              label={t('settings.tts_qwen_api_key')}
+              draft={qwenKey}
+            />
+            <TextSetting
+              testID="settings-qwen-model"
+              label={t('settings.tts_qwen_model')}
+              placeholder="qwen3-tts-flash"
+              draft={fields.qwenModel}
+            />
+            <TextSetting
+              testID="settings-qwen-voice"
+              label={t('settings.tts_qwen_voice')}
+              placeholder="Cherry"
+              draft={fields.qwenVoice}
+            />
+            <TextSetting
+              testID="settings-qwen-clone-target"
+              label={t('settings.tts_qwen_clone_target')}
+              placeholder="qwen3-tts-vc-2026-01-22"
+              draft={fields.qwenCloneTarget}
+            />
+          </View>
+        </If>
+        <If when={provider() === 'fish'}>
+          <View testID="settings-tts-fish-fields" class="gap-3">
+            <TextSetting
+              testID="settings-tts-fish-base-url"
+              label={t('settings.tts_fish_base_url')}
+              placeholder="https://api.fish.audio"
+              draft={fields.baseUrl}
+            />
+            <ApiKeyField
+              testID="settings-tts-fish-api-key"
+              label={t('settings.tts_fish_api_key')}
+              draft={key}
+            />
+            <TextSetting
+              testID="settings-fish-model"
+              label={t('settings.tts_fish_model')}
+              placeholder="s2.1-pro-free"
+              draft={fields.fishModel}
+            />
+            <TextSetting
+              testID="settings-fish-voice"
+              label={t('settings.tts_fish_voice')}
+              placeholder="reference_id"
+              draft={fields.fishVoice}
+            />
+          </View>
+        </If>
+        <If when={provider() === 'voicevox'}>
+          <View testID="settings-tts-voicevox-fields" class="gap-3">
+            <TextSetting
+              testID="settings-voicevox-base-url"
+              label={t('settings.tts_voicevox_url')}
+              hint={t('settings.tts_local_engine_hint')}
+              placeholder="http://127.0.0.1:50021/"
+              draft={fields.voicevoxBaseUrl}
+            />
+            <TextSetting
+              testID="settings-voicevox-voice"
+              label={t('settings.tts_voicevox_voice')}
+              placeholder="0"
+              draft={fields.voicevoxVoice}
+            />
+          </View>
+        </If>
+        <If when={provider() === 'aivis'}>
+          <View testID="settings-tts-aivis-fields" class="gap-3">
+            <TextSetting
+              testID="settings-aivis-base-url"
+              label={t('settings.tts_aivis_url')}
+              hint={t('settings.tts_local_engine_hint')}
+              placeholder="http://127.0.0.1:10101/"
+              draft={fields.aivisBaseUrl}
+            />
+            <TextSetting
+              testID="settings-aivis-voice"
+              label={t('settings.tts_aivis_voice')}
+              placeholder="0"
+              draft={fields.aivisVoice}
+            />
+          </View>
+        </If>
       </Section>
-
-      <If when={provider() === 'openai'}>{openaiFields()}</If>
-      <If when={provider() === 'qwen'}>
-        <View testID="settings-tts-qwen-fields" class="gap-3">
-          <TextSetting
-            testID="settings-qwen-base-url"
-            label={t('settings.tts_qwen_base_url')}
-            placeholder="https://dashscope.aliyuncs.com"
-            draft={fields.qwenBaseUrl}
-          />
-          <ApiKeyField
-            testID="settings-qwen-api-key"
-            label={t('settings.tts_qwen_api_key')}
-            draft={qwenKey}
-          />
-          <TextSetting
-            testID="settings-qwen-model"
-            label={t('settings.tts_qwen_model')}
-            placeholder="qwen3-tts-flash"
-            draft={fields.qwenModel}
-          />
-          <TextSetting
-            testID="settings-qwen-voice"
-            label={t('settings.tts_qwen_voice')}
-            placeholder="Cherry"
-            draft={fields.qwenVoice}
-          />
-          <TextSetting
-            testID="settings-qwen-clone-target"
-            label={t('settings.tts_qwen_clone_target')}
-            placeholder="qwen3-tts-vc-2026-01-22"
-            draft={fields.qwenCloneTarget}
-          />
-        </View>
-      </If>
-      <If when={provider() === 'fish'}>
-        <View testID="settings-tts-fish-fields" class="gap-3">
-          <TextSetting
-            testID="settings-tts-fish-base-url"
-            label={t('settings.tts_fish_base_url')}
-            placeholder="https://api.fish.audio"
-            draft={fields.baseUrl}
-          />
-          <ApiKeyField
-            testID="settings-tts-fish-api-key"
-            label={t('settings.tts_fish_api_key')}
-            draft={key}
-          />
-          <TextSetting
-            testID="settings-fish-model"
-            label={t('settings.tts_fish_model')}
-            placeholder="s2.1-pro-free"
-            draft={fields.fishModel}
-          />
-          <TextSetting
-            testID="settings-fish-voice"
-            label={t('settings.tts_fish_voice')}
-            placeholder="reference_id"
-            draft={fields.fishVoice}
-          />
-        </View>
-      </If>
-      <If when={provider() === 'voicevox'}>
-        <View testID="settings-tts-voicevox-fields" class="gap-3">
-          <TextSetting
-            testID="settings-voicevox-base-url"
-            label={t('settings.tts_voicevox_url')}
-            hint={t('settings.tts_local_engine_hint')}
-            placeholder="http://127.0.0.1:50021/"
-            draft={fields.voicevoxBaseUrl}
-          />
-          <TextSetting
-            testID="settings-voicevox-voice"
-            label={t('settings.tts_voicevox_voice')}
-            placeholder="0"
-            draft={fields.voicevoxVoice}
-          />
-        </View>
-      </If>
-      <If when={provider() === 'aivis'}>
-        <View testID="settings-tts-aivis-fields" class="gap-3">
-          <TextSetting
-            testID="settings-aivis-base-url"
-            label={t('settings.tts_aivis_url')}
-            hint={t('settings.tts_local_engine_hint')}
-            placeholder="http://127.0.0.1:10101/"
-            draft={fields.aivisBaseUrl}
-          />
-          <TextSetting
-            testID="settings-aivis-voice"
-            label={t('settings.tts_aivis_voice')}
-            placeholder="0"
-            draft={fields.aivisVoice}
-          />
-        </View>
-      </If>
-
-      <View class="flex-row gap-2">
-        <Button testID="settings-tts-test-voice" variant="outline" disabled={testing()} onPress={testVoice}>
-          <Text class="text-sm">{testing() ? t('settings.testing_voice') : t('settings.test_voice')}</Text>
-        </Button>
-        <Button testID="settings-tts-save" variant="default" onPress={save}>
-          <Text class="text-sm font-medium">{t('settings.save')}</Text>
-        </Button>
-      </View>
-    </View>
+    </SettingsTabLayout>
   );
 }

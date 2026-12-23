@@ -1,12 +1,13 @@
 // Settings tab "Audio": voice-reply master switch and the five 0–100% volume
 // sliders. Changes persist immediately through `RyzaSettings.saveAudio` (which
 // also applies gains to a live mixer).
-import { linkedSignal, Text, View } from 'nsh';
+import { linkedSignal, Text } from 'nsh';
 import { RyzaSettings, type AudioSettingsInput } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
 import { Button, Slider, Switch } from '../../ui';
 import { Section } from '../ViewPanel';
+import { SettingsTabLayout } from './Field';
 import type { SettingsTabProps } from './types';
 
 function percent(volume: number): number {
@@ -46,7 +47,13 @@ export function AudioTab(props: SettingsTabProps) {
   };
 
   return (
-    <View testID="settings-tab-panel-audio" class="gap-3">
+    <SettingsTabLayout
+      testID="settings-tab-panel-audio"
+      footer={
+        <Button testID="settings-audio-save" variant="default" onPress={save}>
+          <Text class="text-sm font-medium">{t('settings.save')}</Text>
+        </Button>
+      }>
       <Section title={t('settings.audio_section')}>
         <Switch
           testID="settings-audio-voice"
@@ -123,9 +130,6 @@ export function AudioTab(props: SettingsTabProps) {
           }}
         />
       </Section>
-      <Button testID="settings-audio-save" variant="default" onPress={save}>
-        <Text class="text-sm font-medium">{t('settings.save')}</Text>
-      </Button>
-    </View>
+    </SettingsTabLayout>
   );
 }

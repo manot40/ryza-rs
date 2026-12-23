@@ -18,6 +18,9 @@ test('choosing a sidebar entry opens its view and closes the sidebar', async () 
   await app.waitFor('id:open-sidebar');
   await app.press('id:open-sidebar');
   await app.waitFor('id:sidebar');
+  expect(app.shows('id:sidebar-avatar')).toBe(true);
+  expect(app.shows('id:sidebar-days')).toBe(true);
+  expect(app.shows('id:sidebar-close')).toBe(false);
   await app.press('id:sidebar-memory');
   await app.waitFor('id:view-memory');
   await app.waitUntil(() => !app.shows('id:sidebar'));

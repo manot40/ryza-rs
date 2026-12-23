@@ -430,25 +430,49 @@ export function WorldMapScreen() {
         <View
           class={`absolute inset-x-0 top-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.TOP}`}
           style={{ pointerEvents: 'box-none' }}>
-          <View
-            class="flex-row items-center gap-2 rounded-full border border-border/70 bg-popover/85 py-1 pr-3 pl-1"
-            style={HUD_GLASS}>
-            <Button
-              testID="world-close"
-              size="icon"
-              variant="ghost"
-              disabled={diving()}
-              accessibilityLabel={t('worldview.close_map')}
-              class="size-8 rounded-full"
-              onPress={() => {
-                if (!diving()) closeView();
-              }}>
-              <Icon name="x" size={18} />
-            </Button>
-            <Text class="max-w-[160px] truncate text-sm font-semibold text-popover-foreground">
-              {currentArea()?.name ?? t('drawer.world_map')}
-            </Text>
-          </View>
+          <If
+            when={focusedField()}
+            else={
+              <View
+                class="flex-row items-center gap-2 rounded-full border border-border/70 bg-popover/85 py-1 pr-3 pl-1"
+                style={HUD_GLASS}>
+                <Button
+                  testID="world-close"
+                  size="icon"
+                  variant="ghost"
+                  disabled={diving()}
+                  accessibilityLabel={t('worldview.close_map')}
+                  class="size-8 rounded-full"
+                  onPress={() => {
+                    if (!diving()) closeView();
+                  }}>
+                  <Icon name="x" size={18} />
+                </Button>
+                <Text class="max-w-[160px] truncate text-sm font-semibold text-popover-foreground">
+                  {currentArea()?.name ?? t('drawer.world_map')}
+                </Text>
+              </View>
+            }>
+            {(field) => (
+              <View
+                class="flex-row items-center gap-2 rounded-full border border-border/70 bg-popover/85 py-1 pr-3 pl-1"
+                style={HUD_GLASS}>
+                <Button
+                  testID="world-field-back"
+                  size="icon"
+                  variant="ghost"
+                  disabled={diving()}
+                  accessibilityLabel={t('shell.back')}
+                  class="size-8 rounded-full"
+                  onPress={zoomOut}>
+                  <Icon name="arrow-left" size={18} />
+                </Button>
+                <Text class="max-w-[180px] truncate text-sm font-semibold text-popover-foreground">
+                  {field().name}
+                </Text>
+              </View>
+            )}
+          </If>
 
           <View
             testID="world-current"
@@ -510,39 +534,21 @@ export function WorldMapScreen() {
         <View
           class={`absolute inset-x-0 bottom-0 flex-row items-center justify-between gap-2 px-3 ${SAFE_OFFSET.BOTTOM}`}
           style={{ pointerEvents: 'box-none' }}>
-          <If
-            when={focusedField()}
-            else={
-              <Button
-                testID="world-area-picker"
-                variant="outline"
-                disabled={diving() || !map.value().available}
-                accessibilityLabel={t('worldmapview.select_area')}
-                class="rounded-full border-border/80 bg-popover/90 px-4"
-                style={HUD_GLASS}
-                onPress={() => worldAreaSheetOpen.set(true)}>
-                <Icon name="map" size={16} color="gold" />
-                <Text class="text-sm font-semibold text-popover-foreground">
-                  {currentArea()?.name ?? t('worldmapview.select_area')}
-                </Text>
-                <Icon name="chevron-up" size={15} color="muted-foreground" />
-              </Button>
-            }>
-            {(field) => (
-              <Button
-                testID="world-field-back"
-                variant="outline"
-                disabled={diving()}
-                accessibilityLabel={t('shell.back')}
-                class="rounded-full border-border/80 bg-popover/90 px-4"
-                style={HUD_GLASS}
-                onPress={zoomOut}>
-                <Icon name="arrow-left" size={16} />
-                <Text class="max-w-[180px] truncate text-sm font-semibold text-popover-foreground">
-                  {field().name}
-                </Text>
-              </Button>
-            )}
+          <If when={!focusedField()} else={<View />}>
+            <Button
+              testID="world-area-picker"
+              variant="outline"
+              disabled={diving() || !map.value().available}
+              accessibilityLabel={t('worldmapview.select_area')}
+              class="rounded-full border-border/80 bg-popover/90 px-4"
+              style={HUD_GLASS}
+              onPress={() => worldAreaSheetOpen.set(true)}>
+              <Icon name="map" size={16} color="gold" />
+              <Text class="text-sm font-semibold text-popover-foreground">
+                {currentArea()?.name ?? t('worldmapview.select_area')}
+              </Text>
+              <Icon name="chevron-up" size={15} color="muted-foreground" />
+            </Button>
           </If>
 
           <Button

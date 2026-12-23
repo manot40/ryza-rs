@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from 'nsh/test';
+import { resolve } from 'path';
 
 type Json = Record<string, any>;
 
@@ -21,12 +22,16 @@ async function readForm(app: App): Promise<Json> {
   return probe(app, 'form:');
 }
 
-async function openSettings(name: string): Promise<App> {
+async function openSettings(
+  name: string,
+  modules?: Record<string, Record<string, {} | null | ((...args: any[]) => unknown)>>
+): Promise<App> {
   const app = await open('./settings-harness.tsx', {
     width: 1200,
     height: 1600,
     platform: 'windows',
     host: { params: { dataDir: `.ryza-data/settings-test/${name}` } },
+    modules,
   });
   await app.waitFor('text:ready:yes', { timeout: 8000 });
   await app.waitFor('id:view-settings', { timeout: 8000 });
@@ -98,7 +103,8 @@ test('llm tab saves connection fields, preserves a stored key and clears it on r
 
   expect(form.translatorReasoning).toBe('low');
   await app.press('id:settings-translator-toggle');
-  await app.press('id:settings-translator-reasoning-medium');
+  await app.press('id:settings-translator-reasoning');
+  await app.press('text:Medium');
   await app.press('id:settings-llm-api-key-clear');
   await app.press('id:settings-llm-save');
   form = await readForm(app);
@@ -127,19 +133,23 @@ test('tts tab offers the unified providers and voice modes without openai-speech
   await app.waitFor('id:settings-tts-reference');
   await app.press('id:settings-tts-mode-preset');
 
-  await app.press('id:settings-tts-provider-qwen');
+  const pickProvider = async (label: string) => {
+    await app.press('id:settings-tts-provider');
+    await app.press(`text:${label}`);
+  };
+  await pickProvider('Qwen');
   await app.waitFor('id:settings-tts-qwen-fields');
   expect(app.shows('id:settings-tts-openai-fields')).toBe(false);
-  await app.press('id:settings-tts-provider-voicevox');
+  await pickProvider('VOICEVOX');
   await app.waitFor('id:settings-tts-voicevox-fields');
-  await app.press('id:settings-tts-provider-aivis');
+  await pickProvider('AivisSpeech');
   await app.waitFor('id:settings-tts-aivis-fields');
-  await app.press('id:settings-tts-provider-fish');
+  await pickProvider('Fish Audio');
   await app.waitFor('id:settings-tts-fish-fields');
-  await app.press('id:settings-tts-provider-openai');
+  await pickProvider('OpenAI-compatible');
   await app.waitFor('id:settings-tts-openai-fields');
 
-  await app.press('id:settings-tts-provider-qwen');
+  await pickProvider('Qwen');
   await app.waitFor('id:settings-tts-qwen-fields');
   await typeInto(app, 'settings-qwen-base-url', 'https://dashscope.example');
   await typeInto(app, 'settings-qwen-api-key', 'sk-qwen-test');
@@ -303,38 +313,58 @@ test('language tab updates all four language selectors, the config signal and th
   expect(form.ttsLang).toBe('zh');
 });
 
-test('data tab exports and imports bundles, shows cache stats and resets all data behind a confirm', async () => {
-  const app = await openSettings('data');
+test('data tab exports and imports bundle files, shows cache stats in KB and resets all data behind a confirm', async () => {
+  const exportPath = resolve('.ryza-data/settings-test/data/exported-bundle.json');
+  const saveCalls: unknown[] = [];
+  const app = await openSettings('data', {
+    'nsh/desktop': {
+      pickSavePath: async (options: unknown) => {
+        saveCalls.push(options);
+        return exportPath;
+      },
+    },
+  });
   await app.press('id:settings-tab-data');
   await app.waitFor('id:settings-tab-panel-data', { timeout: 8000 });
   await app.waitFor('id:settings-data-cache-stats');
-  await app.waitUntil(() => hasText(app, '0 entries'), { timeout: 8000 });
+  await app.waitUntil(() => hasText(app, '0 entries · 0 KB'), { timeout: 8000 });
 
+  // Export uses the desktop save dialog and writes the bundle via Rust (`saveBundleToFile`).
   await app.press('id:settings-data-export');
-  await app.waitUntil(() => (app.value('id:settings-data-export-json') ?? '').length > 0, { timeout: 8000 });
-  const exported = app.value('id:settings-data-export-json') ?? '';
-  const bundle = JSON.parse(exported) as Json;
-  expect(bundle.schema_version).toBe(1);
-  expect(typeof bundle.exportedAt).toBe('number');
-  expect(typeof bundle.current).toBe('object');
-  expect(typeof bundle.current.settings).toBe('object');
-  expect(typeof bundle.current.game).toBe('object');
+  await app.waitFor('id:settings-data-last-file', { timeout: 8000 });
+  expect(saveCalls.length).toBe(1);
+  expect(hasText(app, 'exported-bundle.json')).toBe(true);
 
-  const modified = bundle;
-  modified.current.settings.profile.name = 'Imported Kai';
-  modified.current.session.history = [
-    { id: 'imp-1', role: 'user', content: 'Imported line', at: 1, favorite: false },
-  ];
+  const importedBundle = {
+    schema_version: 1,
+    exportedAt: 1,
+    current: {
+      settings: {
+        profile: { name: 'Imported Kai' },
+      },
+      session: {
+        history: [{ id: 'imp-1', role: 'user', content: 'Imported line', at: 1, favorite: false }],
+      },
+    },
+  };
 
-  await app.clear('id:settings-data-import-json');
-  await app.paste('id:settings-data-import-json', { text: JSON.stringify(modified) });
+  app.onPick(() => [
+    {
+      name: 'backup.json',
+      type: 'application/json',
+      data: new TextEncoder().encode(JSON.stringify(importedBundle)),
+    },
+  ]);
   await app.press('id:settings-data-import');
   await app.waitFor('id:confirm-accept', { timeout: 8000 });
   await app.press('id:confirm-accept');
   await app.waitUntil(() => configOf(app).playerName === 'Imported Kai', { timeout: 8000 });
   await app.waitUntil(() => sessionOf(app).history === 1, { timeout: 8000 });
+  expect(hasText(app, 'backup.json')).toBe(true);
 
   await app.press('id:settings-data-clear-cache');
+  await app.waitFor('id:confirm-accept', { timeout: 8000 });
+  await app.press('id:confirm-accept');
   await app.waitUntil(
     () => hasText(app, 'Cleared 0 cached voice files') || !app.enabled('id:settings-data-clear-cache'),
     { timeout: 8000 }

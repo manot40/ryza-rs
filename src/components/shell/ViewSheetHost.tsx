@@ -29,7 +29,9 @@ export function ViewSheetHost() {
       }}
       side={wide() ? 'right' : 'bottom'}
       accessibilityLabel={label()}
-      popupClass={wide() ? 'w-[420px] max-w-full' : 'h-[60%]'}>
+      popupClass={
+        wide() ? (sheetView() === 'settings' ? 'w-[480px] max-w-full' : 'w-[420px] max-w-full') : 'h-[60%]'
+      }>
       {sheetView() ? renderView(sheetView()!) : null}
       <TopLayerFx layer="view" />
     </Sheet>

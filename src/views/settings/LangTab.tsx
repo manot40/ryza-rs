@@ -2,7 +2,7 @@
 // shipped recorded-voice packs, Ryza replies and TTS speech. Each change
 // persists all four through `RyzaSettings.saveLang`; UI language also switches
 // the active catalog through `setLocale`.
-import { linkedSignal, Text, View } from 'nsh';
+import { linkedSignal, Text } from 'nsh';
 import { RyzaSettings, type LangSettingsInput } from 'core';
 import { setLocale, t } from '../../i18n';
 import {
@@ -20,6 +20,7 @@ import {
 } from '../../components/lang-choices';
 import { toast } from '../../state/toast';
 import { Section } from '../ViewPanel';
+import { SettingsTabLayout } from './Field';
 import type { SettingsTabProps } from './types';
 
 export function LangTab(props: SettingsTabProps) {
@@ -61,7 +62,7 @@ export function LangTab(props: SettingsTabProps) {
   const options = () => langOptions('settings-lang');
 
   return (
-    <View testID="settings-tab-panel-lang" class="gap-3">
+    <SettingsTabLayout testID="settings-tab-panel-lang">
       <Section title={t('settings.lang_section')}>
         <Text class="text-xs text-muted-foreground">{t('settings.lang_hint')}</Text>
         <ChoiceGroup<UiLang>
@@ -98,6 +99,6 @@ export function LangTab(props: SettingsTabProps) {
           }}
         />
       </Section>
-    </View>
+    </SettingsTabLayout>
   );
 }

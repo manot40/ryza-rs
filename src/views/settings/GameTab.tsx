@@ -6,7 +6,7 @@ import { t } from '../../i18n';
 import { toast } from '../../state/toast';
 import { Button, Segmented, Switch, TextField } from '../../ui';
 import { Section } from '../ViewPanel';
-import { Field } from './Field';
+import { Field, SettingsTabLayout, ToggleSetting } from './Field';
 import { parseInteger, parseNumber, type SettingsTabProps } from './types';
 
 type MaxFps = 'auto' | '60' | '120' | 'native';
@@ -74,7 +74,13 @@ export function GameTab(props: SettingsTabProps) {
   };
 
   return (
-    <View testID="settings-tab-panel-game" class="gap-3">
+    <SettingsTabLayout
+      testID="settings-tab-panel-game"
+      footer={
+        <Button testID="settings-game-save" variant="default" onPress={save}>
+          <Text class="text-sm font-medium">{t('settings.save')}</Text>
+        </Button>
+      }>
       <Section title={t('settings.game_profile')}>
         <Field label={t('settings.game_player_name')}>
           <TextField
@@ -97,93 +103,101 @@ export function GameTab(props: SettingsTabProps) {
       </Section>
 
       <Section title={t('settings.game_display')}>
-        <Switch
+        <ToggleSetting
           testID="settings-game-rim"
           label={t('settings.game_rim')}
+          hint={t('settings.game_rim_hint')}
           checked={rim()}
           onChange={(checked) => rim.set(checked)}
         />
-        <Text class="text-xs text-muted-foreground">{t('settings.game_rim_hint')}</Text>
-        <Text class="text-xs font-medium text-foreground">{t('settings.game_max_fps')}</Text>
-        <Segmented<MaxFps>
-          testID="settings-game-max-fps"
-          accessibilityLabel={t('settings.game_max_fps')}
-          value={maxFps()}
-          onChange={(value) => maxFps.set(value)}
-          options={[
-            { value: 'auto', label: t('settings.game_max_fps_auto'), testID: 'settings-game-max-fps-auto' },
-            { value: '60', label: t('settings.game_max_fps_60'), testID: 'settings-game-max-fps-60' },
-            { value: '120', label: t('settings.game_max_fps_120'), testID: 'settings-game-max-fps-120' },
-            {
-              value: 'native',
-              label: t('settings.game_max_fps_native'),
-              testID: 'settings-game-max-fps-native',
-            },
-          ]}
-        />
+        <View class="gap-1">
+          <Text class="text-xs font-medium text-foreground">{t('settings.game_max_fps')}</Text>
+          <Segmented<MaxFps>
+            testID="settings-game-max-fps"
+            accessibilityLabel={t('settings.game_max_fps')}
+            value={maxFps()}
+            onChange={(value) => maxFps.set(value)}
+            options={[
+              { value: 'auto', label: t('settings.game_max_fps_auto'), testID: 'settings-game-max-fps-auto' },
+              { value: '60', label: t('settings.game_max_fps_60'), testID: 'settings-game-max-fps-60' },
+              { value: '120', label: t('settings.game_max_fps_120'), testID: 'settings-game-max-fps-120' },
+              {
+                value: 'native',
+                label: t('settings.game_max_fps_native'),
+                testID: 'settings-game-max-fps-native',
+              },
+            ]}
+          />
+        </View>
         <If when={platform.os === 'android'}>
-          <Switch
+          <ToggleSetting
             testID="settings-game-low-ram-cap"
             label={t('settings.game_low_ram_cap')}
+            hint={t('settings.game_low_ram_cap_hint')}
             checked={lowRamCap()}
             onChange={(checked) => lowRamCap.set(checked)}
           />
-          <Text class="text-xs text-muted-foreground">{t('settings.game_low_ram_cap_hint')}</Text>
         </If>
       </Section>
 
       <Section title={t('settings.game_gameplay')}>
-        <Switch
+        <ToggleSetting
           testID="settings-game-nsfw"
           label={t('settings.game_nsfw')}
+          hint={t('settings.game_nsfw_hint')}
           checked={nsfwEnabled()}
           onChange={(checked) => nsfwEnabled.set(checked)}
         />
-        <Text class="text-xs text-muted-foreground">{t('settings.game_nsfw_hint')}</Text>
-        <Switch
+        <ToggleSetting
           testID="settings-game-cheat"
           label={t('settings.game_cheat')}
+          hint={t('settings.game_cheat_hint')}
           checked={cheat()}
           onChange={(checked) => cheat.set(checked)}
         />
-        <Text class="text-xs text-muted-foreground">{t('settings.game_cheat_hint')}</Text>
-        <Text class="text-xs font-medium text-foreground">{t('settings.game_time_mode')}</Text>
-        <Segmented<TimeMode>
-          testID="settings-game-time-mode"
-          accessibilityLabel={t('settings.game_time_mode')}
-          value={timeMode()}
-          onChange={(value) => timeMode.set(value)}
-          options={[
-            { value: 'real', label: t('settings.game_time_real'), testID: 'settings-game-time-mode-real' },
-            { value: 'flow', label: t('settings.game_time_flow'), testID: 'settings-game-time-mode-flow' },
-            {
-              value: 'manual',
-              label: t('settings.game_time_manual'),
-              testID: 'settings-game-time-mode-manual',
-            },
-          ]}
-        />
-        <Field label={t('settings.game_flow_speed')} hint={t('settings.game_flow_speed_hint')}>
-          <TextField
-            class="w-36"
-            testID="settings-game-flow-speed"
-            value={flowSpeed()}
-            accessibilityLabel={t('settings.game_flow_speed')}
-            onChange={(value) => flowSpeed.set(value)}
+        <View class="gap-1">
+          <Text class="text-xs font-medium text-foreground">{t('settings.game_time_mode')}</Text>
+          <Segmented<TimeMode>
+            testID="settings-game-time-mode"
+            accessibilityLabel={t('settings.game_time_mode')}
+            value={timeMode()}
+            onChange={(value) => timeMode.set(value)}
+            options={[
+              { value: 'real', label: t('settings.game_time_real'), testID: 'settings-game-time-mode-real' },
+              { value: 'flow', label: t('settings.game_time_flow'), testID: 'settings-game-time-mode-flow' },
+              {
+                value: 'manual',
+                label: t('settings.game_time_manual'),
+                testID: 'settings-game-time-mode-manual',
+              },
+            ]}
           />
-        </Field>
-        <Text class="text-xs font-medium text-foreground">{t('settings.game_npc_frequency')}</Text>
-        <Segmented<NpcFrequency>
-          testID="settings-game-npc-frequency"
-          accessibilityLabel={t('settings.game_npc_frequency')}
-          value={npcFrequency()}
-          onChange={(value) => npcFrequency.set(value)}
-          options={[
-            { value: 'low', label: t('settings.game_npc_low'), testID: 'settings-game-npc-low' },
-            { value: 'normal', label: t('settings.game_npc_normal'), testID: 'settings-game-npc-normal' },
-            { value: 'high', label: t('settings.game_npc_high'), testID: 'settings-game-npc-high' },
-          ]}
-        />
+        </View>
+        <If when={timeMode() === 'flow'}>
+          <Field label={t('settings.game_flow_speed')} hint={t('settings.game_flow_speed_hint')}>
+            <TextField
+              class="w-36"
+              testID="settings-game-flow-speed"
+              value={flowSpeed()}
+              accessibilityLabel={t('settings.game_flow_speed')}
+              onChange={(value) => flowSpeed.set(value)}
+            />
+          </Field>
+        </If>
+        <View class="gap-1">
+          <Text class="text-xs font-medium text-foreground">{t('settings.game_npc_frequency')}</Text>
+          <Segmented<NpcFrequency>
+            testID="settings-game-npc-frequency"
+            accessibilityLabel={t('settings.game_npc_frequency')}
+            value={npcFrequency()}
+            onChange={(value) => npcFrequency.set(value)}
+            options={[
+              { value: 'low', label: t('settings.game_npc_low'), testID: 'settings-game-npc-low' },
+              { value: 'normal', label: t('settings.game_npc_normal'), testID: 'settings-game-npc-normal' },
+              { value: 'high', label: t('settings.game_npc_high'), testID: 'settings-game-npc-high' },
+            ]}
+          />
+        </View>
         <Field label={t('settings.game_text_speed')}>
           <TextField
             class="w-36"
@@ -212,10 +226,6 @@ export function GameTab(props: SettingsTabProps) {
           onChange={(checked) => vibration.set(checked)}
         />
       </Section>
-
-      <Button testID="settings-game-save" variant="default" onPress={save}>
-        <Text class="text-sm font-medium">{t('settings.save')}</Text>
-      </Button>
-    </View>
+    </SettingsTabLayout>
   );
 }

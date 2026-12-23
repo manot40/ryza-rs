@@ -75,6 +75,7 @@ export function SettingsView() {
     <ViewPanel
       testID="view-settings"
       title={t('settings.title')}
+      scroll={false}
       beforeContent={
         <Segmented<SettingsTab>
           testID="settings-tabs"
@@ -85,7 +86,7 @@ export function SettingsView() {
           options={SETTINGS}
         />
       }>
-      <View testID="settings-tab-strip" class="gap-2">
+      <View testID="settings-tab-strip" class="min-h-0 flex-1">
         <If when={form() === null}>
           <Text testID="settings-loading" class="p-4 text-center text-sm text-muted-foreground">
             {t('settings.loading')}

@@ -49,7 +49,8 @@ export function AreaBottomSheet(props: {
       onOpenChange={props.onOpenChange}
       side={wide() ? 'right' : 'bottom'}
       title={t('worldmapview.select_area')}
-      popupClass={wide() ? 'w-[400px] max-w-full' : 'max-h-[70%]'}>
+      showClose
+      popupClass={wide() ? 'w-[400px] max-w-full' : 'h-[65%]'}>
       <Scroll class="min-h-0 flex-1">
         <View class="flex-row flex-wrap gap-2.5 pb-2">
           <Each of={props.areas} key={(area) => area.id}>
@@ -63,7 +64,7 @@ export function AreaBottomSheet(props: {
                   variant="ghost"
                   selected={selected()}
                   accessibilityLabel={area().name}
-                  class="h-auto w-[48%] flex-col items-stretch justify-start gap-0 overflow-hidden rounded-xl border border-border bg-card p-0 selected:border-gold"
+                  class="h-auto w-[47%] grow flex-col items-stretch justify-start gap-0 overflow-hidden rounded-xl border border-border bg-card p-0 selected:border-gold"
                   onPress={() => props.onSelectArea(area())}>
                   <View class="relative h-24 w-full overflow-hidden bg-muted">
                     <AreaThumb areaId={area().id} />

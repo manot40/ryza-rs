@@ -1,13 +1,13 @@
 // Settings tab "STT": voice input mode, Whisper-compatible endpoint settings,
 // VAD auto-send, and a live microphone test.
-import { cleanup, linkedSignal, signal, Text, View } from 'nsh';
+import { cleanup, linkedSignal, signal, Text } from 'nsh';
 import { RyzaAudio, RyzaSettings, type SttSettingsInput } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
-import { Button, Segmented, Switch } from '../../ui';
+import { Button, Segmented } from '../../ui';
 import { Section } from '../ViewPanel';
 import { ApiKeyField, keyDraft } from './ApiKeyField';
-import { TextSetting } from './Field';
+import { SettingsTabLayout, TextSetting, ToggleSetting } from './Field';
 import { parseInteger, type SettingsTabProps } from './types';
 
 type SttMode = 'off' | 'on';
@@ -70,7 +70,20 @@ export function SttTab(props: SettingsTabProps) {
   };
 
   return (
-    <View testID="settings-tab-panel-stt" class="gap-3">
+    <SettingsTabLayout
+      testID="settings-tab-panel-stt"
+      footer={
+        <>
+          <Button testID="settings-stt-test-mic" variant="outline" onPress={toggleMic}>
+            <Text class="text-sm">
+              {listening() ? t('settings.stt_stop_mic') : t('settings.stt_test_mic')}
+            </Text>
+          </Button>
+          <Button testID="settings-stt-save" variant="default" onPress={save}>
+            <Text class="text-sm font-medium">{t('settings.save')}</Text>
+          </Button>
+        </>
+      }>
       <Section title={t('settings.stt_section')}>
         <Text class="text-xs text-muted-foreground">{t('settings.stt_hint')}</Text>
         <Text class="text-xs font-medium text-foreground">{t('settings.stt_mode')}</Text>
@@ -97,29 +110,22 @@ export function SttTab(props: SettingsTabProps) {
           placeholder="whisper-1"
           draft={model}
         />
-        <Switch
+        <ToggleSetting
           testID="settings-stt-auto-send"
           label={t('settings.stt_auto_send')}
+          hint={t('settings.stt_auto_send_hint')}
           checked={autoSend()}
           onChange={(checked) => autoSend.set(checked)}
         />
-        <Text class="text-xs text-muted-foreground">{t('settings.stt_auto_send_hint')}</Text>
-        <TextSetting
-          testID="settings-stt-auto-send-delay"
-          label={t('settings.stt_auto_send_delay')}
-          class="w-36"
-          draft={autoSendDelay}
-        />
+        <If when={autoSend()}>
+          <TextSetting
+            testID="settings-stt-auto-send-delay"
+            label={t('settings.stt_auto_send_delay')}
+            class="w-36"
+            draft={autoSendDelay}
+          />
+        </If>
       </Section>
-
-      <View class="flex-row gap-2">
-        <Button testID="settings-stt-test-mic" variant="outline" onPress={toggleMic}>
-          <Text class="text-sm">{listening() ? t('settings.stt_stop_mic') : t('settings.stt_test_mic')}</Text>
-        </Button>
-        <Button testID="settings-stt-save" variant="default" onPress={save}>
-          <Text class="text-sm font-medium">{t('settings.save')}</Text>
-        </Button>
-      </View>
-    </View>
+    </SettingsTabLayout>
   );
 }

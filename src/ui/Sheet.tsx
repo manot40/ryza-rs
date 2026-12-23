@@ -6,6 +6,9 @@ import { Sheet as BaseSheet } from 'nsh/base';
 import { cva, type VariantProps } from '../libs/cva';
 import { cn } from 'cn';
 import { isExtraWide } from '../components/shell/layout';
+import { t } from '../i18n';
+import { Button } from './Button';
+import { Icon } from './Icon';
 
 const sheetPopupVariants = cva('bg-popover', {
   variants: {
@@ -33,11 +36,15 @@ export function Sheet(props: {
   onOpenChange: (open: boolean) => void;
   /** Header title; absent renders no header. */
   title?: string;
+  /** Shows a close icon button next to the header title. */
+  showClose?: boolean;
   /** Screen-reader name when there is no header `title` (defaults to `title`). */
   accessibilityLabel?: string;
   side?: SheetSide;
   /** Extra classes appended to the panel's own. */
   popupClass?: string;
+  /** Classes for the inner content wrapper (default `'gap-2 p-4'`). */
+  contentClass?: string;
   testID?: string;
   children?: JSX.Element;
 }) {
@@ -50,13 +57,25 @@ export function Sheet(props: {
       side={side()}
       closeOnSwipe
       accessibilityLabel={props.accessibilityLabel ?? props.title}
-      backdropClass={cn(!isExtraWide() && 'bg-background/60')}
+      backdropClass={isExtraWide() ? 'bg-background/35' : 'bg-background/60'}
       popupClass={sheetPopupVariants({ side: side(), class: props.popupClass })}>
-      <View testID={props.testID} class="min-h-0 flex-1 gap-2 p-4">
+      <View testID={props.testID} class={cn('min-h-0 flex-1', props.contentClass ?? 'gap-2 p-4')}>
         <If when={title().length > 0}>
-          <Text role="header" class="text-base font-semibold text-popover-foreground">
-            {title()}
-          </Text>
+          <View class="flex-row items-center justify-between gap-2">
+            <Text role="header" class="flex-1 text-base font-semibold text-popover-foreground">
+              {title()}
+            </Text>
+            <If when={props.showClose}>
+              <Button
+                size="icon"
+                variant="ghost"
+                accessibilityLabel={t('shell.close')}
+                class="size-8"
+                onPress={() => props.onOpenChange(false)}>
+                <Icon name="x" size={16} />
+              </Button>
+            </If>
+          </View>
         </If>
         {props.children}
       </View>

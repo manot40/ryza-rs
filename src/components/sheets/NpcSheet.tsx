@@ -11,6 +11,7 @@ import { game, shell } from '../../state/game-loop';
 import { liveQuery } from '../../state/live-query';
 import { toast } from '../../state/toast';
 import { Button, Icon } from '../../ui';
+import { CharaAvatar } from '../CharaAvatar';
 import { EMPTY_MAP } from '../../views/world/WorldMapScreen';
 
 function findStage(
@@ -64,7 +65,7 @@ export function NpcSheet(props: { onClose: () => void }) {
                   activeNpc()?.npcId === guest().id ? 'border-ring bg-muted' : 'border-border'
                 )}>
                 <View class="flex-row items-center gap-2">
-                  <Icon name="users" size={16} color={guest().met ? 'leaf' : 'muted-foreground'} />
+                  <CharaAvatar id={guest().id} size={32} />
                   <Text class="flex-1 text-sm font-semibold text-card-foreground">{guest().name}</Text>
                   <Text class={cn('text-xs', guest().met ? 'text-leaf' : 'text-muted-foreground')}>
                     {guest().met ? t('sheet.met') : t('npcsheet.unmet')}

@@ -4,9 +4,9 @@ import { linkedSignal, signal, Text, View } from 'nsh';
 import { RyzaSettings, type LlmSettingsInput } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
-import { Button, Disclosure, Segmented, Slider, Switch } from '../../ui';
+import { Button, Disclosure, Select, Slider } from '../../ui';
 import { Section } from '../ViewPanel';
-import { Field, TextSetting } from './Field';
+import { Field, SettingsTabLayout, TextSetting, ToggleSetting } from './Field';
 import { LlmConnectionFields, llmDraft } from './LlmConnectionFields';
 import { parseInteger, type SettingsTabProps } from './types';
 
@@ -62,7 +62,13 @@ export function LlmTab(props: SettingsTabProps) {
   };
 
   return (
-    <View testID="settings-tab-panel-llm" class="gap-3">
+    <SettingsTabLayout
+      testID="settings-tab-panel-llm"
+      footer={
+        <Button testID="settings-llm-save" variant="default" onPress={save}>
+          <Text class="text-sm font-medium">{t('settings.save')}</Text>
+        </Button>
+      }>
       <Section title={t('settings.llm_section')}>
         <LlmConnectionFields prefix="settings-llm" draft={main} />
         <Slider
@@ -79,13 +85,13 @@ export function LlmTab(props: SettingsTabProps) {
           <TextSetting
             testID="settings-llm-max-tokens"
             label={t('settings.max_tokens')}
-            class="w-36"
+            class="flex-1"
             draft={maxTokens}
           />
           <TextSetting
             testID="settings-llm-history-turns"
             label={t('settings.history_turns')}
-            class="w-36"
+            class="flex-1"
             draft={historyTurns}
           />
         </View>
@@ -98,62 +104,64 @@ export function LlmTab(props: SettingsTabProps) {
         />
       </Section>
 
-      <Disclosure
-        open={translatorOpen()}
-        onToggle={() => translatorOpen.set(!translatorOpen())}
-        label={t('settings.translator_section')}
-        triggerTestID="settings-translator-toggle"
-        testID="settings-translator-section">
-        <LlmConnectionFields prefix="settings-translator" draft={translator} inherit={main} />
-        <Field label={t('settings.reasoning_effort')} hint={t('settings.reasoning_hint')}>
-          <Segmented<string>
-            testID="settings-translator-reasoning"
-            scrollable
-            accessibilityLabel={t('settings.reasoning_effort')}
-            value={translatorReasoning()}
-            onChange={(value) => translatorReasoning.set(value)}
-            options={REASONING.map((option) => ({
-              value: option.value,
-              label: t(option.key),
-              testID: `settings-translator-reasoning-${option.value}`,
-            }))}
-          />
-        </Field>
-      </Disclosure>
+      <View class="rounded-(--radius) border border-border/60 bg-card/60 p-3">
+        <Disclosure
+          open={translatorOpen()}
+          onToggle={() => translatorOpen.set(!translatorOpen())}
+          label={t('settings.translator_section')}
+          triggerTestID="settings-translator-toggle"
+          testID="settings-translator-section">
+          <View class="gap-3 pt-2">
+            <LlmConnectionFields prefix="settings-translator" draft={translator} inherit={main} />
+            <Field label={t('settings.reasoning_effort')} hint={t('settings.reasoning_hint')}>
+              <Select
+                testID="settings-translator-reasoning"
+                accessibilityLabel={t('settings.reasoning_effort')}
+                value={translatorReasoning()}
+                onChange={(value) => {
+                  if (value) translatorReasoning.set(value);
+                }}
+                items={REASONING.map((option) => ({
+                  value: option.value,
+                  title: t(option.key),
+                }))}
+              />
+            </Field>
+          </View>
+        </Disclosure>
+      </View>
 
       <Section title={t('settings.memory_section')}>
-        <Switch
+        <ToggleSetting
           testID="settings-memory-enabled"
           label={t('settings.memory_enabled')}
+          hint={t('settings.memory_enabled_hint')}
           checked={memoryEnabled()}
           onChange={(checked) => memoryEnabled.set(checked)}
         />
-        <Text class="text-xs text-muted-foreground">{t('settings.memory_enabled_hint')}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <TextSetting
-            testID="settings-memory-turns"
-            label={t('settings.memory_turns')}
-            class="w-28"
-            draft={memoryTurns}
-          />
-          <TextSetting
-            testID="settings-memory-session-cap"
-            label={t('settings.memory_session_cap')}
-            class="w-28"
-            draft={memorySessionCap}
-          />
-          <TextSetting
-            testID="settings-memory-summary-cap"
-            label={t('settings.memory_summary_cap')}
-            class="w-28"
-            draft={memorySummaryCap}
-          />
-        </View>
+        <If when={memoryEnabled()}>
+          <View class="flex-row gap-2">
+            <TextSetting
+              testID="settings-memory-turns"
+              label={t('settings.memory_turns')}
+              class="flex-1"
+              draft={memoryTurns}
+            />
+            <TextSetting
+              testID="settings-memory-session-cap"
+              label={t('settings.memory_session_cap')}
+              class="flex-1"
+              draft={memorySessionCap}
+            />
+            <TextSetting
+              testID="settings-memory-summary-cap"
+              label={t('settings.memory_summary_cap')}
+              class="flex-1"
+              draft={memorySummaryCap}
+            />
+          </View>
+        </If>
       </Section>
-
-      <Button testID="settings-llm-save" variant="default" onPress={save}>
-        <Text class="text-sm font-medium">{t('settings.save')}</Text>
-      </Button>
-    </View>
+    </SettingsTabLayout>
   );
 }

@@ -127,6 +127,9 @@ test('focusing a field shows stage pins and travelling is free', async () => {
     if (app.shows('id:world-unavailable')) return; // Asset-free run: no world index to travel through.
     await pressPin(app, 'id:field-field_01_002');
     await app.waitFor('id:world-field-back');
+    expect(app.shows('id:world-close')).toBe(false);
+    expect(app.shows('id:world-area-picker')).toBe(false);
+    expect(app.layout('id:world-field-back')!.y).toBeLessThan(app.layout('id:world-recenter')!.y);
     await app.waitFor('id:stage-stage_01_002_01');
     await app.press('id:stage-stage_01_002_01');
     await app.waitUntil(() => probe(app).stage === 'stage_01_002_01', { timeout: 8000 });

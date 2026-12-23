@@ -12,6 +12,7 @@ import { confirmDialog } from '../../state/confirm';
 import { chatLogOpen } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, Icon, Markdown, PANEL_RISE, Segmented, TextField } from '../../ui';
+import { CharaAvatar } from '../CharaAvatar';
 import { VoiceButton } from './VoiceButton';
 import { SAFE_OFFSET } from '../shell/hud';
 
@@ -32,18 +33,18 @@ function formatTime(atMs: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-const UserResponse = (props: HistoryEntrySnapshot) => (
-  <View testID={`chat-log-row-${props.id}`} class="flex self-end items-end gap-2 px-1 py-1.5">
-    <View class="flex-row items-center gap-1">
-      <Text class="text-[10px] text-muted-foreground">{formatTime(props.atMs)}</Text>
+function UserResponse(props: { row: Accessor<HistoryEntrySnapshot> }) {
+  return (
+    <View testID={`chat-log-row-${props.row().id}`} class="w-full items-end gap-1 px-1 py-1.5">
+      <View
+        testID={`chat-log-bubble-${props.row().id}`}
+        class="max-w-[85%] rounded-2xl rounded-br-sm bg-gold px-3 py-1.5">
+        <Text class="text-[11px] font-medium text-primary-foreground">{props.row().text}</Text>
+      </View>
+      <Text class="text-[10px] text-muted-foreground">{formatTime(props.row().atMs)}</Text>
     </View>
-    <View
-      testID={`chat-log-bubble-${props.id}`}
-      class="max-w-[80%] rounded-2xl rounded-br-sm bg-gold px-3 py-1.5">
-      <Text class="text-[11px] font-medium text-primary-foreground">{props.text}</Text>
-    </View>
-  </View>
-);
+  );
+}
 
 function ChatLogRow(props: ChatLogRowProps) {
   const mine = computed(() => props.row().role === 'user');
@@ -59,69 +60,72 @@ function ChatLogRow(props: ChatLogRowProps) {
   };
 
   return (
-    <If when={!mine()} else={() => UserResponse(props.row())}>
-      <View
-        testID={`chat-log-row-${props.row().id}`}
-        class="gap-1.5 rounded-xl border border-white/10 bg-white/5 p-2.5 my-2.5">
-        <View class="flex-row items-center gap-1.5">
-          <Text class="flex-1 text-[11px] font-semibold text-gold">{t('talk.ryza_name')}</Text>
-          <Text class="text-[10px] text-muted-foreground">{formatTime(props.row().atMs)}</Text>
-          <If when={props.canRewind()}>
+    <If when={!mine()} else={<UserResponse row={props.row} />}>
+      <View class="py-1.5">
+        <View
+          testID={`chat-log-row-${props.row().id}`}
+          class="gap-1.5 rounded-xl border border-white/10 bg-white/5 p-2.5">
+          <View class="flex-row items-center gap-2">
+            <CharaAvatar id="ryza" size={28} testID={`chat-log-avatar-${props.row().id}`} />
+            <Text class="flex-1 text-xs font-semibold text-gold">{t('talk.ryza_name')}</Text>
+            <Text class="text-[10px] text-muted-foreground">{formatTime(props.row().atMs)}</Text>
+            <If when={props.canRewind()}>
+              <Button
+                testID={`chat-log-rewind-${props.row().id}`}
+                size="sm"
+                variant="ghost"
+                accessibilityLabel={t('talk.rewind')}
+                onPress={() => props.onRewind(props.row().id)}>
+                <Icon name="rotate-ccw" size={12} color="muted-foreground" />
+              </Button>
+            </If>
+            <VoiceButton
+              testID={`chat-log-replay-${props.row().id}`}
+              entryId={props.row().id}
+              hasVoice={props.row().hasVoice}
+              size="sm"
+              iconSize={12}
+              color="muted-foreground"
+            />
             <Button
-              testID={`chat-log-rewind-${props.row().id}`}
+              testID={`chat-log-favorite-${props.row().id}`}
               size="sm"
               variant="ghost"
-              accessibilityLabel={t('talk.rewind')}
-              onPress={() => props.onRewind(props.row().id)}>
-              <Icon name="rotate-ccw" size={12} color="muted-foreground" />
+              selected={props.row().favorite}
+              accessibilityLabel={
+                props.row().favorite ? t('talk.remove_favorite') : t('historyview.add_to_favorites')
+              }
+              onPress={() => onFavorite(props.row().id)}>
+              <Icon name="star" size={12} color={props.row().favorite ? 'gold' : 'muted-foreground'} />
             </Button>
+          </View>
+          <If when={thinking().length > 0}>
+            <Button
+              testID={`chat-log-thought-${props.row().id}`}
+              size="sm"
+              variant="ghost"
+              selected={thoughtOpen()}
+              class="self-start"
+              accessibilityLabel={thoughtOpen() ? t('talk.hide_reasoning') : t('talk.show_reasoning')}
+              onPress={() => props.onToggleThought(props.row().id)}>
+              <Icon name="brain" size={12} color={thoughtOpen() ? 'gold' : 'muted-foreground'} />
+              <Text class="text-[10px]">{t('talk.thought')}</Text>
+            </Button>
+            <If when={thoughtOpen()}>
+              <Scroll
+                testID={`chat-log-thought-scroll-${props.row().id}`}
+                class="max-h-40 rounded-lg border border-white/10 bg-black/50"
+                contentClass="px-2 py-1.5">
+                <Text
+                  testID={`chat-log-thought-text-${props.row().id}`}
+                  class="text-[10px] italic text-slate-300">
+                  {thinking()}
+                </Text>
+              </Scroll>
+            </If>
           </If>
-          <VoiceButton
-            testID={`chat-log-replay-${props.row().id}`}
-            entryId={props.row().id}
-            hasVoice={props.row().hasVoice}
-            size="sm"
-            iconSize={12}
-            color="muted-foreground"
-          />
-          <Button
-            testID={`chat-log-favorite-${props.row().id}`}
-            size="sm"
-            variant="ghost"
-            selected={props.row().favorite}
-            accessibilityLabel={
-              props.row().favorite ? t('talk.remove_favorite') : t('historyview.add_to_favorites')
-            }
-            onPress={() => onFavorite(props.row().id)}>
-            <Icon name="star" size={12} color={props.row().favorite ? 'gold' : 'muted-foreground'} />
-          </Button>
+          <Markdown testID={`chat-log-text-${props.row().id}`} markdown={props.row().text} />
         </View>
-        <If when={thinking().length > 0}>
-          <Button
-            testID={`chat-log-thought-${props.row().id}`}
-            size="sm"
-            variant="ghost"
-            selected={thoughtOpen()}
-            class="self-start"
-            accessibilityLabel={thoughtOpen() ? t('talk.hide_reasoning') : t('talk.show_reasoning')}
-            onPress={() => props.onToggleThought(props.row().id)}>
-            <Icon name="brain" size={12} color={thoughtOpen() ? 'gold' : 'muted-foreground'} />
-            <Text class="text-[10px]">{t('talk.thought')}</Text>
-          </Button>
-          <If when={thoughtOpen()}>
-            <Scroll
-              testID={`chat-log-thought-scroll-${props.row().id}`}
-              class="max-h-40 rounded-lg border border-white/10 bg-black/50"
-              contentClass="px-2 py-1.5">
-              <Text
-                testID={`chat-log-thought-text-${props.row().id}`}
-                class="text-[10px] italic text-slate-300">
-                {thinking()}
-              </Text>
-            </Scroll>
-          </If>
-        </If>
-        <Markdown testID={`chat-log-text-${props.row().id}`} markdown={props.row().text} />
       </View>
     </If>
   );
@@ -235,12 +239,26 @@ export function ChatLog(props: ChatLogProps) {
           </Button>
         </View>
         <View class="gap-2 mb-3">
-          <TextField
-            testID="chat-log-search"
-            value={query()}
-            placeholder={t('rpg.search_history')}
-            onChange={(value) => query.set(value)}
-          />
+          <View class="flex-row items-center gap-1.5">
+            <TextField
+              testID="chat-log-search"
+              class="flex-1"
+              value={query()}
+              placeholder={t('rpg.search_history')}
+              onChange={(value) => query.set(value)}
+            />
+            <If when={query().length > 0}>
+              <Button
+                testID="chat-log-search-clear"
+                size="icon"
+                variant="ghost"
+                accessibilityLabel={t('shell.close')}
+                class="size-9"
+                onPress={() => query.set('')}>
+                <Icon name="x" size={14} color="muted-foreground" />
+              </Button>
+            </If>
+          </View>
           <Segmented
             testID="chat-log-filter"
             accessibilityLabel={t('rpg.history_filter')}
