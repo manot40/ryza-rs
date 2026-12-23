@@ -63,6 +63,7 @@ export function WorldMapScreen() {
     () => [
       shell().stage,
       shell().day,
+      shell().tod,
       shell().lang,
       game().sailed,
       game().metCharas.length,

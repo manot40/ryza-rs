@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use shared::TimeOfDay;
 
 /// One stage within a field.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,9 +288,10 @@ impl WorldData {
         !sailed && area_id != "area_01"
     }
 
-    /// Deterministic NPC -> stage map for `day`.
+    /// Deterministic NPC -> stage map for `day` and `tod`: homes last the whole
+    /// day, drift and companions are rolled again in each time band.
     #[must_use]
-    pub fn placement(&self, day: u32) -> BTreeMap<String, String> {
+    pub fn placement(&self, day: u32, tod: TimeOfDay) -> BTreeMap<String, String> {
         let mut ordered: Vec<&NpcDef> = self.npcs.npcs.iter().collect();
         ordered.sort_by_key(|npc| npc.resolve_order);
         let mut locations: BTreeMap<String, String> = BTreeMap::new();
@@ -303,18 +305,19 @@ impl WorldData {
                 continue;
             };
             let home = self.stage_from_base(base, &npc.id, day);
-            if let Some(stage_id) = self.drift(home.as_deref(), &npc.drift, &npc.id, day) {
+            if let Some(stage_id) = self.drift(home.as_deref(), &npc.drift, &npc.id, day, tod) {
                 locations.insert(npc.id.clone(), stage_id);
             }
         }
 
+        let band = tod.code();
         for npc in &ordered {
             let order = npc.resolve_order;
             let Some(leader_stage) = locations.get(&npc.id).cloned() else {
                 continue;
             };
             for companion in &npc.companions {
-                let roll = hash_seed(&format!("comp|{}|{}|{day}", npc.id, companion.id));
+                let roll = hash_seed(&format!("comp|{}|{}|{day}|{band}", npc.id, companion.id));
                 let other_order = ordered
                     .iter()
                     .find(|other| other.id == companion.id)
@@ -327,10 +330,10 @@ impl WorldData {
         locations
     }
 
-    /// NPCs present at `stage_id` on `day`, sorted by name.
+    /// NPCs present at `stage_id` on `day` at `tod`, sorted by name.
     #[must_use]
-    pub fn npcs_at(&self, stage_id: &str, day: u32) -> Vec<NpcPresence> {
-        let locations = self.placement(day);
+    pub fn npcs_at(&self, stage_id: &str, day: u32, tod: TimeOfDay) -> Vec<NpcPresence> {
+        let locations = self.placement(day, tod);
         let mut out: Vec<NpcPresence> = locations
             .iter()
             .filter(|(_, stage)| stage.as_str() == stage_id)
@@ -382,10 +385,12 @@ impl WorldData {
         drift: &NpcMove,
         npc_id: &str,
         day: u32,
+        tod: TimeOfDay,
     ) -> Option<String> {
         let home_id = home_id?;
         let home = self.find(home_id)?;
-        let mut roll = hash_seed(&format!("move|{npc_id}|{day}"));
+        let band = tod.code();
+        let mut roll = hash_seed(&format!("move|{npc_id}|{day}|{band}"));
 
         if roll < drift.area {
             let others: Vec<StageLocation> = self
@@ -393,7 +398,7 @@ impl WorldData {
                 .into_iter()
                 .filter(|loc| loc.area_id != home.area_id)
                 .collect();
-            return pick(&others, &format!("area|{npc_id}|{day}")).map_or_else(
+            return pick(&others, &format!("area|{npc_id}|{day}|{band}")).map_or_else(
                 || Some(home_id.to_owned()),
                 |loc| Some(loc.stage_id.clone()),
             );
@@ -405,7 +410,7 @@ impl WorldData {
                 .into_iter()
                 .filter(|loc| loc.area_id == home.area_id && loc.field_id != home.field_id)
                 .collect();
-            return pick(&others, &format!("field|{npc_id}|{day}")).map_or_else(
+            return pick(&others, &format!("field|{npc_id}|{day}|{band}")).map_or_else(
                 || Some(home_id.to_owned()),
                 |loc| Some(loc.stage_id.clone()),
             );
@@ -417,7 +422,7 @@ impl WorldData {
                 .into_iter()
                 .filter(|stage| stage.id != home_id)
                 .collect();
-            return pick(&others, &format!("stage|{npc_id}|{day}"))
+            return pick(&others, &format!("stage|{npc_id}|{day}|{band}"))
                 .map_or_else(|| Some(home_id.to_owned()), |stage| Some(stage.id.clone()));
         }
         Some(home_id.to_owned())
@@ -540,7 +545,7 @@ mod tests {
     #[test]
     fn placement_without_drift_keeps_npcs_home() {
         let world = fixture();
-        let locations = world.placement(1);
+        let locations = world.placement(1, TimeOfDay::Mor);
         assert_eq!(
             locations.get("npc_ryza").map(String::as_str),
             Some("stage_01_001_04")
@@ -554,13 +559,16 @@ mod tests {
     #[test]
     fn placement_is_deterministic_across_calls() {
         let world = fixture();
-        assert_eq!(world.placement(7), world.placement(7));
+        assert_eq!(
+            world.placement(7, TimeOfDay::Mor),
+            world.placement(7, TimeOfDay::Mor)
+        );
     }
 
     #[test]
     fn npcs_at_lists_only_guests_of_that_stage() {
         let world = fixture();
-        let here = world.npcs_at("stage_01_001_04", 1);
+        let here = world.npcs_at("stage_01_001_04", 1, TimeOfDay::Mor);
         assert_eq!(here.len(), 1);
         assert_eq!(here[0].id, "npc_ryza");
     }
@@ -595,5 +603,53 @@ mod tests {
         let b = hash_seed("home|npc_ryza|1");
         assert_eq!(a, b);
         assert!((0.0..100.0).contains(&a));
+    }
+
+    /// `npc_roam` always drifts from home, to any of six other stages.
+    fn roaming_fixture() -> WorldData {
+        let hierarchy = r#"{"areas":[{"id":"area_01","name":"A","fields":[
+            {"id":"field_01_001","name":"F1","stages":[
+                {"id":"stage_01_001_01","name":"a"},{"id":"stage_01_001_02","name":"b"},
+                {"id":"stage_01_001_04","name":"c"}]},
+            {"id":"field_01_002","name":"F2","stages":[
+                {"id":"stage_01_002_01","name":"d"},{"id":"stage_01_002_02","name":"e"}]}]},
+            {"id":"area_02","name":"B","fields":[
+            {"id":"field_02_001","name":"F3","stages":[
+                {"id":"stage_02_001_01","name":"f"},{"id":"stage_02_001_02","name":"g"}]}]}]}"#;
+        let placement = r#"{"npcs":[
+            {"id":"npc_ryza","name":"Ryza","resolveOrder":1,
+             "bases":[{"stageId":"stage_01_001_04","pct":100}],
+             "companions":[],"move":{"area":0,"field":0,"stage":0}},
+            {"id":"npc_roam","name":"Roam","resolveOrder":2,
+             "bases":[{"stageId":"stage_01_001_01","pct":100}],
+             "companions":[],"move":{"area":40,"field":30,"stage":30}}]}"#;
+        WorldData::from_json(hierarchy, placement).expect("fixture parses")
+    }
+
+    #[test]
+    fn placement_keeps_zero_drift_npcs_home_in_every_time_band() {
+        let world = roaming_fixture();
+        for tod in TimeOfDay::ALL {
+            assert_eq!(
+                world.placement(3, tod).get("npc_ryza").map(String::as_str),
+                Some("stage_01_001_04"),
+                "{tod}"
+            );
+        }
+    }
+
+    #[test]
+    fn placement_moves_roaming_npcs_between_time_bands_of_one_day() {
+        let world = roaming_fixture();
+        let stages: std::collections::BTreeSet<_> = TimeOfDay::ALL
+            .into_iter()
+            .filter_map(|tod| world.placement(3, tod).remove("npc_roam"))
+            .collect();
+        assert!(stages.len() > 1, "stayed at {stages:?} all day");
+        assert_eq!(
+            world.placement(3, TimeOfDay::Eve),
+            world.placement(3, TimeOfDay::Eve),
+            "same (day, tod) never reshuffles"
+        );
     }
 }

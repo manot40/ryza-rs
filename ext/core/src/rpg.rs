@@ -34,6 +34,7 @@ use crate::SaveSnapshot;
 use crate::audio::mixer::{VoiceSink, mixer_control};
 use crate::audio::scene::sfx_asset_path;
 use crate::nsh_exports::{ensure_initialized, localize_canonical, now_ms, snapshot_all, transact};
+use crate::state::config::Settings;
 use crate::state::game::{BagOwner, GameState, item_def};
 use crate::state::memory::{CardLayer, MemoryCard};
 use crate::state::misc::{
@@ -589,7 +590,7 @@ fn dedup_sorted_guests(iter: impl IntoIterator<Item = GuestInfo>) -> Vec<GuestIn
     out
 }
 
-/// The world map for `stores` (guests placed for the current day).
+/// The world map for `stores` (guests placed for the current day and time of day).
 #[must_use]
 pub fn world_map(
     world: Option<&WorldData>,
@@ -611,7 +612,7 @@ pub fn world_map(
         return info;
     };
     info.current_area = world.area_of(&settings.state.stage).unwrap_or_default();
-    let placement = world.placement(settings.state.day);
+    let placement = world.placement(settings.state.day, TimeOfDay::parse(&settings.state.tod));
     let mut guests_by_stage: BTreeMap<&str, Vec<GuestInfo>> = BTreeMap::new();
     for (npc_id, stage_id) in &placement {
         guests_by_stage
@@ -688,6 +689,31 @@ pub fn world_map(
     info
 }
 
+/// Meets whoever is at the current stage now, with a diary line for new faces;
+/// call after the stage, day or time of day changed. Returns the new names.
+pub(crate) fn meet_guests(
+    settings: &Settings,
+    game: &mut GameState,
+    world: Option<&WorldData>,
+    at_ms: i64,
+) -> Vec<String> {
+    let Some(world) = world else {
+        return Vec::new();
+    };
+    let state = &settings.state;
+    let guests: Vec<(String, String)> = world
+        .npcs_at(&state.stage, state.day, TimeOfDay::parse(&state.tod))
+        .into_iter()
+        .map(|npc| (npc.id, npc.name))
+        .collect();
+    let met = game.meet_charas(&guests);
+    if !met.is_empty() {
+        // Same diary line as legacy `gotoStage`.
+        game.remember(&format!("{} と出会った。", met.join("、")), at_ms);
+    }
+    met
+}
+
 /// Travels to `stage_id`: validates it against the world index (any
 /// non-empty id passes without one), checks the Quest #8 sailing gate,
 /// moves the scene for free, meets today's guests there, advances `explore`
@@ -718,22 +744,11 @@ pub fn travel(
         return Err(RpgError::SameStage);
     }
     stage_id.clone_into(&mut stores.settings.state.stage);
-    let mut met = Vec::new();
-    let mut stage_name = stage_id.to_owned();
-    if let Some(world) = world {
-        stage_name = stage_display(world, stage_id, localize);
-        let guests: Vec<(String, String)> = world
-            .npcs_at(stage_id, stores.settings.state.day)
-            .into_iter()
-            .map(|npc| (npc.id, npc.name))
-            .collect();
-        met = stores.game.meet_charas(&guests);
-        if !met.is_empty() {
-            // Same diary line as legacy `gotoStage`.
-            let line = format!("{} と出会った。", met.join("、"));
-            stores.game.remember(&line, at_ms);
-        }
-    }
+    let stage_name = world.map_or_else(
+        || stage_id.to_owned(),
+        |world| stage_display(world, stage_id, localize),
+    );
+    let met = meet_guests(&stores.settings, &mut stores.game, world, at_ms);
     let main_ready = stores.quests.progress_event("explore");
     let side_ready = stores.quests.progress_side("explore");
     stores.welcome.mark_milestone("map");
@@ -754,9 +769,7 @@ pub fn sleep_home(stores: &mut SaveSnapshot, at_ms: i64) -> SleepResult {
     stores.game.refill();
     let state = &mut stores.settings.state;
     state.day = state.day.saturating_add(1);
-    TimeOfDay::Mor.code().clone_into(&mut state.tod);
-    state.game_hour = TimeOfDay::Mor.start_hour();
-    state.game_clock_at = at_ms;
+    state.set_time_of_day(TimeOfDay::Mor, at_ms);
     let day = state.day;
     stores.game.remember("家に帰ってぐっすり眠った。", at_ms);
     if stores.settings.memory.enabled {
@@ -1686,7 +1699,12 @@ impl RyzaRpg {
     ///
     /// Rejects with a storage error; the live state is then unchanged.
     pub fn sleep_home(_cx: &mut ModuleCx) -> Result<SleepResult, String> {
-        transact(|stores| Ok(sleep_home(stores, now_ms())))
+        transact(|stores| {
+            let at_ms = now_ms();
+            let result = sleep_home(stores, at_ms);
+            meet_guests(&stores.settings, &mut stores.game, world_data(), at_ms);
+            Ok(result)
+        })
     }
 
     /// The quest board: the current main quest (1-8), the active side quest, and whether each can be claimed.

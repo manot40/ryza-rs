@@ -6,7 +6,7 @@ import { effect, platform, View } from 'nsh';
 import { BackHandler } from 'nsh/mobile';
 import { RyzaAudio, RyzaRpg } from 'core';
 import { AvatarStage } from '../AvatarStage';
-import { config, shell, timeOfDayCode } from '../../state/game-loop';
+import { config, shell, timeOfDayCode, useGameClock } from '../../state/game-loop';
 import {
   activeOverlay,
   activeSheet,
@@ -67,6 +67,8 @@ const BACK_STACK: readonly { open: () => boolean; close: () => void }[] = [
 ];
 
 export function AppShell() {
+  useGameClock();
+
   // Keep looping BGM and stage ambient audio in sync with the active route,
   // stage and time of day (Rust deduplicates unchanged tracks and decodes off
   // the UI thread).

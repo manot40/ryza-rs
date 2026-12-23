@@ -209,6 +209,7 @@ pub fn compile_system_prompt(ctx: &PromptContext<'_>) -> String {
             world,
             ctx.screen.stage.as_str(),
             ctx.settings.state.day,
+            ctx.screen.tod,
             &ctx.settings.app.npc_frequency,
             !same_language(ctx.output_lang, "ja"),
         );
@@ -453,7 +454,7 @@ pub fn scene_block(world: &WorldData, game: &GameState, screen: &ScreenTags, day
     if !stage.is_empty() {
         parts.push(stage);
     }
-    let people = people_block(world, game, screen.stage.as_str(), day);
+    let people = people_block(world, game, screen.stage.as_str(), day, screen.tod);
     if !people.is_empty() {
         parts.push(people);
     }
@@ -463,9 +464,15 @@ pub fn scene_block(world: &WorldData, game: &GameState, screen: &ScreenTags, day
 
 /// People block (present NPCs + characters already met).
 #[must_use]
-pub fn people_block(world: &WorldData, game: &GameState, stage_id: &str, day: u32) -> String {
+pub fn people_block(
+    world: &WorldData,
+    game: &GameState,
+    stage_id: &str,
+    day: u32,
+    tod: TimeOfDay,
+) -> String {
     let mut lines = vec!["## この世界の人々（ライザ以外）".to_owned()];
-    let here = world.npcs_at(stage_id, day);
+    let here = world.npcs_at(stage_id, day, tod);
     let names: Vec<String> = here
         .iter()
         .filter(|npc| npc.id != "npc_ryza")
@@ -562,11 +569,12 @@ pub fn npc_prompt_block(
     world: &WorldData,
     stage_id: &str,
     day: u32,
+    tod: TimeOfDay,
     frequency: &str,
     translate: bool,
 ) -> String {
     let candidates: Vec<_> = world
-        .npcs_at(stage_id, day)
+        .npcs_at(stage_id, day, tod)
         .into_iter()
         .filter(|npc| npc.id != "npc_ryza")
         .collect();
@@ -795,13 +803,27 @@ mod tests {
 
     #[test]
     fn npc_block_lists_placed_guest_but_not_ryza() {
-        let block = npc_prompt_block(&world(), "stage_01_001_01", 1, "normal", true);
+        let block = npc_prompt_block(
+            &world(),
+            "stage_01_001_01",
+            1,
+            TimeOfDay::Mor,
+            "normal",
+            true,
+        );
         assert!(block.contains("npc_tao：Tao（発明家）"), "{block}");
         assert!(!block.contains("npc_ryza"), "{block}");
         assert!(!block.contains("莱莎："), "{block}");
         assert!(block.contains("译文："), "{block}");
 
-        let empty = npc_prompt_block(&world(), "stage_02_001_01", 1, "normal", false);
+        let empty = npc_prompt_block(
+            &world(),
+            "stage_02_001_01",
+            1,
+            TimeOfDay::Mor,
+            "normal",
+            false,
+        );
         assert!(empty.is_empty(), "{empty}");
     }
 

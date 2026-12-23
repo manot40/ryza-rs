@@ -488,7 +488,9 @@ impl RyzaCore {
     }
 
     /// Sets the time of day (`mor`, `aft`, `eve`, `ngt`; anything else
-    /// becomes `aft`), persists it, and republishes the shell snapshot.
+    /// becomes `aft`), meets whoever that brings to the current stage, persists
+    /// it, and republishes the shell snapshot. The real clock leaves the choice
+    /// alone for 30 minutes.
     ///
     /// # Errors
     ///
@@ -496,9 +498,29 @@ impl RyzaCore {
     /// the live state is then unchanged.
     pub fn set_time_of_day(tod: String, _cx: &mut ModuleCx) -> Result<(), String> {
         transact(|stores| {
-            TimeOfDay::parse(&tod)
-                .code()
-                .clone_into(&mut stores.settings.state.tod);
+            let at_ms = now_ms();
+            let tod = TimeOfDay::parse(&tod);
+            stores.settings.state.set_time_of_day(tod, at_ms);
+            let world = crate::talk::world_data();
+            crate::rpg::meet_guests(&stores.settings, &mut stores.game, world, at_ms);
+            Ok(())
+        })
+    }
+
+    /// Moves the time of day with the clock mode (`real` follows `localHour`,
+    /// `flow` its own speed, `manual` never); call it about twice a minute with
+    /// `new Date().getHours()`. Saves and republishes only when something changed.
+    ///
+    /// # Errors
+    ///
+    /// Rejects with the storage error when a state file cannot be written.
+    pub fn tick_clock(local_hour: u32, _cx: &mut ModuleCx) -> Result<(), String> {
+        transact(|stores| {
+            let at_ms = now_ms();
+            if stores.settings.tick_clock(local_hour, at_ms) {
+                let world = crate::talk::world_data();
+                crate::rpg::meet_guests(&stores.settings, &mut stores.game, world, at_ms);
+            }
             Ok(())
         })
     }

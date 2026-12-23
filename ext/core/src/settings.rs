@@ -641,7 +641,18 @@ fn apply_audio(settings: &mut Settings, input: &AudioSettingsInput) {
     settings.audio.se = unit_gain(input.se);
 }
 
-fn apply_game(settings: &mut Settings, nsfw: &mut NsfwState, input: &GameSettingsInput) {
+fn apply_game(
+    settings: &mut Settings,
+    nsfw: &mut NsfwState,
+    input: &GameSettingsInput,
+    now_ms: i64,
+) {
+    let flow_speed = if input.flow_speed.is_finite() {
+        input.flow_speed.clamp(1.0, 600.0)
+    } else {
+        settings.app.flow_speed
+    };
+    settings.set_clock_mode(&normalize_time_mode(&input.time_mode), flow_speed, now_ms);
     input
         .player_name
         .trim()
@@ -662,10 +673,6 @@ fn apply_game(settings: &mut Settings, nsfw: &mut NsfwState, input: &GameSetting
     app.show_bubble = input.show_bubble;
     app.show_original = input.show_original;
     app.npc_frequency = normalize_npc_frequency(&input.npc_frequency);
-    app.time_mode = normalize_time_mode(&input.time_mode);
-    if input.flow_speed.is_finite() {
-        app.flow_speed = input.flow_speed.clamp(1.0, 600.0);
-    }
     app.cheat = input.cheat;
     // Turning the opt-in off also drops the active nsfw variant so the stage
     // immediately shows the default atlas.
@@ -904,7 +911,7 @@ impl RyzaSettings {
     pub fn save_game(input: GameSettingsInput, _cx: &mut ModuleCx) -> Result<(), String> {
         transact(|stores| {
             let SaveSnapshot { settings, nsfw, .. } = stores;
-            apply_game(settings, nsfw, &input);
+            apply_game(settings, nsfw, &input, crate::nsh_exports::now_ms());
             Ok(())
         })
     }

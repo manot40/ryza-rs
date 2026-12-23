@@ -6,6 +6,12 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use shared::TimeOfDay;
+
+use crate::world::flow_hour;
+
+/// How long a chosen time of day holds against the real clock.
+const TOD_HOLD_MS: i64 = 30 * 60_000;
 
 /// Whole settings document persisted as `state/config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,6 +114,60 @@ pub fn outfit_id(skin: &str) -> &str {
 }
 
 impl Settings {
+    /// Moves the time of day with the clock mode: `real` follows `local_hour`
+    /// (unless a chosen time of day still holds), `flow` runs on from its
+    /// anchor, `manual` stays. Returns whether the band changed; settings are
+    /// otherwise untouched, so a tick inside a band saves nothing.
+    pub fn tick_clock(&mut self, local_hour: u32, now_ms: i64) -> bool {
+        let state = &mut self.state;
+        let current = TimeOfDay::parse(&state.tod);
+        let hour = match self.app.time_mode.as_str() {
+            "manual" => return false,
+            "flow" if state.game_clock_at <= 0 => {
+                state.game_hour = current.start_hour();
+                state.game_clock_at = now_ms;
+                return false;
+            }
+            "flow" => flow_hour(
+                state.game_hour,
+                state.game_clock_at,
+                now_ms,
+                self.app.flow_speed,
+            ),
+            _ if now_ms < state.tod_manual_until => return false,
+            _ => f64::from(local_hour),
+        };
+        let next = TimeOfDay::from_hour(hour);
+        if next == current {
+            return false;
+        }
+        next.code().clone_into(&mut state.tod);
+        state.game_hour = hour;
+        state.game_clock_at = now_ms;
+        true
+    }
+
+    /// Changes the clock mode and flow speed without a jump: a new mode starts
+    /// from the current band, a new speed from the hour reached at the old one.
+    pub fn set_clock_mode(&mut self, time_mode: &str, flow_speed: f64, now_ms: i64) {
+        let state = &mut self.state;
+        if self.app.time_mode != time_mode {
+            state.game_hour = TimeOfDay::parse(&state.tod).start_hour();
+            state.game_clock_at = now_ms;
+            state.tod_manual_until = 0;
+        } else if (self.app.flow_speed - flow_speed).abs() > f64::EPSILON {
+            state.game_hour = flow_hour(
+                state.game_hour,
+                state.game_clock_at,
+                now_ms,
+                self.app.flow_speed,
+            );
+            state.game_clock_at = now_ms;
+        }
+        time_mode.clone_into(&mut self.app.time_mode);
+        self.app.flow_speed = flow_speed;
+    }
+
     /// Parses settings JSON, filling anything missing from defaults.
     pub fn from_json_lenient(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
@@ -574,6 +634,17 @@ pub struct StateConfig {
     pub welcome: WelcomeFlags,
 }
 
+impl StateConfig {
+    /// Sets a chosen time of day: the flow clock runs on from it, the real
+    /// clock leaves it alone for 30 minutes.
+    pub fn set_time_of_day(&mut self, tod: TimeOfDay, now_ms: i64) {
+        tod.code().clone_into(&mut self.tod);
+        self.game_hour = tod.start_hour();
+        self.game_clock_at = now_ms;
+        self.tod_manual_until = now_ms.saturating_add(TOD_HOLD_MS);
+    }
+}
+
 impl Default for StateConfig {
     fn default() -> Self {
         Self {
@@ -672,5 +743,83 @@ mod tests {
         let text = serde_json::to_string(&settings).expect("serialize");
         let loaded = Settings::from_json_lenient(&text).expect("parse");
         assert_eq!(loaded, settings);
+    }
+
+    fn clock(time_mode: &str, tod: TimeOfDay) -> Settings {
+        let mut settings = Settings::default();
+        settings.app.time_mode = time_mode.to_owned();
+        settings.app.flow_speed = 60.0; // one game hour per real minute
+        tod.code().clone_into(&mut settings.state.tod);
+        settings
+    }
+
+    const MINUTE: i64 = 60_000;
+
+    #[test]
+    fn real_clock_follows_the_local_hour() {
+        let mut settings = clock("real", TimeOfDay::Aft);
+        assert!(settings.tick_clock(22, 1_000));
+        assert_eq!(settings.state.tod, "ngt");
+        let before = settings.clone();
+        assert!(!settings.tick_clock(23, 2_000), "same band");
+        assert_eq!(settings, before, "nothing to save inside a band");
+    }
+
+    #[test]
+    fn a_chosen_time_of_day_holds_the_real_clock_for_thirty_minutes() {
+        let mut settings = clock("real", TimeOfDay::Aft);
+        settings.state.set_time_of_day(TimeOfDay::Ngt, 1_000);
+        assert!(!settings.tick_clock(12, 1_000 + 29 * MINUTE));
+        assert_eq!(settings.state.tod, "ngt");
+        assert!(settings.tick_clock(12, 1_000 + 30 * MINUTE));
+        assert_eq!(settings.state.tod, "aft");
+    }
+
+    #[test]
+    fn flow_clock_runs_on_from_the_chosen_band_and_saves_only_on_a_band_change() {
+        let mut settings = clock("flow", TimeOfDay::Aft);
+        settings.state.set_time_of_day(TimeOfDay::Eve, 1_000); // 17:00
+        let before = settings.clone();
+        assert!(!settings.tick_clock(9, 1_000 + 2 * MINUTE), "19:00");
+        assert_eq!(settings, before, "the anchor is not rewritten every tick");
+        assert!(settings.tick_clock(9, 1_000 + 4 * MINUTE), "21:00");
+        assert_eq!(settings.state.tod, "ngt");
+        assert!((settings.state.game_hour - 21.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn flow_clock_without_an_anchor_starts_at_the_current_band() {
+        let mut settings = clock("flow", TimeOfDay::Eve);
+        assert!(!settings.tick_clock(9, 1_000));
+        assert_eq!(settings.state.game_clock_at, 1_000);
+        assert!((settings.state.game_hour - 17.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn manual_clock_never_ticks() {
+        let mut settings = clock("manual", TimeOfDay::Aft);
+        assert!(!settings.tick_clock(22, 90 * MINUTE));
+        assert_eq!(settings.state.tod, "aft");
+    }
+
+    #[test]
+    fn a_new_flow_speed_applies_from_now_on() {
+        let mut settings = clock("flow", TimeOfDay::Aft);
+        settings.state.set_time_of_day(TimeOfDay::Aft, 1_000); // 12:00
+        settings.set_clock_mode("flow", 600.0, 1_000 + 2 * MINUTE);
+        assert!((settings.state.game_hour - 14.0).abs() < 1e-9, "old speed");
+        assert!(!settings.tick_clock(9, 1_000 + 2 * MINUTE));
+    }
+
+    #[test]
+    fn switching_the_clock_mode_drops_the_hold_and_a_stale_anchor() {
+        let mut settings = clock("manual", TimeOfDay::Aft);
+        settings.state.set_time_of_day(TimeOfDay::Ngt, 1_000);
+        settings.set_clock_mode("real", 60.0, 2_000);
+        assert!(settings.tick_clock(12, 2_000), "no leftover hold");
+
+        settings.set_clock_mode("flow", 60.0, 500 * MINUTE);
+        assert!(!settings.tick_clock(9, 500 * MINUTE), "starts at noon");
+        assert_eq!(settings.state.tod, "aft");
     }
 }

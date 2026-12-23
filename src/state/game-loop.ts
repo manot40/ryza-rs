@@ -1,7 +1,7 @@
 // Game-loop state: Rust-bound snapshots. Persistent game/config state is owned
 // by Rust (`RyzaCore.shellState()`, a `Signal<ShellSnapshot>`); ephemeral UI
 // state (views, sheets, overlays, HUD) lives in `views.ts`.
-import { batch, effect, signal, untracked, type Accessor } from 'nsh';
+import { batch, cleanup, effect, signal, untracked, type Accessor } from 'nsh';
 import { availableLocales, setLocale } from 'nsh/i18n';
 import {
   RyzaCore,
@@ -275,4 +275,18 @@ export function nextTimeOfDay(current: TimeOfDayCode): TimeOfDayCode {
 /** Persists the time of day in Rust; the shell snapshot republishes. */
 export function setTimeOfDay(tod: TimeOfDayCode): Promise<void> {
   return RyzaCore.setTimeOfDay(tod);
+}
+
+const CLOCK_TICK_MS = 30_000;
+
+/** Keeps the time of day in step with the clock mode while its owner is mounted. */
+export function useGameClock(): void {
+  const tick = () => {
+    RyzaCore.tickClock(new Date().getHours()).catch((error: unknown) =>
+      console.warn('clock tick failed:', error)
+    );
+  };
+  tick();
+  const timer = setInterval(tick, CLOCK_TICK_MS);
+  cleanup(() => clearInterval(timer));
 }

@@ -142,6 +142,23 @@ fn apply_state_delta_moves_the_clock() {
 }
 
 #[test]
+fn a_time_of_day_set_by_the_reply_survives_the_next_clock_tick() {
+    for (mode, delta, tod) in [
+        ("real", r#"{"tod":"ngt"}"#, "ngt"),
+        ("real", r#"{"sleep":true}"#, "mor"),
+        ("flow", r#"{"sleep":true}"#, "mor"),
+    ] {
+        let mut stores = stores_from(&ready_snapshot());
+        stores.settings.app.time_mode = mode.to_owned();
+        stores.settings.state.game_hour = 13.0;
+        stores.settings.state.game_clock_at = 1_000;
+        apply_state_delta(&mut stores, delta, None, 1_000).expect("applied");
+        assert!(!stores.settings.tick_clock(13, 1_000), "{mode} {delta}");
+        assert_eq!(stores.settings.state.tod, tod, "{mode} {delta}");
+    }
+}
+
+#[test]
 fn apply_state_delta_advances_the_flow_clock_by_time_advance() {
     let mut stores = stores_from(&ready_snapshot());
     stores.settings.app.time_mode = "flow".to_owned();

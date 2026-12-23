@@ -323,20 +323,17 @@ pub fn apply_state_delta(
         } else if delta.time_advance.is_some() {
             outcome.applied.push("time".to_owned());
         }
-    } else if let Some(tod) = delta.tod {
-        let code = tod.code();
-        if stores.settings.state.tod != code {
-            code.clone_into(&mut stores.settings.state.tod);
-            outcome.changed.settings = true;
-            outcome.applied.push("tod".to_owned());
-        }
+    } else if let Some(tod) = delta.tod
+        && stores.settings.state.tod != tod.code()
+    {
+        stores.settings.state.set_time_of_day(tod, at_ms);
+        outcome.changed.settings = true;
+        outcome.applied.push("tod".to_owned());
     }
     if delta.sleep == Some(true) {
         stores.game.refill();
         stores.settings.state.day = stores.settings.state.day.saturating_add(1);
-        TimeOfDay::Mor
-            .code()
-            .clone_into(&mut stores.settings.state.tod);
+        stores.settings.state.set_time_of_day(TimeOfDay::Mor, at_ms);
         outcome.changed.game = true;
         outcome.changed.settings = true;
         outcome.applied.push("sleep".to_owned());
@@ -348,6 +345,14 @@ pub fn apply_state_delta(
         stores.nsfw.apply(on);
         outcome.changed.nsfw = true;
         outcome.applied.push("nsfw".to_owned());
+    }
+    if outcome
+        .applied
+        .iter()
+        .any(|tag| matches!(tag.as_str(), "stage" | "tod" | "sleep"))
+    {
+        crate::rpg::meet_guests(&stores.settings, &mut stores.game, world, at_ms);
+        outcome.changed.game = true;
     }
     Ok(outcome)
 }

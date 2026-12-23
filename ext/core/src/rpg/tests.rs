@@ -139,6 +139,7 @@ fn sleep_home_refills_advances_the_day_and_notes_memory() {
     assert_eq!(result.day, 4);
     assert_eq!(stores.game.stamina, stores.game.max_stamina());
     assert_eq!(stores.memory.sessions.len(), 1, "memory note written");
+    assert!(!stores.settings.tick_clock(22, 99), "morning holds");
 
     stores.settings.memory.enabled = false;
     sleep_home(&mut stores, 100);
@@ -630,4 +631,66 @@ fn chara_icon_path_maps_aliases_and_strips_prefix() {
         Some("world_map/areas/area_05.jpg")
     );
     assert_eq!(area_thumb_rel("../evil"), None);
+}
+
+/// [`world`] whose Tao always leaves for one of the other two stages.
+fn roaming_world() -> WorldData {
+    WorldData::from_json(
+        r#"{"areas":[{"id":"area_01","name":"A","fields":[
+            {"id":"field_01_001","name":"F1","stages":[
+                {"id":"stage_01_001_04","name":"home"},
+                {"id":"stage_01_001_05","name":"harbor"},
+                {"id":"stage_01_001_06","name":"farm"}]}]}]}"#,
+        r#"{"npcs":[{"id":"npc_tao","name":"Tao","resolveOrder":1,
+            "bases":[{"stageId":"stage_01_001_05","pct":100}],
+            "move":{"area":0,"field":0,"stage":100}}]}"#,
+    )
+    .expect("world json")
+}
+
+/// A `(day, away, here)` where Tao is at home in band `here` but not `away`.
+fn band_that_brings_tao_home(world: &WorldData) -> (u32, TimeOfDay, TimeOfDay) {
+    let home = |day, tod| !world.npcs_at(HOME_STAGE, day, tod).is_empty();
+    (1..50)
+        .find_map(|day| {
+            let here = TimeOfDay::ALL.into_iter().find(|tod| home(day, *tod))?;
+            let away = TimeOfDay::ALL.into_iter().find(|tod| !home(day, *tod))?;
+            Some((day, away, here))
+        })
+        .expect("Tao moves within some day")
+}
+
+#[test]
+fn world_map_places_guests_by_normalized_time_of_day() {
+    let world = roaming_world();
+    let (day, away, here) = band_that_brings_tao_home(&world);
+    let mut stores = stores();
+    stores.settings.state.day = day;
+    let areas = |stores: &mut SaveSnapshot, tod: &str| {
+        tod.clone_into(&mut stores.settings.state.tod);
+        world_map(Some(&world), stores, &same).areas
+    };
+    let at_home = areas(&mut stores, here.code());
+    assert_ne!(at_home, areas(&mut stores, away.code()), "bands differ");
+    assert_eq!(
+        at_home,
+        areas(&mut stores, &format!(" {} ", here.code().to_uppercase())),
+        "spelling does not matter"
+    );
+}
+
+#[test]
+fn guests_arriving_with_a_new_time_band_are_met() {
+    let world = roaming_world();
+    let (day, away, here) = band_that_brings_tao_home(&world);
+    let mut stores = stores();
+    stores.settings.state.day = day;
+    stores.settings.state.set_time_of_day(away, 1);
+    meet_guests(&stores.settings, &mut stores.game, Some(&world), 1);
+    assert!(stores.game.met_charas.is_empty(), "nobody is home yet");
+
+    stores.settings.state.set_time_of_day(here, 2);
+    let met = meet_guests(&stores.settings, &mut stores.game, Some(&world), 2);
+    assert_eq!(met, vec!["Tao".to_owned()]);
+    assert_eq!(stores.game.met_charas, vec!["npc_tao".to_owned()]);
 }

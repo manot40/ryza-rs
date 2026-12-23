@@ -1,7 +1,7 @@
 // Guests (legacy `NpcSheet.svelte`): who is at a stage today. Opened from the
 // world view's guest badges for that stage (with the tapped guest highlighted),
 // or from elsewhere for the current stage. Guest placement is Rust's
-// deterministic `(npc, day)` roll, so this is a live query of the world map.
+// deterministic `(npc, day, time of day)` roll, so this is a live query of the world map.
 import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { RyzaRpg, type StageInfo } from 'core';
@@ -30,7 +30,7 @@ export function NpcSheet(props: { onClose: () => void }) {
   const map = liveQuery(
     () => RyzaRpg.worldMap(),
     EMPTY_MAP,
-    () => [game().stage, game().metCharas, shell().lang, shell().day]
+    () => [game().stage, game().metCharas, shell().lang, shell().day, shell().tod]
   );
   const stageId = () => activeNpc()?.stageId ?? game().stage;
   const stage = () => findStage(map.value().areas, stageId());

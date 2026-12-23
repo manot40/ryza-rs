@@ -324,7 +324,7 @@ fn game_save_updates_fields_and_disabling_nsfw_clears_active_variant() {
         flow_speed: 180.0,
         cheat: true,
     };
-    apply_game(&mut settings, &mut nsfw, &input);
+    apply_game(&mut settings, &mut nsfw, &input, 1_000);
     assert_eq!(settings.profile.name, "Kai");
     assert_eq!(settings.chara.call_me, "Master");
     assert!(!settings.app.nsfw_enabled);
@@ -352,7 +352,7 @@ fn game_save_updates_fields_and_disabling_nsfw_clears_active_variant() {
         nsfw_enabled: true,
         ..GameSettingsInput::default()
     };
-    apply_game(&mut settings, &mut nsfw, &fallback);
+    apply_game(&mut settings, &mut nsfw, &fallback, 1_000);
     assert_eq!(settings.chara.call_me, "君");
     assert_eq!(settings.app.max_fps, "auto");
     assert_eq!(settings.app.text_speed, 1);
