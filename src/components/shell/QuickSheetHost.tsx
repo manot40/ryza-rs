@@ -30,7 +30,7 @@ export function QuickSheetHost() {
       title={title()}
       showClose
       popupClass={isWide() ? 'mx-auto w-full max-w-lg max-h-[75%] border-x' : 'max-h-[75%]'}>
-      <Scroll class="min-h-0 flex-1" contentClass="pb-2">
+      <Scroll class="min-h-0 shrink" contentClass="pb-2">
         <If when={shownSheet() === 'status'}>
           <StatusSheet onClose={closeSheet} />
         </If>

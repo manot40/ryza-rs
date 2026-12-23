@@ -64,8 +64,12 @@ test('every quick sheet opens with its content and closes cleanly', async () => 
   for (const [trigger, sheetID] of sheets) {
     await openSheetFromProbe(app, trigger, sheetID);
     const box = app.layout('id:quick-sheet');
+    const content = app.layout(`id:${sheetID}`);
     expect(box).toBeTruthy();
     expect(box!.width).toBeLessThanOrEqual(520);
+    expect(content).toBeTruthy();
+    expect(content!.clipped).toBe(false);
+    expect(box!.height).toBeGreaterThan(content!.height);
     await closeSheet(app, sheetID);
     expect(ui(app).sheet).toBe('none');
   }

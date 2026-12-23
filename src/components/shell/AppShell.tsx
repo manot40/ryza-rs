@@ -20,6 +20,7 @@ import {
   sidebarOpen,
   studioOpen,
   worldBackHandler,
+  worldCovers,
 } from '../../state/views';
 import { stage } from '../../state/stage-handle';
 import { toast } from '../../state/toast';
@@ -107,7 +108,8 @@ export function AppShell() {
     <View testID="app-shell" class="flex-1 bg-background">
       <AvatarStage
         testID="avatar-stage"
-        class="absolute inset-0"
+        // `invisible` keeps the surface and its size, but NSH stops asking for frames.
+        class={worldCovers() ? 'invisible absolute inset-0' : 'absolute inset-0'}
         ref={stage.attach}
         skinId={shell().stageSkin || shell().skin || undefined}
         sceneKey={shell().stage || undefined}

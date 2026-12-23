@@ -93,6 +93,17 @@ test('every ported route renders in the shell over a single avatar stage', async
   });
 });
 
+test('the avatar stage is hidden while the opaque world map covers it', async () => {
+  await withSeed(async (app) => {
+    expect(app.shows('id:avatar-stage')).toBe(true);
+    await app.host.send('probe-go', 'world');
+    await app.waitUntil(() => !app.shows('id:avatar-stage'), { timeout: 8000 });
+    await app.host.send('probe-close-view');
+    await app.waitUntil(() => app.shows('id:avatar-stage'), { timeout: 8000 });
+    expect(app.texts()).toContain('stage-mounts:1');
+  });
+});
+
 test('the world map opens full-screen and enforces the ship gate', async () => {
   await withSeed(async (app) => {
     await app.press('id:go-world');

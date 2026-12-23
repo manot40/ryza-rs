@@ -75,6 +75,8 @@ export function closeView(): void {
 export const worldBackHandler = signal<(() => boolean) | null>(null);
 /** Whether `WorldMapScreen`'s modal `AreaBottomSheet` is currently open (for `TopLayerFx`). */
 export const worldAreaSheetOpen = signal(false);
+/** Whether the world map has faded in fully, so the avatar stage under it can stop rendering. */
+export const worldCovers = signal(false);
 
 export type SheetKind = 'inv' | 'status' | 'npc';
 

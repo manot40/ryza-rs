@@ -18,7 +18,13 @@ import { t } from '../../i18n';
 import { config, game, quests, shell } from '../../state/game-loop';
 import { liveQuery } from '../../state/live-query';
 import { toast } from '../../state/toast';
-import { closeView, openNpcSheet, worldAreaSheetOpen, worldBackHandler } from '../../state/views';
+import {
+  closeView,
+  openNpcSheet,
+  worldAreaSheetOpen,
+  worldBackHandler,
+  worldCovers,
+} from '../../state/views';
 import { HUD_GLASS, SAFE_OFFSET } from '../../components/shell/hud';
 import { Button, EASE_REVEAL, Icon } from '../../ui';
 import { toastRejection } from '../rpg-text';
@@ -89,15 +95,21 @@ export function WorldMapScreen() {
   const fade = createAnimatedValue(0);
   const tween = createCameraTween((next) => camera.set(next));
 
+  let closed = false;
+
   // The avatar stage stays visible until the plate is drawn; fading in earlier shows black.
   const reveal = () => {
     if (untracked(revealed)) return;
     revealed.set(true);
     clearTimeout(revealFallback);
-    void fade.timing(1, {
-      duration: untracked(reduceMotion) ? 0 : OPEN_MS,
-      easing: EASE_REVEAL,
-    });
+    void fade
+      .timing(1, {
+        duration: untracked(reduceMotion) ? 0 : OPEN_MS,
+        easing: EASE_REVEAL,
+      })
+      .then(() => {
+        if (!closed) worldCovers.set(true);
+      });
     tween.start(untracked(camera), restCamera, OPEN_MS);
   };
   // `plateReady` never comes without a GPU or when the map query fails.
@@ -348,6 +360,8 @@ export function WorldMapScreen() {
   };
   worldBackHandler.set(handleBack);
   cleanup(() => {
+    closed = true;
+    worldCovers.set(false);
     revealed.set(true);
     clearTimeout(revealFallback);
     tween.cancel();
