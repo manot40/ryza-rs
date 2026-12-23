@@ -23,7 +23,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nsh_core::prelude::*;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
@@ -486,6 +486,15 @@ pub fn record_turn(
 
 thread_local! {
     static PROMPT_TOD: Cell<Option<TimeOfDay>> = const { Cell::new(None) };
+    /// When the current turn began, until its first audio is logged.
+    static TURN_STARTED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Logs the time from `begin_turn` to the turn's first audio, once per turn.
+fn log_first_audio() {
+    if let Some(started) = TURN_STARTED.take() {
+        crate::diag::log_timing("talk", "first-audio", started.elapsed());
+    }
 }
 
 /// Copies the turn's stores out of the live signals.
@@ -1193,6 +1202,7 @@ impl RyzaTalk {
         )?;
         PROMPT_TOD.set(Some(TimeOfDay::parse(&snapshot.settings.state.tod)));
         stop_active_speech();
+        TURN_STARTED.set(Some(Instant::now()));
         Ok(start_turn_inner(request))
     }
 
@@ -1286,7 +1296,11 @@ impl RyzaTalk {
         else {
             return Ok(0);
         };
-        Ok(started_rx.await.unwrap_or(Ok(0))?)
+        let duration_ms = started_rx.await.unwrap_or(Ok(0))?;
+        if duration_ms > 0 {
+            log_first_audio();
+        }
+        Ok(duration_ms)
     }
 
     /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks and records it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.

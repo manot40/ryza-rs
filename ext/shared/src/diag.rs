@@ -14,7 +14,7 @@
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -42,6 +42,14 @@ fn http_log_enabled() -> bool {
     #[cfg(not(debug_assertions))]
     {
         false
+    }
+}
+
+/// Logs how long `label` took, next to the [`HttpTrace`] lines and behind the
+/// same switch (`RYZA_HTTP_LOG=1`, debug builds only).
+pub fn log_timing(scope: &str, label: &str, elapsed: Duration) {
+    if http_log_enabled() {
+        log::info!(target: "js", "[timing][{scope}] {label}: {} ms", elapsed.as_millis());
     }
 }
 
