@@ -5,9 +5,18 @@
 // triggers do. Never imported by the app.
 import { host, mount, signal, Text, View } from 'nsh';
 import { Window } from 'nsh/desktop';
-import { RyzaCore, RyzaSettings } from 'core';
+import { RyzaCore, RyzaRpg, RyzaSettings } from 'core';
 import { AppShell } from '../components/shell/AppShell';
-import { bindCoreState, config, game, onboarding, shell } from '../state/game-loop';
+import {
+  bindCoreState,
+  config,
+  game,
+  nextTimeOfDay,
+  onboarding,
+  setTimeOfDay,
+  shell,
+  timeOfDayCode,
+} from '../state/game-loop';
 import {
   activeOverlay,
   activeSheet,
@@ -20,6 +29,17 @@ import { confirmDialog } from '../state/confirm';
 import { setFireActive, triggerConfetti } from '../state/fx';
 import { toast } from '../state/toast';
 import { Button } from '../ui';
+
+// Counts map queries: without `.assets/` the map is empty, so a refreshed
+// guest list cannot be told from a stale one by its content.
+const mapQueries = signal(0);
+const worldMap = RyzaRpg.worldMap.bind(RyzaRpg);
+RyzaRpg.worldMap = () => {
+  mapQueries.update((n) => n + 1);
+  return worldMap();
+};
+// The open sheet covers the top bar's toggle.
+host.on('probe-next-tod', () => void setTimeOfDay(nextTimeOfDay(timeOfDayCode(shell().tod))));
 
 function Probe(props: { id: string; children: string }) {
   return (
@@ -59,7 +79,7 @@ function Harness() {
         <Probe id="probe-ready">{`ready:${ready() ? 'yes' : 'no'}`}</Probe>
         <Probe id="probe-ui">{`overlay:${activeOverlay()?.kind ?? 'none'}|sheet:${activeSheet() ?? 'none'}`}</Probe>
         <Probe id="probe-shell">
-          {`shell:${JSON.stringify({ mode: shell().mode, lang: shell().lang, day: shell().day, stage: shell().stage })}`}
+          {`shell:${JSON.stringify({ mode: shell().mode, lang: shell().lang, day: shell().day, stage: shell().stage, tod: shell().tod, mapQueries: mapQueries() })}`}
         </Probe>
         <Probe id="probe-game">
           {`game:${JSON.stringify({ stamina: game().stamina, max: game().maxStamina, items: game().inventory.length })}`}

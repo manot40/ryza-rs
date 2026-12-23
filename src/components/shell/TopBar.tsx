@@ -3,9 +3,10 @@
 import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { t } from '../../i18n';
-import { shell } from '../../state/game-loop';
+import { config, shell } from '../../state/game-loop';
 import { openSheet, setView, sidebarOpen } from '../../state/views';
 import { Button, Icon } from '../../ui';
+import { StaminaAppleRow } from '../StaminaAppleRow';
 import { hideHud, HUD_GLASS, hudTopStyle, SAFE_OFFSET } from './hud';
 import { TodToggle } from './TodToggle';
 
@@ -35,13 +36,13 @@ export function TopBar() {
           onPress={() => sidebarOpen.set(true)}>
           <Icon name="menu" size={18} />
         </Button>
-        <View class="flex flex-1 gap-1.5 items-center">
+        <View class="flex min-w-0 flex-1 gap-1.5 items-center">
           <Button
             size="sm"
             variant="toggle"
             testID="location-chip"
             accessibilityLabel={t('shell.location')}
-            class={cn(CHIP, 'max-w-28')}
+            class={cn(CHIP, 'max-w-28 min-w-0 shrink')}
             style={GLASS}
             onPress={() => setView('world')}>
             <Icon name="map-pin" size={ICON_SIZE} color="gold" />
@@ -54,14 +55,11 @@ export function TopBar() {
             size="sm"
             variant="toggle"
             testID="stamina-chip"
-            accessibilityLabel={t('shell.stamina')}
+            accessibilityLabel={`${t('shell.stamina')}: ${config().cheat ? '∞' : `${shell().stamina}/${shell().maxStamina}`}`}
             class={CHIP}
             style={GLASS}
             onPress={() => openSheet('status')}>
-            <Icon name="zap" size={ICON_SIZE} color="leaf" />
-            <Text class="text-xs font-medium text-foreground">
-              {shell().stamina}/{shell().maxStamina}
-            </Text>
+            <StaminaAppleRow fills={shell().appleFills} size={14} testID="top-stamina-apples" />
           </Button>
         </View>
         <Button

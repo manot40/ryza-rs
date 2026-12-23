@@ -92,13 +92,20 @@ test('the top bar shows every chip on narrow and wide, with no mode chip', async
       expect(app.shows(`id:${id}`)).toBe(true);
     }
     expect(app.shows('id:mode-chip')).toBe(false);
+    const hide = app.layout('id:rail-hide-hud');
+    const stamina = app.layout('id:stamina-chip');
+    expect(stamina!.x + stamina!.width).toBeLessThanOrEqual(hide!.x);
+    expect(hide!.x + hide!.width).toBeLessThanOrEqual(width);
   }
 });
 
 test('the top bar shows the Rust-owned state once it binds', async () => {
   const app = await open('./harness.tsx', { width: 1280, height: 800, platform: 'windows' });
   await app.waitFor('id:stamina-chip');
-  await app.waitUntil(() => !app.shows('text:0/0'), { timeout: 8000 });
+  await app.waitUntil(() => /: \d+\/[1-9]\d*$/.test(app.accessibility('id:stamina-chip')?.label ?? ''), {
+    timeout: 8000,
+  });
+  expect(app.shows('id:top-stamina-apples')).toBe(true);
 });
 
 test('the avatar stage is created once across route switches and resizes', async () => {

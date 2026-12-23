@@ -10,6 +10,7 @@ import { liveQuery } from '../../state/live-query';
 import { toast } from '../../state/toast';
 import { Button, Icon, Progress } from '../../ui';
 import { toastRejection } from '../../views/rpg-text';
+import { StaminaAppleRow } from '../StaminaAppleRow';
 import { SheetRow } from './SheetRow';
 
 const EMPTY_BOARD: QuestBoard = { chainComplete: false, sailed: false };
@@ -47,6 +48,9 @@ export function StatusSheet(props: { onClose: () => void }) {
           value={cheat() ? '∞' : `${game().stamina}/${game().maxStamina}`}
           testID="status-stamina"
         />
+        <View class="flex-row justify-end">
+          <StaminaAppleRow fills={game().appleFills} size={22} testID="status-stamina-apples" />
+        </View>
         <SheetRow
           label={t('statussheet.exp_progress')}
           value={t('statussheet.0_1_total_2', {

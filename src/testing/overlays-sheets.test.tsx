@@ -1,4 +1,5 @@
-import { expect, open, test, type App } from 'nsh/test';
+import { expect, open, test, type App, type OpenOptions } from 'nsh/test';
+import { normalizeAppleFills } from '../components/StaminaAppleRow';
 
 type Json = Record<string, any>;
 
@@ -6,6 +7,12 @@ function probe(app: App, prefix: string): Json {
   const line = app.texts().find((text) => text.startsWith(prefix)) ?? '';
   return JSON.parse(line.slice(prefix.length)) as Json;
 }
+
+test('apple fills are always five numbers in 0..1', () => {
+  expect(normalizeAppleFills(undefined)).toEqual([0, 0, 0, 0, 0]);
+  expect(normalizeAppleFills([1, 0.5])).toEqual([1, 0.5, 0, 0, 0]);
+  expect(normalizeAppleFills([Number.NaN, -1, 2, 1, 1, 1])).toEqual([0, 0, 1, 1, 1]);
+});
 
 const shellOf = (app: App): Json => probe(app, 'shell:');
 const configOf = (app: App): Json => probe(app, 'config:');
@@ -23,11 +30,12 @@ function ui(app: App): { overlay: string; sheet: string } {
 }
 
 /** Opens the harness over an isolated, factory-reset data dir. */
-async function openHarness(name: string, width = 1200, height = 900): Promise<App> {
+async function openHarness(name: string, options: OpenOptions = {}): Promise<App> {
   const app = await open('./overlays-sheets-harness.tsx', {
-    width,
-    height,
+    width: 1200,
+    height: 900,
     platform: 'windows',
+    ...options,
     host: { params: { dataDir: `.ryza-data/overlays-sheets-test/${name}` } },
   });
   await app.waitFor('text:ready:yes', { timeout: 8000 });
@@ -64,6 +72,7 @@ test('the status sheet reports level, exp and stamina, and offers sleep once sta
   const app = await openHarness('status');
   await openSheetFromProbe(app, 'probe-open-status', 'sheet-status');
   await app.waitFor('id:status-level');
+  expect(app.shows('id:status-stamina-apples')).toBe(true);
   expect(hasText(app, 'Lv.1')).toBe(true);
   expect(app.shows('id:status-sleep')).toBe(false);
   await closeSheet(app, 'sheet-status');
@@ -112,6 +121,30 @@ test("the guests sheet names its stage and lists or explains today's guests", as
   await app.waitFor('id:npc-stage');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('Guests in')), { timeout: 8000 });
   await closeSheet(app, 'sheet-npc');
+});
+
+test('an open guests sheet asks for the map again when the time of day changes', async () => {
+  const app = await openHarness('npc-tod');
+  await openSheetFromProbe(app, 'probe-open-npc-stage', 'sheet-npc');
+  await app.waitUntil(() => shellOf(app).mapQueries > 0, { timeout: 8000 });
+  const { mapQueries, tod } = shellOf(app);
+  await app.host.send('probe-next-tod');
+  await app.waitUntil(() => shellOf(app).tod !== tod, { timeout: 8000 });
+  await app.waitUntil(() => shellOf(app).mapQueries > mapQueries, { timeout: 8000 });
+  expect(app.shows('id:sheet-npc')).toBe(true);
+});
+
+test('the real clock moves the time of day and leaves a chosen one alone', async () => {
+  const app = await openHarness('clock', { clock: { time: new Date(2026, 11, 23, 22) } });
+  await app.waitUntil(() => shellOf(app).tod === 'ngt', { timeout: 8000 });
+  app.clock!.setSystemTime(new Date(2026, 11, 24, 8));
+  await app.clock!.runFor(31_000);
+  expect(shellOf(app).tod).toBe('mor');
+
+  await app.press('id:tod-toggle');
+  await app.waitUntil(() => shellOf(app).tod === 'aft', { timeout: 8000 });
+  await app.clock!.runFor(31_000);
+  expect(shellOf(app).tod).toBe('aft');
 });
 
 test('title, prologue and onboarding flow saves the profile and finishes onboarding', async () => {
