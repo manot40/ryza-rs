@@ -8,6 +8,7 @@ import { Window } from 'nsh/desktop';
 import { RyzaCore, RyzaTalk, type JsStreamEvent } from 'core';
 import { AppShell } from '../components/shell/AppShell';
 import { VoiceToggle, type VoiceListener } from '../components/fx/VoiceToggle';
+import { reportLateFailure } from '../components/talk/VoiceButton';
 import { dialogueTurns } from '../components/talk/dialogue-turns';
 import { talkLoop, type TalkBackend } from '../loop/talk-loop';
 import { bindCoreState, game, session } from '../state/game-loop';
@@ -48,10 +49,14 @@ const scripted: TalkBackend = {
   },
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
-  speakReply: () => {
+  // Voice off: the loop asks once per reply, then reveals the text by itself.
+  onSpeechEvent: () => Promise.resolve(() => undefined),
+  beginSpeech: () => {
     spoken.update((n) => n + 1);
-    return Promise.resolve(0);
+    return Promise.resolve(false);
   },
+  pushSpeechText: () => undefined,
+  finishSpeechText: () => undefined,
   stopSpeech: () => undefined,
 };
 talkLoop().setBackend(scripted);
@@ -103,6 +108,10 @@ host.on('probe-open-quest', () => setView('quest'));
 host.on('probe-stream-reply', streamReply);
 host.on('probe-stream-reply-2', streamReply2);
 host.on('probe-close-view', closeView);
+// NSH's module fakes cannot emit through a callback, so late speech failures come from here.
+const speechError = { kind: 'speech_error', turnId: '', beatIndex: 0, durationMs: 0, error: 'boom' };
+host.on('probe-turn-speech-error', () => reportLateFailure({ ...speechError, turnId: 'some-turn' }));
+host.on('probe-entry-speech-error', () => reportLateFailure({ ...speechError, entryId: 'some-entry' }));
 
 function Harness() {
   const micMounted = signal(false);

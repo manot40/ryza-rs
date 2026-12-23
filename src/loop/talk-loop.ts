@@ -9,13 +9,14 @@
 // - A turn outlives the talk view: switching away leaves it streaming in the
 //   background (and recorded to history), with text revealed at once while no
 //   view is mounted.
-// - Line-1 tags (`emotion`, `attitude`, `gesture`) are held until the reply
-//   finishes and `RyzaTalk.speakReply` resolves (or voice is off/failed), so
-//   expression, gesture, voice and text begin together.
-// - Once the reply finishes (`done`), `RyzaTalk.speakReply` prepares and
-//   synthesizes the full reply as one clip on the Voice bus; the typewriter
-//   waits until playback starts (or voice is off/failed) so voice and text
-//   begin together.
+// - The reply is fed to a speech session (`RyzaTalk.beginSpeech`) while it
+//   streams. Rust speaks it in one or more beats; Line-1 tags (`emotion`,
+//   `attitude`, `gesture`) and the text are held until the first beat plays,
+//   and each later beat's text until that beat plays, so expression, gesture,
+//   voice and text stay together.
+// - Every session ends with one `speech_done` or `speech_error`. Whatever the
+//   voice did not cover by then (voice off, failed, or stopped by something
+//   else) is shown at the player's own text speed.
 // - `<state>` deltas apply in Rust as they stream (`RyzaTalk.applyState`); the
 //   Rust signals republish and the UI follows.
 //
@@ -23,7 +24,14 @@
 // reasoning text and reward tags keyed by history id). Every Rust call goes
 // through a `TalkBackend`, so tests feed scripted `JsStreamEvent`s.
 import { batch, cleanup, signal, type Accessor, type Signal } from 'nsh';
-import { RyzaAi, RyzaTalk, type JsStreamEvent, type JsTurnIds, type JsTurnRecord } from 'core';
+import {
+  RyzaAi,
+  RyzaTalk,
+  type JsSpeechEvent,
+  type JsStreamEvent,
+  type JsTurnIds,
+  type JsTurnRecord,
+} from 'core';
 import { stage, type StageUiState } from '../state/stage-handle';
 import { TypewriterBuffer, type TypewriterOptions } from './typewriter';
 import { TurnEvents, type TurnEnd } from './turn-events';
@@ -31,22 +39,29 @@ import { TurnEvents, type TurnEnd } from './turn-events';
 /** The Rust operations one turn uses (the real modules in the app, fakes in tests). */
 export interface TalkBackend {
   onStream(cb: (event: JsStreamEvent) => void): Promise<() => void>;
+  onSpeechEvent(cb: (event: JsSpeechEvent) => void): Promise<() => void>;
   beginTurn(turnId: string, userText: string, emotion: string, attitude: string): Promise<boolean>;
   abortTurn(turnId: string): Promise<boolean>;
   applyState(stateJson: string): Promise<string[]>;
   finishTurn(record: JsTurnRecord): Promise<JsTurnIds>;
-  speakReply(turnId: string, userText: string, text: string, emotion: string): Promise<number>;
+  /** Opens the reply's speech; `false` when it stays unspoken (no speech event will come). */
+  beginSpeech(turnId: string, userText: string, emotion: string): Promise<boolean>;
+  pushSpeechText(turnId: string, chunk: string): void;
+  finishSpeechText(turnId: string): void;
   stopSpeech(): void;
 }
 
 /** The decoupled `RyzaAi` / `RyzaTalk` ops. */
 export const rustTalkBackend: TalkBackend = {
   onStream: (cb) => RyzaAi.onStream(cb),
+  onSpeechEvent: (cb) => RyzaTalk.onSpeechEvent(cb),
   beginTurn: (turnId, userText, emotion, attitude) => RyzaTalk.beginTurn(turnId, userText, emotion, attitude),
   abortTurn: (turnId) => RyzaAi.abortTurn(turnId),
   applyState: (stateJson) => RyzaTalk.applyState(stateJson),
   finishTurn: (record) => RyzaTalk.finishTurn(record),
-  speakReply: (turnId, userText, text, emotion) => RyzaTalk.speakReply(turnId, userText, text, emotion),
+  beginSpeech: (turnId, userText, emotion) => RyzaTalk.beginSpeech(turnId, userText, emotion),
+  pushSpeechText: (turnId, chunk) => RyzaTalk.pushSpeechText(turnId, chunk),
+  finishSpeechText: (turnId) => RyzaTalk.finishSpeechText(turnId),
   stopSpeech: () => RyzaTalk.stopSpeech(),
 };
 
@@ -119,6 +134,15 @@ function syncedIntervalMs(text: string, durationMs: number): number | undefined 
   return Math.max(14, Math.min(70, Math.round((durationMs * 0.9) / chars)));
 }
 
+/**
+ * How far a turn's voice is:
+ * - `idle`: no dialogue yet;
+ * - `active`: a session is open and will send a terminal event;
+ * - `off`: this reply is not spoken, its text waits for the dialogue to end;
+ * - `ended`: no more beats will come, text is shown as it arrives.
+ */
+type SpeechPhase = 'idle' | 'active' | 'off' | 'ended';
+
 /** One chat turn: its reactive snapshot, its event queue and mutable accumulators. */
 class Turn {
   readonly id: string;
@@ -128,10 +152,30 @@ class Turn {
   questReported = false;
   sawTags = false;
   gesture: string | null = null;
+  speech: SpeechPhase = 'idle';
+  /** The avatar took this reply's tags and its text may show: its first beat plays, or none will. */
+  started = false;
+  /** Length of the reply the started beats cover. */
+  beatEnd = 0;
+  /** Length of the reply already handed to the typewriter. */
+  revealed = 0;
+  /** The player tapped the text away: show the rest as it arrives. */
+  skipped = false;
+  /** The player stopped the turn. */
+  aborted = false;
+  /** The reply is complete but `started` is still false. */
+  awaitingVoice = false;
+  /** Resolves once `started`. */
+  readonly start: Promise<void>;
+  #start: () => void = () => {};
+  #unlisten: (() => void) | null = null;
 
   constructor(id: string, userText: string) {
     this.id = id;
     this.events = new TurnEvents(id);
+    this.start = new Promise((resolve) => {
+      this.#start = resolve;
+    });
     this.state = signal<LiveTurn>({
       id,
       userText,
@@ -151,6 +195,24 @@ class Turn {
 
   patch(change: Partial<LiveTurn>): void {
     this.state.update((turn) => ({ ...turn, ...change }));
+  }
+
+  markStarted(): void {
+    this.started = true;
+    this.#start();
+  }
+
+  /** Holds the speech subscription until {@link closeSpeech}. */
+  listen(unlisten: () => void): void {
+    this.#unlisten = unlisten;
+    if (this.speech === 'ended') this.closeSpeech();
+  }
+
+  /** No more speech events matter to this turn. */
+  closeSpeech(): void {
+    this.speech = 'ended';
+    this.#unlisten?.();
+    this.#unlisten = null;
   }
 }
 
@@ -262,6 +324,7 @@ export class TalkLoop {
     let stop = () => {};
     try {
       stop = await this.#backend.onStream((event) => turn.events.push(event));
+      turn.listen(await this.#backend.onSpeechEvent((event) => this.#onSpeech(turn, event)));
       // The reply keeps the avatar's current tags unless its own tag line changes them.
       const { emotion, attitude } = this.#screen();
       turn.patch({ emotion, attitude });
@@ -291,8 +354,14 @@ export class TalkLoop {
     const turn = this.#turn();
     if (!turn || !turn.busy) return;
     this.#clearGestureTimer();
+    // Closed before the voice stops: the session's own end must not reveal or
+    // tag a turn the player stopped.
+    turn.aborted = true;
+    turn.closeSpeech();
     this.#backend.stopSpeech();
     const cancelled = await this.#backend.abortTurn(turn.id).catch(() => false);
+    // Only its voice was still missing: the finished reply is kept, unspoken.
+    if (turn.awaitingVoice) this.#endSpeech(turn);
     // Nothing in flight in Rust: no `cancelled` event will come, end it here.
     if (!cancelled) {
       turn.events.close('cancelled');
@@ -300,8 +369,13 @@ export class TalkLoop {
     }
   }
 
-  /** Reveals the current reply at once (a tap on the bubble). */
+  /** Reveals the current reply at once (a tap on the bubble). Text never runs ahead of the voice's start. */
   skipTypewriter(): void {
+    const turn = this.#turn();
+    if (turn?.started) {
+      turn.skipped = true;
+      this.#revealTo(turn, turn.reply.length);
+    }
     this.typewriter.flush();
     this.#settleIfRevealed();
   }
@@ -314,6 +388,7 @@ export class TalkLoop {
   /** Rejected before anything streamed: nothing to record in history. */
   #fail(turn: Turn, message: string): void {
     const failure = failureOf(message);
+    turn.closeSpeech();
     turn.patch({ status: 'error', failure, error: message });
     // `send` cancelled the previous turn's release timer.
     this.#stage.clearLlmGesture?.();
@@ -332,8 +407,8 @@ export class TalkLoop {
             const current = this.#screen();
             const emotion = event.emotion || current.emotion;
             const attitude = event.attitude || current.attitude;
-            // Held until `speakReply` resolves (translator/enrichment + TTS ready)
-            // so emotion, gesture, voice and text begin together.
+            // Held until the first beat plays, so emotion, gesture, voice and
+            // text begin together.
             turn.gesture = event.gesture && event.gesture !== 'auto' ? event.gesture : null;
             turn.sawTags = true;
             turn.patch({ status: 'streaming', emotion, attitude });
@@ -343,8 +418,14 @@ export class TalkLoop {
             const chunk = event.text ?? '';
             turn.reply += chunk;
             if (turn.state().status === 'pending') turn.patch({ status: 'streaming' });
+            await this.#speakChunk(turn, chunk);
             break;
           }
+          case 'dialogue_end':
+            // Only a head start on `done`: more dialogue may follow it.
+            if (turn.speech === 'active') this.#backend.finishSpeechText(turn.id);
+            else if (turn.speech === 'off') this.#endSpeech(turn);
+            break;
           case 'state': {
             if (!event.stateJson) break;
             const tags = await this.#backend.applyState(event.stateJson).catch(() => [] as string[]);
@@ -365,42 +446,119 @@ export class TalkLoop {
     await this.#record(turn, turn.events.ended ?? { kind: 'cancelled', error: '' });
   }
 
+  /** Hands one streamed chunk to the voice, or to the reader when no voice will cover it. */
+  async #speakChunk(turn: Turn, chunk: string): Promise<void> {
+    if (turn.aborted) return;
+    if (turn.speech === 'idle' && turn.reply.trim()) {
+      // `active` before the answer: the session may end while it opens.
+      turn.speech = 'active';
+      const { userText, emotion } = turn.state();
+      const open = await this.#backend.beginSpeech(turn.id, userText, emotion).catch(() => false);
+      if (turn.aborted) {
+        // The stop came before the session existed.
+        if (open) this.#backend.stopSpeech();
+      } else if (turn.speech === 'active') {
+        if (open) this.#backend.pushSpeechText(turn.id, turn.reply);
+        else turn.speech = 'off';
+      } else {
+        this.#endSpeech(turn);
+      }
+      return;
+    }
+    if (turn.speech === 'active') {
+      this.#backend.pushSpeechText(turn.id, chunk);
+      if (turn.skipped) this.#revealTo(turn, turn.reply.length);
+    } else if (turn.speech === 'ended') {
+      this.#endSpeech(turn);
+    }
+  }
+
+  /** Applies one event of the turn's speech session. */
+  #onSpeech(turn: Turn, event: JsSpeechEvent): void {
+    if (event.turnId !== turn.id || turn.speech !== 'active') return;
+    switch (event.kind) {
+      case 'beat_started': {
+        const text = event.text ?? '';
+        const first = !turn.started;
+        if (first) this.#start(turn);
+        turn.beatEnd += text.length;
+        if (event.durationMs > 0) {
+          // Text must not lag behind the voice. (A beat with nothing to say
+          // comes while the one before it still speaks: it only appends.)
+          if (!first) this.typewriter.flush();
+          if (turn.sawTags && turn.gesture !== null) {
+            this.#scheduleGestureRelease(event.durationMs + this.#gestureHoldMs);
+          }
+          this.typewriter.setSyncedIntervalMs(syncedIntervalMs(text, event.durationMs));
+        }
+        this.#revealTo(turn, turn.beatEnd);
+        break;
+      }
+      case 'speech_error':
+        this.#onFailure?.('voice', event.error ?? 'voice-failed');
+        this.#endSpeech(turn);
+        break;
+      case 'speech_done':
+        this.#endSpeech(turn);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** The reply's first moment: the avatar takes its tags and the text may show. */
+  #start(turn: Turn): void {
+    if (turn.started) return;
+    if (turn.sawTags) {
+      const { emotion, attitude } = turn.state();
+      this.#lastEmotion = emotion;
+      this.#lastAttitude = attitude;
+      this.#stage.set({ emotion, attitude });
+      // Every reply takes over the gesture: without one, even a studio pick is reset.
+      this.#stage.setGesture?.(turn.gesture);
+      if (turn.gesture !== null) this.#scheduleGestureRelease(this.#gestureHoldMs);
+    } else {
+      this.#stage.setGesture?.(null);
+    }
+    turn.markStarted();
+  }
+
+  /** No more beats will come: shows what the voice did not cover at the player's text speed. */
+  #endSpeech(turn: Turn): void {
+    turn.closeSpeech();
+    this.#start(turn);
+    if (turn.revealed < turn.reply.length) {
+      this.typewriter.setSyncedIntervalMs(undefined);
+      this.#revealTo(turn, turn.reply.length);
+    }
+    this.#settleIfRevealed();
+  }
+
+  /** Hands the reply up to `end` to the typewriter; every reveal goes through here, so no text shows twice. */
+  #revealTo(turn: Turn, end: number): void {
+    if (end > turn.revealed) {
+      this.typewriter.push(turn.reply.slice(turn.revealed, end));
+      turn.revealed = end;
+    }
+    if (turn.skipped || this.#away) this.typewriter.flush();
+  }
+
   async #record(turn: Turn, end: TurnEnd): Promise<void> {
     const live = turn.state();
     const failure: TurnFailure | undefined =
       end.kind === 'done' ? undefined : end.kind === 'cancelled' ? 'cancelled' : failureOf(end.error);
     if (end.kind === 'done') {
-      const spoken = turn.reply.trim();
-      const durationMs = spoken
-        ? await this.#backend
-            .speakReply(turn.id, live.userText, spoken, live.emotion)
-            .catch((error: unknown) => {
-              this.#onFailure?.('voice', String(error));
-              return 0;
-            })
-        : 0;
-      if (turn.sawTags) {
-        this.#lastEmotion = live.emotion;
-        this.#lastAttitude = live.attitude;
-        this.#stage.set({ emotion: live.emotion, attitude: live.attitude });
-        // Every reply takes over the gesture: without one, even a studio pick is reset.
-        this.#stage.setGesture?.(turn.gesture);
-        if (turn.gesture !== null) {
-          this.#scheduleGestureRelease(Math.max(0, durationMs) + this.#gestureHoldMs);
-        }
-      } else {
-        this.#stage.setGesture?.(null);
-      }
+      if (turn.speech === 'active') this.#backend.finishSpeechText(turn.id);
+      else this.#endSpeech(turn);
+      // Busy until the voice starts, so the view keeps its thinking indicator.
+      turn.awaitingVoice = true;
+      await turn.start;
+      turn.awaitingVoice = false;
       turn.patch({ status: 'done' });
-      if (turn.reply) {
-        const pace = syncedIntervalMs(turn.reply, durationMs);
-        if (pace !== undefined) this.typewriter.setIntervalMs(pace);
-        this.typewriter.push(turn.reply);
-        if (this.#away) this.typewriter.flush();
-      }
     } else {
+      turn.closeSpeech();
       turn.patch({ status: end.kind, failure, error: end.error || undefined });
-      if (turn.reply) this.typewriter.push(turn.reply);
+      this.#revealTo(turn, turn.reply.length);
       this.typewriter.flush();
       this.#backend.stopSpeech();
       this.#stage.setGesture?.(null);
@@ -434,10 +592,12 @@ export class TalkLoop {
     this.#settleIfRevealed();
   }
 
-  /** A finished turn whose text is fully shown hands over to the history list. */
+  /** A finished turn whose beats all started and whose text is fully shown hands over to the history list. */
   #settleIfRevealed(): void {
-    const live = this.#turn()?.state();
-    if (live?.status === 'done' && live.recorded && !this.typewriter.typing) this.#settle();
+    const turn = this.#turn();
+    if (turn?.speech !== 'ended' || this.typewriter.typing) return;
+    const live = turn.state();
+    if (live.status === 'done' && live.recorded) this.#settle();
   }
 
   #clearGestureTimer(): void {
@@ -462,6 +622,7 @@ export class TalkLoop {
   #settle(): void {
     const turn = this.#turn();
     if (!turn || turn.busy) return;
+    turn.closeSpeech();
     batch(() => {
       this.typewriter.reset();
       this.#turn.set(null);

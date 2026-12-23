@@ -1,7 +1,7 @@
 // The voice control of one recorded reply, shared by the dialogue box and the
 // chat log so both always show the same state.
 import { signal, View } from 'nsh';
-import { RyzaTalk } from 'core';
+import { RyzaTalk, type JsSpeechEvent } from 'core';
 import { t } from '../../i18n';
 import { toast } from '../../state/toast';
 import { Button, Icon, type ButtonSize, type IconColor } from '../../ui';
@@ -9,9 +9,26 @@ import { Button, Icon, type ButtonSize, type IconColor } from '../../ui';
 /** The history id of the reply being spoken, until it plays or fails (`''`: none). */
 const speaking = signal('');
 
+/** Toasts when a later part of a replay fails, after its call already resolved. Live turns report through the loop. */
+export function reportLateFailure(event: JsSpeechEvent): void {
+  if (event.kind === 'speech_error' && event.entryId) toast.error(t('talk.voice_failed'), event.error);
+}
+
+let listening = false;
+
+/** Subscribes {@link reportLateFailure} once, on first use. */
+function listenForLateFailures(): void {
+  if (listening) return;
+  listening = true;
+  void RyzaTalk.onSpeechEvent(reportLateFailure).catch(() => {
+    listening = false;
+  });
+}
+
 /** Replays the recorded voice, or translates and synthesizes the reply again; toasts when it cannot speak. */
 async function speak(entryId: string, hasVoice: boolean): Promise<void> {
   speaking.set(entryId);
+  listenForLateFailures();
   try {
     const spoken = await (hasVoice ? RyzaTalk.replayEntry(entryId) : RyzaTalk.regenerateEntry(entryId));
     if (!spoken) toast.show(t('talk.voice_unavailable'));

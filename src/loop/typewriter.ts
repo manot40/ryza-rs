@@ -35,7 +35,11 @@ export class TypewriterBuffer {
   #chars: string[] = [];
   #index = 0;
   #timer: number | undefined;
-  readonly #baseIntervalMs: number;
+  /** The player's text speed. */
+  #baseIntervalMs: number;
+  /** The pace of the voice being played, which wins over the text speed. */
+  #syncedIntervalMs: number | undefined;
+  /** The pace the running timer was started with. */
   #intervalMs: number;
   readonly #clock: TypewriterClock;
   readonly #onIdle: (() => void) | undefined;
@@ -62,9 +66,23 @@ export class TypewriterBuffer {
     return this.#index < this.#chars.length;
   }
 
-  /** Changes the pace; applies from the next tick. */
+  /** Changes the text speed; applies from the next tick unless a synced pace is set. */
   setIntervalMs(ms: number): void {
-    this.#intervalMs = Math.max(1, ms);
+    this.#baseIntervalMs = Math.max(1, ms);
+    this.#applyPace();
+  }
+
+  /** Follows the voice at `ms` per character, or returns to the text speed (`undefined`). */
+  setSyncedIntervalMs(ms: number | undefined): void {
+    this.#syncedIntervalMs = ms === undefined ? undefined : Math.max(1, ms);
+    this.#applyPace();
+  }
+
+  #applyPace(): void {
+    const next = this.#syncedIntervalMs ?? this.#baseIntervalMs;
+    // Restarting an unchanged timer on every streamed chunk would stall it.
+    if (next === this.#intervalMs) return;
+    this.#intervalMs = next;
     if (this.#timer !== undefined) {
       this.#stopTimer();
       this.#startTimer();
@@ -86,10 +104,10 @@ export class TypewriterBuffer {
     this.#shown.set(this.#target());
   }
 
-  /** Clears the buffer for the next turn and restores the base pace. */
+  /** Clears the buffer for the next turn and restores the text speed. */
   reset(): void {
     this.#stopTimer();
-    this.#intervalMs = this.#baseIntervalMs;
+    this.setSyncedIntervalMs(undefined);
     this.#chars = [];
     this.#index = 0;
     this.#target.set('');

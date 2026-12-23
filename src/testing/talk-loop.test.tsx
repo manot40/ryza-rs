@@ -1,5 +1,5 @@
 import { expect, open, test, type App, type LayoutTreeNode } from 'nsh/test';
-import type { JsStreamEvent, JsTurnIds, JsTurnRecord } from 'core';
+import type { JsSpeechEvent, JsStreamEvent, JsTurnIds, JsTurnRecord } from 'core';
 import { TalkLoop, type TalkBackend } from '../loop/talk-loop';
 import { TypewriterBuffer, type TypewriterClock } from '../loop/typewriter';
 import { resolveGestureId, stage } from '../state/stage-handle';
@@ -34,13 +34,14 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-/** A backend that records calls and lets the test emit events. */
-function fakeBackend() {
+/** A backend that records calls and lets the test emit events. With `voice`, replies are spoken. */
+function fakeBackend(voice = false) {
   const calls: string[] = [];
   const records: JsTurnRecord[] = [];
   const beginArgs: { turnId: string; text: string; emotion: string; attitude: string }[] = [];
   let listener: ((event: JsStreamEvent) => void) | undefined;
   let live = 0;
+  const speech = new Set<(event: JsSpeechEvent) => void>();
   const backend: TalkBackend = {
     onStream: (cb) => {
       listener = cb;
@@ -68,9 +69,21 @@ function fakeBackend() {
       const ids: JsTurnIds = { userId: 'u1', replyId: record.completed ? 'r1' : '' };
       return Promise.resolve(ids);
     },
-    speakReply: (_turnId, _userText, text) => {
-      calls.push(`speak:${text}`);
-      return Promise.resolve(0);
+    onSpeechEvent: (cb) => {
+      speech.add(cb);
+      return Promise.resolve(() => {
+        speech.delete(cb);
+      });
+    },
+    beginSpeech: (turnId, _userText, emotion) => {
+      calls.push(`speech:${turnId}:${emotion}`);
+      return Promise.resolve(voice);
+    },
+    pushSpeechText: (_turnId, chunk) => {
+      calls.push(`push:${chunk}`);
+    },
+    finishSpeechText: () => {
+      calls.push('finish-speech');
     },
     stopSpeech: () => {
       calls.push('stop-speech');
@@ -81,8 +94,12 @@ function fakeBackend() {
     calls,
     records,
     beginArgs,
-    listeners: () => live,
+    /** Open stream and speech subscriptions. */
+    listeners: () => live + speech.size,
     emit: (event: JsStreamEvent) => listener?.(event),
+    emitSpeech: (event: Partial<JsSpeechEvent> & { kind: string; turnId: string }) => {
+      for (const cb of [...speech]) cb({ beatIndex: 0, durationMs: 0, ...event });
+    },
   };
 }
 
@@ -156,9 +173,9 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Ready?' });
   loop.handle({ kind: 'state', turnId: 'turn-a', stateJson: '{"quest":{"step_add":1}}' });
   await settle();
-  // Tags are held until done + speakReply resolves.
+  // Without a voice, tags and text are held until the reply ends.
   expect(stagePatches).toEqual([]);
-  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual([]);
+  expect(fake.calls.filter((call) => call.startsWith('speech:'))).toEqual(['speech:turn-a:happy']);
   expect(loop.live()?.thinking).toBe('hmm');
 
   clock.tick(1);
@@ -167,7 +184,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   await settle();
   await settle();
   expect(stagePatches).toEqual(['happy/agree']);
-  expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual(['speak:Hi! Ready?']);
+  expect(fake.calls.filter((call) => call.startsWith('push:'))).toEqual([]);
   expect(fake.records).toEqual([
     {
       turnId: 'turn-a',
@@ -181,7 +198,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   ]);
   expect(loop.busy()).toBe(false);
   expect(loop.live()?.status).toBe('done');
-  // The typewriter starts once TTS is ready and hands over to history once caught up.
+  // The typewriter hands over to history once caught up.
   clock.tick(1);
   expect(loop.typewriter.shown()).toBe('H');
   clock.tick(9);
@@ -227,53 +244,309 @@ test('a reply changes only the avatar tags it names and keeps the picked ones', 
   expect(await reply({ emotion: 'angry', attitude: 'deny' })).toBe('angry/deny angry');
 });
 
-test('typewriter and avatar tags stay deferred until speakReply resolves and fire once audio starts', async () => {
-  const fake = fakeBackend();
-  const speechGate = deferred<number>();
-  const intervals: number[] = [];
-  const stagePatches: string[] = [];
-  const gestures: (string | null)[] = [];
+/** A loop with a spoken reply, driven event by event. */
+async function voicedTurn(options: { gestureHoldMs?: number } = {}) {
+  const fake = fakeBackend(true);
   const clock = manualClock();
+  const seen = {
+    paces: [] as number[],
+    tags: [] as string[],
+    gestures: [] as (string | null)[],
+    failures: [] as string[],
+  };
+  let turns = 0;
   const loop = new TalkLoop({
-    backend: {
-      ...fake.backend,
-      speakReply: () => speechGate.promise,
-    },
+    backend: fake.backend,
     stage: {
-      set: (patch) => stagePatches.push(`${patch.emotion}/${patch.attitude}`),
-      setGesture: (gesture) => gestures.push(gesture),
+      set: (patch) => seen.tags.push(`${patch.emotion}/${patch.attitude}`),
+      setGesture: (gesture) => seen.gestures.push(gesture),
+      clearLlmGesture: () => seen.gestures.push('released'),
     },
     typewriter: {
+      intervalMs: 20,
       clock: {
         setInterval: (handler, ms) => {
-          intervals.push(ms);
+          seen.paces.push(ms);
           return clock.clock.setInterval(handler, ms);
         },
         clearInterval: (id) => clock.clock.clearInterval(id),
       },
     },
-    nextTurnId: () => 'turn-sync',
+    gestureHoldMs: options.gestureHoldMs,
+    nextTurnId: () => `turn-${(turns += 1)}`,
+    onFailure: (failure, message) => seen.failures.push(`${failure}:${message}`),
   });
   await loop.send('hi');
-  loop.handle({ kind: 'tags', turnId: 'turn-sync', emotion: 'happy', attitude: 'agree', gesture: 'wave' });
-  loop.handle({ kind: 'text', turnId: 'turn-sync', text: 'Hello!' });
-  loop.handle({ kind: 'done', turnId: 'turn-sync' });
-  await settle();
-  // Still awaiting translator/TTS: thinking indicator stays up and nothing has typed or animated.
-  expect(loop.busy()).toBe(true);
-  expect(loop.typewriter.shown()).toBe('');
-  expect(stagePatches).toEqual([]);
-  expect(gestures).toEqual([]);
+  /** Feeds one stream event of the current turn. */
+  const stream = async (event: Partial<JsStreamEvent> & { kind: string }) => {
+    loop.handle({ turnId: `turn-${turns}`, ...event });
+    await settle();
+  };
+  /** Feeds one speech event of the current turn. */
+  const speak = async (event: Partial<JsSpeechEvent> & { kind: string }) => {
+    fake.emitSpeech({ turnId: `turn-${turns}`, ...event });
+    await settle();
+  };
+  const beat = (beatIndex: number, text: string, durationMs: number) =>
+    speak({ kind: 'beat_started', beatIndex, text, durationMs });
+  await stream({ kind: 'tags', emotion: 'happy', attitude: 'agree', gesture: 'wave' });
+  return { fake, clock, loop, seen, stream, speak, beat };
+}
 
-  speechGate.resolve(300);
-  await settle();
-  await settle();
+const BEAT_0 = 'Hi there! ';
+const BEAT_1 = 'Shall we go?';
+
+test('the synced pace overrides the text speed until it is lifted or the buffer resets', () => {
+  const paces: number[] = [];
+  const clock = manualClock();
+  const buffer = new TypewriterBuffer({
+    clock: {
+      setInterval: (handler, ms) => {
+        paces.push(ms);
+        return clock.clock.setInterval(handler, ms);
+      },
+      clearInterval: (id) => clock.clock.clearInterval(id),
+    },
+  });
+  buffer.setIntervalMs(40);
+  buffer.setSyncedIntervalMs(15);
+  buffer.push('abc');
+  // The player moves the text speed slider while the voice sets the pace.
+  buffer.setIntervalMs(50);
+  buffer.setSyncedIntervalMs(undefined);
+  expect(paces.at(-1)).toBe(50);
+  expect(paces.slice(0, -1).every((ms) => ms === 15)).toBe(true);
+  buffer.setSyncedIntervalMs(15);
+  buffer.reset();
+  buffer.push('d');
+  expect(paces.at(-1)).toBe(50);
+});
+
+test('beat 0 starts tags, gesture and typewriter before the reply ends and beat 1 paces on its start', async () => {
+  const { fake, clock, loop, seen, stream, speak, beat } = await voicedTurn();
+  await stream({ kind: 'text', text: 'Hi ' });
+  await stream({ kind: 'text', text: 'there! ' });
+  expect(fake.calls.filter((call) => /^(speech|push)/.test(call))).toEqual([
+    'speech:turn-1:happy',
+    'push:Hi ',
+    'push:there! ',
+  ]);
+  expect(seen.tags).toEqual([]);
+  expect(loop.typewriter.target()).toBe('');
+
+  await beat(0, BEAT_0, 500);
+  expect(seen.tags).toEqual(['happy/agree']);
+  expect(seen.gestures).toEqual(['wave']);
+  expect(seen.paces).toEqual([45]);
+  clock.tick(4);
+  expect(loop.typewriter.shown()).toBe('Hi t');
+  expect(loop.busy()).toBe(true);
+
+  await stream({ kind: 'text', text: BEAT_1 });
+  expect(loop.typewriter.target()).toBe(BEAT_0);
+  await stream({ kind: 'dialogue_end' });
+  expect(fake.calls.filter((call) => call === 'finish-speech').length).toBe(1);
+  expect(loop.busy()).toBe(true);
+  await stream({ kind: 'done' });
+  expect(loop.live()?.status).toBe('done');
   expect(loop.busy()).toBe(false);
-  expect(stagePatches).toEqual(['happy/agree']);
-  expect(gestures).toEqual(['wave']);
-  expect(intervals).toEqual([45]);
+  expect(fake.records.map((record) => record.replyText)).toEqual([BEAT_0 + BEAT_1]);
+
+  // Beat 0 is fully typed, but the turn stays live for Beat 1.
+  clock.tick(20);
+  expect(loop.typewriter.shown()).toBe(BEAT_0);
+  expect(loop.live()).not.toBe(null);
+  await beat(1, BEAT_1, 800);
+  await speak({ kind: 'speech_done' });
+  expect(seen.paces.at(-1)).toBe(60);
+  expect(seen.tags).toEqual(['happy/agree']);
+  expect(loop.live()).not.toBe(null);
+  clock.tick(BEAT_1.length);
+  expect(loop.live()).toBe(null);
+  expect(fake.listeners()).toBe(0);
+});
+
+test('a short reply keeps streaming until its voice starts', async () => {
+  const { loop, clock, stream, speak, beat } = await voicedTurn();
+  await stream({ kind: 'text', text: 'Hello!' });
+  await stream({ kind: 'done' });
+  expect(loop.live()?.status).toBe('streaming');
+  expect(loop.busy()).toBe(true);
+  expect(loop.typewriter.target()).toBe('');
+  await beat(0, 'Hello!', 300);
+  expect(loop.live()?.status).toBe('done');
+  await speak({ kind: 'speech_done' });
   clock.tick(6);
   expect(loop.live()).toBe(null);
+});
+
+test('stopping while the voice is prepared keeps the finished reply', async () => {
+  const { fake, loop, clock, seen, stream, speak } = await voicedTurn();
+  await stream({ kind: 'text', text: 'Hello!' });
+  await stream({ kind: 'done' });
+  // The stream already ended: Rust has nothing left to abort.
+  fake.backend.abortTurn = () => Promise.resolve(false);
+  fake.calls.length = 0;
+  await loop.abort();
+  expect(fake.calls).toEqual(['stop-speech']);
+  expect(seen.tags).toEqual(['happy/agree']);
+  expect(loop.live()?.status).toBe('done');
+  expect(fake.records.map((record) => record.completed)).toEqual([true]);
+  await speak({ kind: 'speech_done' });
+  expect(loop.typewriter.target()).toBe('Hello!');
+  expect(seen.failures).toEqual([]);
+  clock.tick(6);
+  expect(loop.live()).toBe(null);
+});
+
+test('a turn stopped mid-stream is not revealed or tagged by its own speech ending', async () => {
+  const { fake, loop, seen, stream, speak } = await voicedTurn();
+  await stream({ kind: 'text', text: 'Hello' });
+  await loop.abort();
+  await speak({ kind: 'speech_done' });
+  expect(seen.tags).toEqual([]);
+  expect(loop.typewriter.target()).toBe('');
+  await stream({ kind: 'cancelled', error: 'cancelled' });
+  expect(loop.live()?.status).toBe('cancelled');
+  expect(seen.tags).toEqual([]);
+  expect(loop.typewriter.shown()).toBe('Hello');
+  expect(fake.records.map((record) => record.completed)).toEqual([false]);
+  expect(fake.listeners()).toBe(0);
+});
+
+test('stopping while the speech opens also stops the late session', async () => {
+  const { fake, loop, stream } = await voicedTurn();
+  const opening = deferred<boolean>();
+  fake.backend.beginSpeech = () => opening.promise;
+  await stream({ kind: 'text', text: 'Hello' });
+  await loop.abort();
+  fake.calls.length = 0;
+  opening.resolve(true);
+  await settle();
+  expect(fake.calls).toEqual(['stop-speech']);
+});
+
+test('a failed voice reveals the whole reply and is reported once', async () => {
+  for (const started of [false, true]) {
+    const { fake, loop, clock, seen, stream, speak, beat } = await voicedTurn();
+    await stream({ kind: 'text', text: BEAT_0 });
+    if (started) await beat(0, BEAT_0, 500);
+    await speak({ kind: 'speech_error', error: 'voice-failed' });
+    expect(seen.failures).toEqual(['voice:voice-failed']);
+    expect(seen.tags).toEqual(['happy/agree']);
+    expect(seen.paces.at(-1)).toBe(started ? 45 : 20);
+    // Text that still arrives is shown at the player's own speed.
+    await stream({ kind: 'text', text: BEAT_1 });
+    expect(seen.paces.at(-1)).toBe(20);
+    expect(loop.typewriter.target()).toBe(BEAT_0 + BEAT_1);
+    await stream({ kind: 'done' });
+    expect(loop.live()?.status).toBe('done');
+    expect(fake.records.map((record) => record.completed)).toEqual([true]);
+    clock.tick(BEAT_0.length + BEAT_1.length);
+    expect(loop.live()).toBe(null);
+    expect(seen.failures.length).toBe(1);
+  }
+});
+
+test('skipping mid-playback reveals all received text once, and later text as it arrives', async () => {
+  const { loop, stream, speak, beat } = await voicedTurn();
+  await stream({ kind: 'text', text: BEAT_0 });
+  // Nothing is shown yet, so there is nothing to skip.
+  loop.skipTypewriter();
+  expect(loop.typewriter.target()).toBe('');
+  await beat(0, BEAT_0, 500);
+  await stream({ kind: 'text', text: 'Shall ' });
+  loop.skipTypewriter();
+  expect(loop.typewriter.shown()).toBe(`${BEAT_0}Shall `);
+  await stream({ kind: 'text', text: 'we go?' });
+  expect(loop.typewriter.shown()).toBe(BEAT_0 + BEAT_1);
+  await beat(1, BEAT_1, 800);
+  expect(loop.typewriter.target()).toBe(BEAT_0 + BEAT_1);
+  await stream({ kind: 'done' });
+  await speak({ kind: 'speech_done' });
+  expect(loop.live()).toBe(null);
+});
+
+test('a follow-up message ignores beats of the turn it interrupted', async () => {
+  const { fake, loop, stream, beat } = await voicedTurn();
+  await stream({ kind: 'text', text: BEAT_0 + BEAT_1 });
+  await beat(0, BEAT_0, 500);
+  await stream({ kind: 'done' });
+  await loop.send('wait');
+  expect(loop.live()?.userText).toBe('wait');
+  fake.emitSpeech({ kind: 'beat_started', turnId: 'turn-1', beatIndex: 1, text: BEAT_1, durationMs: 800 });
+  fake.emitSpeech({ kind: 'speech_done', turnId: 'turn-1' });
+  await settle();
+  expect(loop.typewriter.target()).toBe('');
+  expect(loop.live()?.userText).toBe('wait');
+});
+
+test('a silent trailing beat neither flushes beat 0 nor shortens its gesture', async () => {
+  const { loop, clock, seen, stream, speak, beat } = await voicedTurn({ gestureHoldMs: 30 });
+  await stream({ kind: 'text', text: `${BEAT_0}*smiles*` });
+  await stream({ kind: 'done' });
+  await beat(0, BEAT_0, 200);
+  await beat(1, '*smiles*', 0);
+  await speak({ kind: 'speech_done' });
+  expect(loop.typewriter.shown()).toBe('');
+  clock.tick(BEAT_0.length);
+  expect(loop.typewriter.shown()).toBe(BEAT_0);
+  clock.tick(8);
+  expect(loop.live()).toBe(null);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(seen.gestures).toEqual(['wave']);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(seen.gestures).toEqual(['wave', 'released']);
+});
+
+test('speech cancelled from outside reveals the reply and frees the composer', async () => {
+  for (const streaming of [false, true]) {
+    const { loop, seen, stream, speak } = await voicedTurn();
+    await stream({ kind: 'text', text: 'Hello ' });
+    if (!streaming) await stream({ kind: 'done' });
+    await speak({ kind: 'speech_done' });
+    expect(seen.tags).toEqual(['happy/agree']);
+    expect(loop.typewriter.target()).toBe('Hello ');
+    if (streaming) {
+      expect(loop.busy()).toBe(true);
+      await stream({ kind: 'text', text: 'you!' });
+      await stream({ kind: 'done' });
+      expect(loop.typewriter.target()).toBe('Hello you!');
+    }
+    expect(loop.busy()).toBe(false);
+    expect(seen.failures).toEqual([]);
+  }
+});
+
+test('dialogue after the state block is shown and speech input still finishes', async () => {
+  const late = await voicedTurn();
+  await late.stream({ kind: 'text', text: BEAT_0 });
+  await late.stream({ kind: 'dialogue_end' });
+  await late.beat(0, BEAT_0, 500);
+  await late.speak({ kind: 'speech_done' });
+  await late.stream({ kind: 'text', text: BEAT_1 });
+  await late.stream({ kind: 'done' });
+  expect(late.loop.typewriter.target()).toBe(BEAT_0 + BEAT_1);
+  late.clock.tick(BEAT_0.length + BEAT_1.length);
+  expect(late.loop.live()).toBe(null);
+
+  const plain = await voicedTurn();
+  await plain.stream({ kind: 'text', text: BEAT_0 });
+  await plain.stream({ kind: 'done' });
+  expect(plain.fake.calls).toContain('finish-speech');
+});
+
+test('without a voice the reply shows when the dialogue ends, not when the state block does', async () => {
+  const { fake, loop, seen, stream } = await voicedTurn();
+  fake.backend.beginSpeech = () => Promise.reject(new Error('no audio'));
+  await stream({ kind: 'text', text: 'Hello!' });
+  expect(seen.tags).toEqual([]);
+  await stream({ kind: 'dialogue_end' });
+  expect(seen.tags).toEqual(['happy/agree']);
+  expect(loop.typewriter.target()).toBe('Hello!');
+  expect(loop.busy()).toBe(true);
+  await stream({ kind: 'done' });
+  expect(loop.busy()).toBe(false);
 });
 
 test('a delayed finalize keeps the finished turn intact and blocks the next send', async () => {
@@ -297,7 +570,10 @@ test('a delayed finalize keeps the finished turn intact and blocks the next send
       calls.push(`finish:${record.userText}`);
       return finishGate.promise;
     },
-    speakReply: () => Promise.resolve(0),
+    onSpeechEvent: () => Promise.resolve(() => undefined),
+    beginSpeech: () => Promise.resolve(false),
+    pushSpeechText: () => undefined,
+    finishSpeechText: () => undefined,
     stopSpeech: () => {
       calls.push('stop-speech');
     },
@@ -378,25 +654,6 @@ test("error and cancelled turns flush the typewriter and record only the player'
   expect(fake.calls).toContain('stop-speech');
 });
 
-test('a failed voice is reported and the turn still completes', async () => {
-  const fake = fakeBackend();
-  const failures: string[] = [];
-  const loop = new TalkLoop({
-    backend: { ...fake.backend, speakReply: () => Promise.reject(new Error('voice-failed')) },
-    stage: { set: () => undefined },
-    typewriter: { clock: manualClock().clock },
-    nextTurnId: () => 'turn-1',
-    onFailure: (failure) => failures.push(failure),
-  });
-  await loop.send('hi');
-  fake.emit({ kind: 'text', turnId: 'turn-1', text: 'Hello' });
-  fake.emit({ kind: 'done', turnId: 'turn-1' });
-  await settle();
-  expect(failures).toEqual(['voice']);
-  expect(loop.live()?.status).toBe('done');
-  expect(fake.records[0]?.completed).toBe(true);
-});
-
 test('a rejected start reports no-key without recording history', async () => {
   const fake = fakeBackend();
   const failures: string[] = [];
@@ -421,7 +678,7 @@ test('every ended turn releases its stream subscription', async () => {
     nextTurnId: () => `turn-${(turn += 1)}`,
   });
   await loop.send('one');
-  expect(fake.listeners()).toBe(1);
+  expect(fake.listeners()).toBe(2);
   fake.emit({ kind: 'done', turnId: 'turn-1' });
   await settle();
   expect(fake.listeners()).toBe(0);
@@ -763,6 +1020,38 @@ test('regenerate is busy in the dialogue box and the chat log until the voice pl
       expect(replyTextHas(app, 'Hello **there**, traveler!')).toBe(true);
     },
     { 'RyzaTalk.regenerateEntry': regenerateEntry }
+  );
+});
+
+test('the voice button subscribes once and toasts when a later part of a regenerated reply fails', async () => {
+  let regenerated = 0;
+  let subscribed = 0;
+  await withHarness(
+    async (app) => {
+      await app.waitFor('id:talk-input');
+      await exchange(app, 'late failure', 'id:probe-stream-reply');
+      expect(subscribed).toBe(0);
+      for (const presses of [1, 2]) {
+        await app.press('id:regenerate-voice');
+        await app.waitUntil(() => regenerated === presses, { timeout: 5000 });
+      }
+      expect(subscribed).toBe(1);
+      const failed = () => replyTextHas(app, 'Voice failed. Tap regenerate to try again.');
+      await app.host.send('probe-turn-speech-error');
+      expect(failed()).toBe(false);
+      await app.host.send('probe-entry-speech-error');
+      await app.waitUntil(failed, { timeout: 5000 });
+    },
+    {
+      'RyzaTalk.regenerateEntry': () => {
+        regenerated += 1;
+        return Promise.resolve(true);
+      },
+      'RyzaTalk.onSpeechEvent': () => {
+        subscribed += 1;
+        return Promise.resolve(null);
+      },
+    }
   );
 });
 
