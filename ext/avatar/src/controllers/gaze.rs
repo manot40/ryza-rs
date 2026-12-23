@@ -49,6 +49,9 @@ const HEAD_AIM_MAX_SPEED: f32 = 360.0;
 const BODY_AIM_SMOOTH_TAU: f32 = 0.2;
 /// Maximum body/center aim travel per second (control bone units).
 const BODY_AIM_MAX_SPEED: f32 = 260.0;
+/// Converts `gazeReturnToFront.exit` seconds (a settling duration) to an exponential time
+/// constant so the gaze is ~95% back in that time (`1 - e^-3 ≈ 0.95`) instead of dragging out.
+const EXIT_SETTLE_DIVISOR: f32 = 3.0;
 /// Default pointer saturation distance (`fingerTrackMaxRange`).
 const DEFAULT_FINGER_MAX_RANGE: f32 = 514.0;
 /// Default bone the pointer is measured from.
@@ -538,12 +541,16 @@ impl GazeController {
     fn update_pointer_weight(&mut self, dt: f32, pc: Option<&ProjectConfig>) {
         let engaged = self.pointer.is_some();
         let returns = pc.and_then(|c| c.gaze_return_to_front.as_ref());
-        let (want, timing) = if engaged {
-            (1.0, returns.and_then(|r| r.entry.as_ref()))
+        let (want, timing, tau_div) = if engaged {
+            (1.0, returns.and_then(|r| r.entry.as_ref()), 1.0)
         } else {
-            (0.0, returns.and_then(|r| r.exit.as_ref()))
+            (
+                0.0,
+                returns.and_then(|r| r.exit.as_ref()),
+                EXIT_SETTLE_DIVISOR,
+            )
         };
-        let tau = return_seconds(timing, self.pointer_norm);
+        let tau = return_seconds(timing, self.pointer_norm) / tau_div;
         self.pointer_weight += (want - self.pointer_weight) * exp_smoothing(dt, tau);
         if !engaged && self.pointer_weight < 0.004 {
             self.pointer_weight = 0.0;
@@ -963,17 +970,26 @@ mod tests {
         let engaged_eye = bones.offsets[EYE].x;
 
         gaze.set_pointer(None);
-        // After 0.5 s of a 1.0 s exit curve, the gaze is still easing back (not snapped in 0.12 s).
+        // After 0.5 s of a 1.0 s exit curve, the gaze is mostly back without snapping.
         for _ in 0..30 {
             frame(&mut gaze, &mut bones, Some(&pc), FRAME);
         }
         let mid_eye = bones.offsets[EYE].x;
         assert!(
-            mid_eye > engaged_eye * 0.4 && mid_eye < engaged_eye * 0.9,
+            mid_eye > engaged_eye * 0.15 && mid_eye < engaged_eye * 0.5,
             "mid_eye = {mid_eye}, engaged = {engaged_eye}"
         );
+        // After the full 1.0 s exit duration, the gaze has nearly settled.
+        for _ in 0..30 {
+            frame(&mut gaze, &mut bones, Some(&pc), FRAME);
+        }
+        let settled_eye = bones.offsets[EYE].x;
+        assert!(
+            settled_eye < engaged_eye * 0.15,
+            "settled_eye = {settled_eye}, engaged = {engaged_eye}"
+        );
 
-        for _ in 0..600 {
+        for _ in 0..300 {
             frame(&mut gaze, &mut bones, Some(&pc), FRAME);
         }
         assert_eq!(gaze.pointer_weight, 0.0);
