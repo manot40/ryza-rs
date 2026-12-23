@@ -7,6 +7,7 @@
 
 pub mod backend;
 pub mod cache;
+pub mod chunker;
 pub mod cues;
 pub mod emotion;
 pub mod prepare;
