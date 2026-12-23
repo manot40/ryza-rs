@@ -34,7 +34,7 @@ import { VoiceToggle, type VoiceFailure, type VoiceListener } from '../fx/VoiceT
 import { rewardBadge } from './chat-rows';
 import { dialogueTurns, dotWindowStart, MAX_TURN_DOTS, type DialogueTurn } from './dialogue-turns';
 import { ModePopover } from './ModePopover';
-import { regenerateReply, regenerating } from './replay';
+import { regenerateReply, regenerating, replayReply } from './replay';
 
 /** Text shadow mapped from the mockup's `.text-shadow-vn`. */
 const TEXT_SHADOW = [{ x: 0, y: 1, blur: 3, color: '#000000d9' }];
@@ -270,7 +270,9 @@ export function DialogueBox(props: DialogueBoxProps) {
     const turn = live();
     return turn?.status === 'error' || turn?.status === 'cancelled' ? turn : null;
   };
-  const canRegenerate = () => !shown()?.live && replyText().length > 0;
+  const canVoice = () => !shown()?.live && replyText().length > 0;
+  // A recorded voice replays exactly; a reply without one (timeout, failed translation) offers a retry.
+  const hasVoice = () => session().history.some((entry) => entry.id === entryId() && entry.hasVoice);
   const voiceBusy = () => regenerating() === entryId();
   const canFavorite = () => !shown()?.live && entryId().length > 0;
   const favorite = () => session().history.find((entry) => entry.id === entryId())?.favorite === true;
@@ -327,17 +329,17 @@ export function DialogueBox(props: DialogueBoxProps) {
               style={{ textShadow: TEXT_SHADOW }}>
               {t('talk.ryza_name')}
             </Text>
-            <If when={canRegenerate()}>
+            <If when={canVoice()}>
               <Button
-                testID="regenerate-voice"
+                testID={hasVoice() ? 'replay-voice' : 'regenerate-voice'}
                 size="icon"
                 variant="ghost"
                 class="size-6 shrink-0 mt-1"
                 disabled={voiceBusy()}
-                accessibilityLabel={t('talk.regenerate_voice')}
-                onPress={() => void regenerateReply(entryId())}>
+                accessibilityLabel={t(hasVoice() ? 'talkview.replay_voice' : 'talk.regenerate_voice')}
+                onPress={() => void (hasVoice() ? replayReply : regenerateReply)(entryId())}>
                 <View class={voiceBusy() ? 'animate-spin motion-reduce:animate-none' : ''}>
-                  <Icon name="rotate-cw" size={14} color="foreground" />
+                  <Icon name={hasVoice() ? 'volume-2' : 'rotate-cw'} size={14} color="foreground" />
                 </View>
               </Button>
             </If>
