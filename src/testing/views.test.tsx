@@ -154,6 +154,8 @@ test('claiming a finished main quest celebrates and advances the chain', async (
     await app.press('id:go-quest');
     await app.waitFor('id:claim-main');
     await app.waitUntil(() => app.enabled('id:claim-main'));
+    // The goal toast must be gone, or two toasts could show at the end.
+    await app.waitUntil(() => !app.shows('id:toast-dismiss'));
     await app.press('id:claim-main');
     await app.waitFor('text:overlay:questClear');
     await app.waitUntil(() => hasText(app, 'Main Quest #2'));

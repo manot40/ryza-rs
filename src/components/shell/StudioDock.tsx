@@ -42,13 +42,48 @@ const EMOTIONS = [
   'angry',
   'cuddle',
 ] as const;
-/** One-shot motions to try (the rigs' tap-reaction overlays). */
-const MOTIONS = [
-  'motion_touch_A_001_active',
-  'motion_touch_A_004_active',
-  'motion_touch_A_005_active',
-  'motion_touch_A_006_active',
-] as const;
+/** Base idle animations shipped in the bundled `.skel` rigs (`motion_A_001_idle`..). */
+function idlePoses(count: number): readonly string[] {
+  return Array.from({ length: count }, (_, i) => `motion_A_${String(i + 1).padStart(3, '0')}_idle`);
+}
+const SITTING_POSES = idlePoses(34);
+/** The rigs allow poses 29-34 (tilted legs) only with the legs down. */
+const AGURA_POSES = SITTING_POSES.slice(0, 28);
+const STANDING_POSES = idlePoses(7);
+
+interface GesturePreset {
+  readonly id: string;
+  readonly label: () => string;
+}
+
+/** Curated additive arm/sway presets (`MotionGroups`) for the standing rig (`_99`). */
+const STANDING_GESTURES: readonly GesturePreset[] = [
+  { id: 'grp_fg_004', label: () => t('rpg.gesture_hands_back') },
+  { id: 'grp_fg_001', label: () => t('rpg.gesture_hands_hips') },
+  { id: 'grp_fg_002', label: () => t('rpg.gesture_arms_crossed') },
+  { id: 'grp_fg_003', label: () => t('rpg.gesture_wave') },
+  { id: 'grp_fg_g_009', label: () => t('rpg.gesture_hand_cheek') },
+  { id: 'grp_fg_g_008', label: () => t('rpg.gesture_whisper') },
+  { id: 'grp_fg_g_006', label: () => t('rpg.gesture_cat_paw') },
+  { id: 'grp_eh_11', label: () => t('rpg.gesture_sway') },
+  { id: 'grp_eh_21', label: () => t('rpg.gesture_bounce') },
+];
+
+/** Curated additive arm/sway presets (`MotionGroups`) for the sitting rigs (`_01`). */
+const SITTING_GESTURES: readonly GesturePreset[] = [
+  { id: 'grp_b_05', label: () => t('rpg.gesture_arms_crossed') },
+  { id: 'grp_b_03', label: () => t('rpg.gesture_hands_hips') },
+  { id: 'grp_b_07', label: () => t('rpg.gesture_hands_chest') },
+  { id: 'grp_b_02', label: () => t('rpg.gesture_hands_clasped') },
+  { id: 'grp_b_12', label: () => t('rpg.gesture_stretch') },
+  { id: 'grp_fg_016', label: () => t('rpg.gesture_double_peace') },
+  { id: 'grp_fg_018', label: () => t('rpg.gesture_whisper') },
+  { id: 'grp_fg_020', label: () => t('rpg.gesture_shush') },
+  { id: 'grp_fg_021', label: () => t('rpg.gesture_point') },
+  { id: 'grp_fg_024', label: () => t('rpg.gesture_clap') },
+  { id: 'grp_eh_10', label: () => t('rpg.gesture_sway') },
+  { id: 'grp_eh_30', label: () => t('rpg.gesture_bounce') },
+];
 
 const EMOTION_LABEL: Record<(typeof EMOTIONS)[number], () => string> = {
   neutral: () => t('rpg.emotion_neutral'),
@@ -65,6 +100,7 @@ const EMOTION_LABEL: Record<(typeof EMOTIONS)[number], () => string> = {
 const TABS: readonly { tab: StudioTab; label: () => string }[] = [
   { tab: 'expression', label: () => t('rpg.expression') },
   { tab: 'motion', label: () => t('rpg.motion') },
+  { tab: 'gesture', label: () => t('rpg.gesture') },
   { tab: 'costume', label: () => t('drawer.costumes') },
   { tab: 'display', label: () => t('rpg.display') },
 ];
@@ -137,6 +173,47 @@ export function StudioDock() {
     if (!untracked(studioOpen)) shown.set(next);
     else if (!swapping) void swapRow();
   });
+  /** Manually pinned idle pose (`null` = automatic idle cycling). */
+  const pinnedPose = signal<string | null>(null);
+  const selectPose = (next: string | null) => {
+    const resolved = next !== null && untracked(pinnedPose) === next ? null : next;
+    pinnedPose.set(resolved);
+    stage.handle()?.setPose(resolved);
+  };
+  /** Manually pinned additive gesture (`null` = automatic gestures). */
+  const pinnedGesture = signal<string | null>(null);
+  const selectGesture = (next: string | null) => {
+    const resolved = next !== null && untracked(pinnedGesture) === next ? null : next;
+    pinnedGesture.set(resolved);
+    stage.handle()?.setGesture(resolved);
+  };
+  /** Clear any pinned pose/gesture when posture or outfit changes (rig sets differ). */
+  let pinnedFor = '';
+  effect(() => {
+    // The whole shell snapshot is one signal: gold, stage or rim changes land here too.
+    const rig = `${shell().posture}|${shell().skin}`;
+    if (rig === pinnedFor) return;
+    pinnedFor = rig;
+    if (untracked(pinnedPose) !== null) {
+      pinnedPose.set(null);
+      stage.handle()?.setPose(null);
+    }
+    if (untracked(pinnedGesture) !== null) {
+      pinnedGesture.set(null);
+      stage.handle()?.setGesture(null);
+    }
+  });
+  const isStandingRig = () => {
+    const loaded = shell().stageSkin || shell().skin;
+    if (loaded.endsWith('_99')) return true;
+    if (loaded.endsWith('_01')) return false;
+    return shell().posture === 'posture_standing';
+  };
+  const poses = () => {
+    if (isStandingRig()) return STANDING_POSES;
+    return shell().posture === 'posture_sitting_agura' ? AGURA_POSES : SITTING_POSES;
+  };
+  const gestures = () => (isStandingRig() ? STANDING_GESTURES : SITTING_GESTURES);
   /** Index into `POSTURES`; standing until the shell snapshot arrives. */
   const posture = () =>
     Math.max(
@@ -186,17 +263,72 @@ export function StudioDock() {
             </Each>
           </If>
           <If when={shown() === 'motion'}>
-            <Each of={[...MOTIONS]}>
-              {(motion, index) => (
+            <Button
+              testID="pose-auto"
+              variant="toggle"
+              selected={pinnedPose() === null}
+              class={PILL}
+              style={HUD_GLASS}
+              onPress={() => selectPose(null)}>
+              <Text
+                class={cn(
+                  'text-xs font-medium',
+                  pinnedPose() === null ? 'text-primary-foreground' : 'text-slate-200'
+                )}>
+                {t('settings.lang_auto')}
+              </Text>
+            </Button>
+            <Each of={poses()}>
+              {(pose, index) => (
                 <Button
                   testID={`motion-${index() + 1}`}
                   variant="toggle"
+                  selected={pinnedPose() === pose()}
                   class={PILL}
                   style={HUD_GLASS}
-                  onPress={() => stage.handle()?.triggerMotion(motion())}>
-                  <Icon name="hand" size={12} color="gold" />
-                  <Text class="text-xs font-medium text-slate-200">
-                    {t('rpg.motion_0', { p0: index() + 1 })}
+                  onPress={() => selectPose(pose())}>
+                  <Text
+                    class={cn(
+                      'text-xs font-medium',
+                      pinnedPose() === pose() ? 'text-primary-foreground' : 'text-slate-200'
+                    )}>
+                    {`#${index() + 1}`}
+                  </Text>
+                </Button>
+              )}
+            </Each>
+          </If>
+          <If when={shown() === 'gesture'}>
+            <Button
+              testID="gesture-auto"
+              variant="toggle"
+              selected={pinnedGesture() === null}
+              class={PILL}
+              style={HUD_GLASS}
+              onPress={() => selectGesture(null)}>
+              <Text
+                class={cn(
+                  'text-xs font-medium',
+                  pinnedGesture() === null ? 'text-primary-foreground' : 'text-slate-200'
+                )}>
+                {t('settings.lang_auto')}
+              </Text>
+            </Button>
+            <Each of={gestures()}>
+              {(item) => (
+                <Button
+                  testID={`gesture-${item().id}`}
+                  variant="toggle"
+                  selected={pinnedGesture() === item().id}
+                  class={PILL}
+                  style={HUD_GLASS}
+                  onPress={() => selectGesture(item().id)}>
+                  <Text
+                    class={cn(
+                      'text-xs font-medium',
+                      pinnedGesture() === item().id ? 'text-primary-foreground' : 'text-slate-200'
+                    )}>
+                    {item().label()}
                   </Text>
                 </Button>
               )}

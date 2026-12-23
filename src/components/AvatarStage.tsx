@@ -89,8 +89,10 @@ const GpuStage = gpuView<AvatarStageNativeProps, AvatarStageEvents>('ryza.avatar
 
 /** Imperative stage commands (forwarded via `RyzaAvatar.sendCommand`). Safe before mount. */
 export interface AvatarStageHandle {
-  /** Plays a one-shot animation now. */
-  triggerMotion(name: string): void;
+  /** Pins an idle base pose on track 0; `null` resumes automatic idle cycling. */
+  setPose(name: string | null): void;
+  /** Pins an additive gesture `MotionGroup` by id; `null` resumes automatic gestures. */
+  setGesture(groupId: string | null): void;
   /** Zoom 1, pan 0. */
   zoomReset(): void;
   /** Looks at a CSS point; `null` releases. */
@@ -103,7 +105,8 @@ let nextStageId = 1;
 
 function makeHandle(stageId: number): AvatarStageHandle {
   return {
-    triggerMotion: (name) => RyzaAvatar.sendCommand(stageId, 'triggerMotion', name),
+    setPose: (name) => RyzaAvatar.sendCommand(stageId, 'setPose', name),
+    setGesture: (groupId) => RyzaAvatar.sendCommand(stageId, 'setGesture', groupId),
     zoomReset: () => RyzaAvatar.sendCommand(stageId, 'zoomReset', null),
     setGazeTarget: (point) => RyzaAvatar.sendCommand(stageId, 'setGazeTarget', point),
     tapAt: (x, y) => RyzaAvatar.sendCommand(stageId, 'tapAt', { x, y }),

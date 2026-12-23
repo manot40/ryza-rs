@@ -202,6 +202,10 @@ pub enum CommandError {
 pub enum StageCommand {
     /// `triggerMotion(name)`: play a one-shot animation now.
     TriggerMotion(String),
+    /// `setPose(name)` (`null` returns to automatic idle cycling): pin a base idle pose.
+    SetPose(Option<String>),
+    /// `setGesture(groupId)` (`null` returns to automatic additives): pin an additive gesture group.
+    SetGesture(Option<String>),
     /// `zoomBy(delta)`: add to the player zoom (`1.0..=2.5`).
     ZoomBy(f32),
     /// `zoomReset()`: zoom 1, pan 0.
@@ -245,6 +249,42 @@ impl StageCommand {
                 .filter(|s| !s.is_empty())
                 .map(|s| Self::TriggerMotion(s.to_owned()))
                 .ok_or_else(|| bad("expected a motion name")),
+            "setPose" => {
+                if args.is_null() {
+                    return Ok(Self::SetPose(None));
+                }
+                args.as_str()
+                    .or_else(|| args.get("name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .map(|s| {
+                        if s.is_empty() {
+                            Self::SetPose(None)
+                        } else {
+                            Self::SetPose(Some(s.to_owned()))
+                        }
+                    })
+                    .ok_or_else(|| bad("expected a pose name or null"))
+            }
+            "setGesture" => {
+                if args.is_null() {
+                    return Ok(Self::SetGesture(None));
+                }
+                args.as_str()
+                    .or_else(|| {
+                        args.get("id")
+                            .or_else(|| args.get("groupId"))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::trim)
+                    .map(|s| {
+                        if s.is_empty() {
+                            Self::SetGesture(None)
+                        } else {
+                            Self::SetGesture(Some(s.to_owned()))
+                        }
+                    })
+                    .ok_or_else(|| bad("expected a gesture group id or null"))
+            }
             "zoomBy" => number(args, "delta")
                 .map(Self::ZoomBy)
                 .ok_or_else(|| bad("expected a number")),

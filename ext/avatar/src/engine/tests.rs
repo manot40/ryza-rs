@@ -326,6 +326,80 @@ fn trigger_motion_without_a_character_emits_an_error() {
 }
 
 #[test]
+fn set_pose_parses_string_object_and_null() {
+    assert_eq!(
+        StageCommand::parse("setPose", &serde_json::json!("motion_A_015_idle")).unwrap(),
+        StageCommand::SetPose(Some("motion_A_015_idle".into()))
+    );
+    assert_eq!(
+        StageCommand::parse(
+            "setPose",
+            &serde_json::json!({ "name": "motion_A_002_idle" })
+        )
+        .unwrap(),
+        StageCommand::SetPose(Some("motion_A_002_idle".into()))
+    );
+    assert_eq!(
+        StageCommand::parse("setPose", &serde_json::Value::Null).unwrap(),
+        StageCommand::SetPose(None)
+    );
+    assert_eq!(
+        StageCommand::parse("setPose", &serde_json::json!("")).unwrap(),
+        StageCommand::SetPose(None)
+    );
+}
+
+#[test]
+fn set_pose_without_a_character_emits_an_error_and_null_is_quiet() {
+    let mut engine = engine();
+
+    engine.command(&StageCommand::SetPose(None));
+    assert_eq!(events(&mut engine), []);
+
+    engine.command(&StageCommand::SetPose(Some("motion_A_015_idle".into())));
+    let events = events(&mut engine);
+    assert!(
+        matches!(events.as_slice(), [StageEvent::Error { message }] if message.contains("motion_A_015_idle")),
+        "events = {events:?}"
+    );
+}
+
+#[test]
+fn set_gesture_parses_string_object_and_null() {
+    assert_eq!(
+        StageCommand::parse("setGesture", &serde_json::json!("grp_fg_004")).unwrap(),
+        StageCommand::SetGesture(Some("grp_fg_004".into()))
+    );
+    assert_eq!(
+        StageCommand::parse("setGesture", &serde_json::json!({ "id": "grp_eh_11" })).unwrap(),
+        StageCommand::SetGesture(Some("grp_eh_11".into()))
+    );
+    assert_eq!(
+        StageCommand::parse("setGesture", &serde_json::Value::Null).unwrap(),
+        StageCommand::SetGesture(None)
+    );
+    assert_eq!(
+        StageCommand::parse("setGesture", &serde_json::json!("")).unwrap(),
+        StageCommand::SetGesture(None)
+    );
+}
+
+#[test]
+fn set_gesture_without_a_character_emits_an_error_and_null_is_quiet() {
+    let mut engine = engine();
+
+    engine.command(&StageCommand::SetGesture(None));
+    assert_eq!(events(&mut engine), []);
+
+    engine.command(&StageCommand::SetGesture(Some("grp_fg_004".into())));
+    let events = events(&mut engine);
+    assert!(
+        matches!(events.as_slice(), [StageEvent::Error { message }] if message.contains("grp_fg_004")),
+        "events = {events:?}"
+    );
+}
+
+#[test]
 fn tap_without_a_character_emits_nothing() {
     let mut engine = engine();
     engine.resize(540.0, 960.0);
@@ -1004,4 +1078,46 @@ fn triggered_motion_plays_without_additives_then_brings_them_back() {
     }
     assert!(!busy(&engine, POKE_TRACK), "the motion ends");
     assert!(additives(&engine) > 0, "additives return after it");
+}
+
+#[test]
+#[ignore = "requires .assets"]
+fn a_pose_pinned_cross_legged_keeps_the_legs_crossed_through_a_tap() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    engine.resize(400.0, 800.0);
+    engine.apply_props(&StageProps {
+        posture: Some("posture_sitting_agura".into()),
+        ..stage_props(None, Some("crf_skn_002_0001_01"))
+    });
+    let playing = |engine: &AvatarEngine<AssetRigSource>| -> Vec<usize> {
+        let avatar = engine.stage.avatar.as_ref().expect("avatar loaded");
+        let state = avatar.animation_state();
+        ADD_TRACKS
+            .into_iter()
+            .filter(|t| is_track_busy(state, *t))
+            .collect()
+    };
+    let run = |engine: &mut AvatarEngine<AssetRigSource>, frames| {
+        for _ in 0..frames {
+            engine.step(1.0 / 60.0);
+        }
+    };
+
+    engine.command(&StageCommand::SetPose(Some("motion_A_003_idle".into())));
+    run(&mut engine, 60);
+    let pinned = playing(&engine);
+    assert!(
+        !pinned.is_empty() && pinned.iter().all(|t| [13, 14].contains(t)),
+        "only the legs play: {pinned:?}"
+    );
+
+    engine.command(&StageCommand::TriggerMotion(
+        "motion_touch_A_001_active".into(),
+    ));
+    run(&mut engine, 12);
+    assert_eq!(playing(&engine), [0; 0]);
+    run(&mut engine, 60 * 15);
+    assert_eq!(playing(&engine), pinned);
 }

@@ -370,3 +370,102 @@ test('hiding the HUD closes the sidebar and the mode popover', async () => {
   expect(app.shows('id:mode-popover')).toBe(false);
   expect(app.texts()).toContain('mode-popover:false');
 });
+
+test('studio motion tab lists #1-#7 standing and #1-#34 sitting, persists on close, and resets via auto', async () => {
+  const app = await open('./harness.tsx', {
+    width: 1280,
+    height: 800,
+    platform: 'windows',
+    host: { params: { dataDir: '.ryza-data/shell-studio-pose-test' } },
+  });
+  await app.waitFor('id:rail-studio');
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  await app.press('id:studio-tab-motion');
+  await app.waitFor('id:pose-auto');
+  await app.waitFor('id:motion-1');
+  expect(app.shows('text:#1')).toBe(true);
+  expect(app.accessibility('id:pose-auto')?.selected).toBe(true);
+  expect(app.accessibility('id:motion-1')?.selected).toBe(false);
+
+  // Cycle posture until sitting so all 34 sitting idle poses appear.
+  for (let i = 0; i < 3 && !app.shows('id:motion-34'); i++) {
+    await app.press('id:studio-posture');
+    await app.wait(50);
+  }
+  await app.waitFor('id:motion-34');
+  expect(app.shows('text:#34')).toBe(true);
+
+  await app.press('id:motion-1');
+  await app.waitUntil(() => app.accessibility('id:motion-1')?.selected === true);
+  expect(app.accessibility('id:pose-auto')?.selected).toBe(false);
+
+  // Closing and reopening Studio keeps the last picked pose.
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:false');
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  await app.waitFor('id:motion-1');
+  expect(app.accessibility('id:motion-1')?.selected).toBe(true);
+  expect(app.accessibility('id:pose-auto')?.selected).toBe(false);
+
+  // Unrelated shell changes (here the rim light) leave the pin alone.
+  await app.press('id:studio-tab-display');
+  await app.waitFor('id:studio-rim');
+  const rim = app.accessibility('id:studio-rim')?.selected;
+  await app.press('id:studio-rim');
+  await app.waitUntil(() => app.accessibility('id:studio-rim')?.selected !== rim);
+  await app.press('id:studio-tab-motion');
+  await app.waitFor('id:motion-1');
+  expect(app.accessibility('id:motion-1')?.selected).toBe(true);
+
+  // Pressing Auto manually resets back to automatic idle cycling.
+  await app.press('id:pose-auto');
+  await app.waitUntil(() => app.accessibility('id:pose-auto')?.selected === true);
+  expect(app.accessibility('id:motion-1')?.selected).toBe(false);
+});
+
+test('studio gesture tab lists standing and sitting presets, persists on close, and resets via auto', async () => {
+  const app = await open('./harness.tsx', {
+    width: 1280,
+    height: 800,
+    platform: 'windows',
+    host: { params: { dataDir: '.ryza-data/shell-studio-gesture-test' } },
+  });
+  await app.waitFor('id:rail-studio');
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  await app.press('id:studio-tab-gesture');
+  await app.waitFor('id:gesture-auto');
+  expect(app.accessibility('id:gesture-auto')?.selected).toBe(true);
+
+  // Standing rig shows hands-behind-back (`grp_fg_004`) and sway (`grp_eh_11`).
+  // An earlier run left its posture in the data dir.
+  for (let i = 0; i < 3 && !app.shows('id:gesture-grp_fg_004'); i++) {
+    await app.press('id:studio-posture');
+    await app.wait(50);
+  }
+  await app.waitFor('id:gesture-grp_fg_004');
+  await app.press('id:gesture-grp_fg_004');
+  await app.waitUntil(() => app.accessibility('id:gesture-grp_fg_004')?.selected === true);
+  expect(app.accessibility('id:gesture-auto')?.selected).toBe(false);
+
+  // Closing and reopening Studio keeps the last picked gesture.
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:false');
+  await app.press('id:rail-studio');
+  await app.waitFor('text:studio:true');
+  await app.waitFor('id:gesture-grp_fg_004');
+  expect(app.accessibility('id:gesture-grp_fg_004')?.selected).toBe(true);
+
+  // Pressing Auto resets back to automatic gestures.
+  await app.press('id:gesture-auto');
+  await app.waitUntil(() => app.accessibility('id:gesture-auto')?.selected === true);
+
+  // Cycling to sitting switches the preset list to sitting gestures (`grp_b_05`).
+  for (let i = 0; i < 3 && !app.shows('id:gesture-grp_b_05'); i++) {
+    await app.press('id:studio-posture');
+    await app.wait(50);
+  }
+  await app.waitFor('id:gesture-grp_b_05');
+});

@@ -48,6 +48,130 @@ const FALLBACK_IDLE: [&str; 6] = [
     "motion_A_024_idle",
     "motion_A_025_idle",
 ];
+/// Standard standing base idles (`#1`–`#6`); `#7` (lean toward camera) is weighted by emotion.
+const STANDING_STANDARD_IDLES: [&str; 6] = [
+    "motion_A_001_idle",
+    "motion_A_002_idle",
+    "motion_A_003_idle",
+    "motion_A_004_idle",
+    "motion_A_005_idle",
+    "motion_A_006_idle",
+];
+
+/// Emotion-specific weight for standing pose `#7` (`motion_A_007_idle`, leaning toward the
+/// camera) relative to `1.0` each for `#1`–`#6` (total base weight `6.0`).
+fn standing_lean_weight(emotion: &str) -> f32 {
+    match emotion {
+        "tease" | "cuddle" => 4.0,
+        "happy" | "laughing" => 1.5,
+        "neutral" | "shy" => 0.3,
+        _ => 0.0,
+    }
+}
+
+/// Standard sitting subtle head-shift idles (`#1`–`#7`).
+const SITTING_SUBTLE_IDLES: [&str; 7] = [
+    "motion_A_001_idle",
+    "motion_A_002_idle",
+    "motion_A_003_idle",
+    "motion_A_004_idle",
+    "motion_A_005_idle",
+    "motion_A_006_idle",
+    "motion_A_007_idle",
+];
+
+/// Curated emotion-weighted sitting base-pose pool (`_01` rigs): `(subtle_weight, expressive)`.
+///
+/// `subtle_weight` applies to each of [`SITTING_SUBTLE_IDLES`] (`#1`–`#7`). Leg-tilting poses
+/// (`#29`, `#32`) are filtered out by the caller when `sitting_agura` is active.
+fn sitting_emotion_weights(emotion: &str) -> (f32, &'static [(&'static str, f32)]) {
+    match emotion {
+        "happy" => (
+            0.4,
+            &[
+                ("motion_A_008_idle", 3.0),
+                ("motion_A_025_idle", 3.0),
+                ("motion_A_022_idle", 2.0),
+                ("motion_A_024_idle", 2.0),
+                ("motion_A_009_idle", 1.0),
+                ("motion_A_026_idle", 1.0),
+            ],
+        ),
+        "laughing" => (
+            0.0,
+            &[
+                ("motion_A_008_idle", 3.0),
+                ("motion_A_025_idle", 3.0),
+                ("motion_A_010_idle", 3.0),
+                ("motion_A_009_idle", 1.0),
+                ("motion_A_022_idle", 1.0),
+                ("motion_A_024_idle", 1.0),
+            ],
+        ),
+        "tease" => (
+            0.0,
+            &[
+                ("motion_A_009_idle", 2.5),
+                ("motion_A_022_idle", 2.5),
+                ("motion_A_024_idle", 2.5),
+                ("motion_A_026_idle", 2.5),
+                ("motion_A_010_idle", 2.5),
+                ("motion_A_029_idle", 1.0),
+                ("motion_A_032_idle", 1.0),
+            ],
+        ),
+        "cuddle" => (
+            0.4,
+            &[
+                ("motion_A_009_idle", 3.0),
+                ("motion_A_022_idle", 3.0),
+                ("motion_A_024_idle", 3.0),
+                ("motion_A_029_idle", 2.0),
+                ("motion_A_032_idle", 2.0),
+                ("motion_A_018_idle", 0.4),
+            ],
+        ),
+        "shy" => (
+            1.0,
+            &[
+                ("motion_A_018_idle", 2.5),
+                ("motion_A_029_idle", 2.5),
+                ("motion_A_032_idle", 2.5),
+                ("motion_A_026_idle", 0.6),
+            ],
+        ),
+        "sad" => (
+            1.0,
+            &[
+                ("motion_A_018_idle", 2.0),
+                ("motion_A_029_idle", 2.0),
+                ("motion_A_032_idle", 2.0),
+            ],
+        ),
+        "crying" => (
+            1.5,
+            &[
+                ("motion_A_018_idle", 1.5),
+                ("motion_A_029_idle", 0.6),
+                ("motion_A_032_idle", 0.6),
+            ],
+        ),
+        "angry" => (
+            0.8,
+            &[("motion_A_010_idle", 3.5), ("motion_A_018_idle", 1.5)],
+        ),
+        _ => (
+            1.0,
+            &[
+                ("motion_A_018_idle", 1.2),
+                ("motion_A_026_idle", 1.2),
+                ("motion_A_025_idle", 0.5),
+                ("motion_A_029_idle", 0.5),
+                ("motion_A_032_idle", 0.5),
+            ],
+        ),
+    }
+}
 /// Emotions accepted by `setEmotion`.
 pub const EMOTIONS: [&str; 9] = [
     "neutral", "happy", "laughing", "tease", "shy", "cuddle", "sad", "crying", "angry",
@@ -191,6 +315,10 @@ impl OccupancyKind {
 
     fn is_single_leg(self) -> bool {
         matches!(self, Self::LegL | Self::LegR)
+    }
+
+    fn is_leg(self) -> bool {
+        self == Self::Leg || self.is_single_leg()
     }
 }
 
@@ -503,6 +631,8 @@ fn max_bone_displacement(
 #[derive(Debug, Clone, Copy)]
 pub struct MotionContext<'a> {
     gesture: &'a GestureData,
+    /// Active emotion name (empty when testing raw gesture tables without emotion weighting).
+    emotion: &'a str,
     /// Active emotion profile.
     pub profile: Option<&'a EmotionProfile>,
     /// Active intensity tables.
@@ -519,7 +649,7 @@ impl<'a> MotionContext<'a> {
     #[must_use]
     pub fn new(
         gesture: &'a GestureData,
-        emotion: &str,
+        emotion: &'a str,
         band: &str,
         t_band: &str,
         sitting_id: &'a str,
@@ -527,6 +657,7 @@ impl<'a> MotionContext<'a> {
         let profile = gesture.profile(emotion);
         Self {
             gesture,
+            emotion,
             profile,
             intensity: profile.and_then(|p| p.intensity(band)),
             tension: profile.and_then(|p| p.tension(t_band)),
@@ -576,11 +707,18 @@ impl<'a> MotionContext<'a> {
 
     /// Weighted idles for a pose type, falling back to freehand then [`FALLBACK_IDLE`]
     /// (legacy `idlesForType`).
+    ///
+    /// On bundled Ryza rigs (detected by their `motion_A_*_idle` clip sets), applies
+    /// emotion-specific base-pose weights so posture reflects the active emotion while
+    /// leaving custom `.crf` rigs on their own `_gesture.json` tables.
     fn idles_for_type<T: AnimationTracks + ?Sized>(
         &self,
         tracks: &T,
         pose_type: &str,
     ) -> Vec<(Cow<'a, str>, f32)> {
+        if let Some(weighted_pool) = self.emotion_idle_pool(tracks) {
+            return weighted_pool;
+        }
         let typed: Vec<_> = self
             .intensity
             .map_or(&[][..], |ip| ip.base_poses.as_slice())
@@ -609,6 +747,56 @@ impl<'a> MotionContext<'a> {
             .into_iter()
             .filter_map(|name| Some((pick_anim(tracks, Some(name))?, 1.0)))
             .collect()
+    }
+
+    /// Emotion-aware base-pose pool for bundled Ryza sitting (`_01`) and standing (`_99`)
+    /// rigs. Returns `None` when `emotion` is unset or the rig does not match either clip set.
+    fn emotion_idle_pool<T: AnimationTracks + ?Sized>(
+        &self,
+        tracks: &T,
+    ) -> Option<Vec<(Cow<'a, str>, f32)>> {
+        if self.emotion.is_empty() {
+            return None;
+        }
+        let has_sitting = tracks.has_animation("motion_A_008_idle");
+        if has_sitting {
+            let allow_leg_tilts = self.sitting_id != "sitting_agura";
+            let (subtle_weight, expressive) = sitting_emotion_weights(self.emotion);
+            let mut pool = Vec::with_capacity(SITTING_SUBTLE_IDLES.len() + expressive.len());
+            if subtle_weight > 0.0 {
+                for name in SITTING_SUBTLE_IDLES {
+                    if let Some(anim) = pick_anim(tracks, Some(name)) {
+                        pool.push((anim, subtle_weight));
+                    }
+                }
+            }
+            for &(name, weight) in expressive {
+                if weight > 0.0
+                    && (allow_leg_tilts
+                        || (name != "motion_A_029_idle" && name != "motion_A_032_idle"))
+                    && let Some(anim) = pick_anim(tracks, Some(name))
+                {
+                    pool.push((anim, weight));
+                }
+            }
+            return (!pool.is_empty()).then_some(pool);
+        }
+        if tracks.has_animation("motion_A_007_idle") {
+            let lean_weight = standing_lean_weight(self.emotion);
+            let mut pool = Vec::with_capacity(7);
+            for name in STANDING_STANDARD_IDLES {
+                if let Some(anim) = pick_anim(tracks, Some(name)) {
+                    pool.push((anim, 1.0));
+                }
+            }
+            if lean_weight > 0.0
+                && let Some(anim) = pick_anim(tracks, Some("motion_A_007_idle"))
+            {
+                pool.push((anim, lean_weight));
+            }
+            return (!pool.is_empty()).then_some(pool);
+        }
+        None
     }
 
     /// The posture's rest arm group (`idleGroupIds`).
@@ -696,12 +884,28 @@ pub enum SyncMode {
     Keep,
 }
 
+/// Which additive layers are silenced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mute {
+    /// Every layer plays.
+    #[default]
+    Off,
+    /// A base pose is pinned: only a pinned gesture and the cross-legged legs play.
+    Pose,
+    /// A full-body tap reaction plays: no layer does.
+    All,
+}
+
 /// Additive layer selections, mute state, idle cycling, and caches.
 #[derive(Debug, Clone)]
 pub struct MotionController {
     /// Motion group index per [`OccupancyKind`].
     layers: [Option<usize>; 5],
-    add_muted: bool,
+    /// Manually pinned additive gesture (`StudioDock` Gesture tab).
+    pinned_layer: Option<(OccupancyKind, usize)>,
+    mute: Mute,
+    /// The leg layer is what crosses her legs, so a pinned pose keeps it.
+    keep_legs: bool,
     exit_mix_cache: HashMap<String, f32>,
     pose_type: String,
     idle_timer: f32,
@@ -712,7 +916,9 @@ impl Default for MotionController {
     fn default() -> Self {
         Self {
             layers: [None; 5],
-            add_muted: false,
+            pinned_layer: None,
+            mute: Mute::Off,
+            keep_legs: false,
             exit_mix_cache: HashMap::new(),
             pose_type: String::new(),
             idle_timer: 0.0,
@@ -733,10 +939,10 @@ impl MotionController {
         *self = Self::default();
     }
 
-    /// Additives are muted for a one-shot/poke.
+    /// Which additive layers are silenced now.
     #[must_use]
-    pub fn add_muted(&self) -> bool {
-        self.add_muted
+    pub fn mute(&self) -> Mute {
+        self.mute
     }
 
     /// Current pose type.
@@ -776,40 +982,48 @@ impl MotionController {
         }
     }
 
-    /// Fades all additive tracks out (`on`) or restores their layers (legacy
+    /// Whether `kind` plays under `mute`.
+    fn plays(&self, kind: OccupancyKind, mute: Mute) -> bool {
+        match mute {
+            Mute::Off => true,
+            Mute::Pose => {
+                self.pinned_layer.is_some_and(|(k, _)| k == kind)
+                    || (self.keep_legs && kind.is_leg())
+            }
+            Mute::All => false,
+        }
+    }
+
+    /// Fades out the layers `mute` silences and restores the ones it lets back in (legacy
     /// `muteAdditives`).
     ///
-    /// Layers never change while muted, so they are their own snapshot.
+    /// Only pins change layers while muted, so the layers are their own snapshot.
     pub fn mute_additives<T: AnimationTracks + ?Sized>(
         &mut self,
-        on: bool,
+        mute: Mute,
         tracks: &mut T,
         gesture: &GestureData,
         rng: &mut impl RandomSource,
     ) {
-        if on == self.add_muted {
-            return;
-        }
-        self.add_muted = on;
-        if on {
-            for track in ADD_TRACKS {
-                tracks.set_empty_animation(track, 0.08);
-            }
-            return;
-        }
+        let before = std::mem::replace(&mut self.mute, mute);
         let groups = &gesture.emotional_gesture.motion_groups;
         for kind in OccupancyKind::ALL {
-            let group = self.layers[kind as usize].and_then(|i| groups.get(i));
-            if group.is_some() {
-                apply_layer(
-                    kind,
-                    group,
-                    None,
-                    false,
-                    tracks,
-                    &gesture.project_config,
-                    rng,
-                );
+            match (self.plays(kind, before), self.plays(kind, mute)) {
+                // `Leg` covers the single legs' tracks.
+                (true, false) if !kind.is_single_leg() => {
+                    let (primary, secondary) = kind.tracks();
+                    for track in std::iter::once(primary).chain(secondary) {
+                        tracks.set_empty_animation(track, 0.08);
+                    }
+                }
+                (false, true) => {
+                    let group = self.layers[kind as usize].and_then(|i| groups.get(i));
+                    if group.is_some() {
+                        let pc = &gesture.project_config;
+                        apply_layer(kind, group, None, false, tracks, pc, rng);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -823,13 +1037,16 @@ impl MotionController {
         ctx: &MotionContext<'_>,
         rng: &mut impl RandomSource,
     ) {
-        if self.add_muted {
+        if self.mute != Mute::Off {
             return;
         }
         let groups = ctx.groups();
         let pose_type = self.pose_type_or_of(idle, ctx).to_owned();
         let start = mode == SyncMode::Start;
         for kind in OccupancyKind::ALL {
+            if self.pinned_layer.is_some_and(|(k, _)| k == kind) {
+                continue;
+            }
             if kind.is_single_leg() && self.layers[OccupancyKind::Leg as usize].is_some() {
                 self.layers[kind as usize] = None;
                 continue;
@@ -914,6 +1131,13 @@ impl MotionController {
             return false;
         };
         self.roll_idle_gap(ctx.intensity, rng);
+        // The emotion pool ignores the rolled type: arm weights must follow the idle's own.
+        let types = ctx.pose_types(name);
+        let next_type = if types.contains(&next_type) {
+            next_type
+        } else {
+            types[0]
+        };
         self.set_pose_type(next_type);
 
         let mode = if next_type == prev_type {
@@ -928,6 +1152,110 @@ impl MotionController {
             return true;
         }
         self.crossfade_idle(current_idle, name, mode, tracks, ctx, rng);
+        true
+    }
+
+    /// Crossfades track 0 to an explicit base idle `target` and mutes additive layers
+    /// ([`Mute::Pose`]) so the pinned pose is shown cleanly without arm/torso overrides.
+    pub fn pin_idle<T: AnimationTracks + ?Sized>(
+        &mut self,
+        tracks: &mut T,
+        current_idle: &str,
+        target: &str,
+        ctx: &MotionContext<'_>,
+        rng: &mut impl RandomSource,
+    ) {
+        self.keep_legs = ctx.sitting_id == "sitting_agura";
+        if self.mute == Mute::Off {
+            self.mute_additives(Mute::Pose, tracks, ctx.gesture, rng);
+        }
+        if current_idle == target {
+            return;
+        }
+        let mix = if current_idle.is_empty() {
+            0.0
+        } else {
+            let shares_pose_type = || {
+                let to = ctx.pose_types(target);
+                ctx.pose_types(current_idle).iter().any(|t| to.contains(t))
+            };
+            calc_mix_duration(
+                current_idle,
+                target,
+                ctx.profile,
+                ctx.gesture.mix_poses(),
+                &ctx.gesture.project_config,
+                shares_pose_type,
+                rng,
+            )
+        };
+        let params = EntryParams {
+            mix_duration: Some(mix),
+            time_scale: Some(ctx.time_scale),
+            alpha: None,
+        };
+        tracks.set_animation(IDLE_TRACK, target, true, params);
+    }
+
+    /// Pins a specific additive `MotionGroup` (`group_id`) on its occupancy layer, or clears
+    /// the pin when `group_id` is `None`. Returns `false` when `group_id` is not found in
+    /// `gesture`.
+    pub fn pin_gesture<T: AnimationTracks + ?Sized>(
+        &mut self,
+        group_id: Option<&str>,
+        tracks: &mut T,
+        gesture: &GestureData,
+        rng: &mut impl RandomSource,
+    ) -> bool {
+        let groups = &gesture.emotional_gesture.motion_groups;
+        let pc = &gesture.project_config;
+        let Some(id) = group_id else {
+            if let Some((prev_kind, prev_idx)) = self.pinned_layer.take() {
+                let prev_group = groups.get(prev_idx);
+                if self.mute != Mute::Off {
+                    apply_layer(prev_kind, None, prev_group, false, tracks, pc, rng);
+                    self.layers[prev_kind as usize] = None;
+                }
+            }
+            return true;
+        };
+        let Some((idx, group, kind)) = groups
+            .iter()
+            .enumerate()
+            .find_map(|(i, g)| (g.group_id == id).then(|| occupancy_kind(g).map(|k| (i, g, k)))?)
+        else {
+            return false;
+        };
+        if let Some((prev_kind, prev_idx)) = self.pinned_layer
+            && prev_kind != kind
+        {
+            apply_layer(
+                prev_kind,
+                None,
+                groups.get(prev_idx),
+                false,
+                tracks,
+                pc,
+                rng,
+            );
+            self.layers[prev_kind as usize] = None;
+        }
+        let current_group = self.layers[kind as usize].and_then(|i| groups.get(i));
+        let force_restart = self.pinned_layer != Some((kind, idx));
+        self.layers[kind as usize] = Some(idx);
+        self.pinned_layer = Some((kind, idx));
+        // During a tap reaction the pin waits for the unmute.
+        if self.plays(kind, self.mute) {
+            apply_layer(
+                kind,
+                Some(group),
+                current_group,
+                force_restart,
+                tracks,
+                pc,
+                rng,
+            );
+        }
         true
     }
 

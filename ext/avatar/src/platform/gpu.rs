@@ -47,8 +47,8 @@ pub enum StageMsg {
     },
     /// Prop `name` changed (`None`: removed).
     Prop(String, Option<Value>),
-    /// Imperative stage command (`triggerMotion`, `zoomBy`, `zoomReset`, `panBy`,
-    /// `setGazeTarget`, `tapAt`).
+    /// Imperative stage command (`triggerMotion`, `setPose`, `setGesture`, `zoomBy`,
+    /// `zoomReset`, `panBy`, `setGazeTarget`, `tapAt`).
     Command(String, Value),
     /// The view was laid out or resized.
     Resize(StageSize),

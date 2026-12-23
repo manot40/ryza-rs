@@ -489,12 +489,12 @@ fn unmuting_restores_the_layers_that_were_muted() {
     motion.sync_additives("idle", SyncMode::Repick, &mut tracks, &ctx, &mut rng);
     tracks.ops.clear();
 
-    motion.mute_additives(true, &mut tracks, &g, &mut rng);
+    motion.mute_additives(Mute::All, &mut tracks, &g, &mut rng);
     motion.sync_additives("idle", SyncMode::Repick, &mut tracks, &ctx, &mut rng);
     assert_eq!(tracks.ops.len(), ADD_TRACKS.len(), "{:?}", tracks.ops);
     tracks.ops.clear();
 
-    motion.mute_additives(false, &mut tracks, &g, &mut rng);
+    motion.mute_additives(Mute::Off, &mut tracks, &g, &mut rng);
     assert!(
         matches!(&tracks.ops[0], TrackOp::Set { track: 13, name, .. } if name == "legs"),
         "{:?}",
@@ -635,4 +635,210 @@ fn unlisted_idles_are_freehand() {
     let g = GestureData::default();
     let ctx = context(&g, DEFAULT_SITTING_ID, None);
     assert_eq!(ctx.pose_types("unknown"), [DEFAULT_POSE_TYPE]);
+}
+
+#[test]
+fn standing_emotion_pool_weights_camera_lean_by_emotion() {
+    let g = GestureData::default();
+    let tracks = FakeTracks::with_animations(&[
+        "motion_A_001_idle",
+        "motion_A_002_idle",
+        "motion_A_003_idle",
+        "motion_A_004_idle",
+        "motion_A_005_idle",
+        "motion_A_006_idle",
+        "motion_A_007_idle",
+    ]);
+    let lean_weight = |emotion: &str| {
+        MotionContext::new(&g, emotion, "normal", "low", "standing")
+            .idles_for_type(&tracks, DEFAULT_POSE_TYPE)
+            .into_iter()
+            .find(|(name, _)| name == "motion_A_007_idle")
+            .map(|(_, w)| w)
+    };
+    assert_eq!(lean_weight("tease"), Some(4.0));
+    assert_eq!(lean_weight("cuddle"), Some(4.0));
+    assert_eq!(lean_weight("happy"), Some(1.5));
+    assert_eq!(lean_weight("neutral"), Some(0.3));
+    assert_eq!(lean_weight("sad"), None);
+    assert_eq!(lean_weight("crying"), None);
+    assert_eq!(lean_weight("angry"), None);
+}
+
+#[test]
+fn sitting_emotion_pool_matches_emotion_and_filters_agura_leg_tilts() {
+    let g = GestureData::default();
+    let all_sitting: Vec<String> = (1..=34).map(|n| format!("motion_A_{n:03}_idle")).collect();
+    let refs: Vec<&str> = all_sitting.iter().map(String::as_str).collect();
+    let tracks = FakeTracks::with_animations(&refs);
+
+    let names_for = |emotion: &str, sitting: &str| -> Vec<String> {
+        MotionContext::new(&g, emotion, "normal", "low", sitting)
+            .idles_for_type(&tracks, DEFAULT_POSE_TYPE)
+            .into_iter()
+            .map(|(n, _)| n.into_owned())
+            .collect()
+    };
+
+    let happy = names_for("happy", DEFAULT_SITTING_ID);
+    assert!(happy.contains(&"motion_A_008_idle".to_owned()));
+    assert!(happy.contains(&"motion_A_025_idle".to_owned()));
+
+    let sad = names_for("sad", DEFAULT_SITTING_ID);
+    assert!(!sad.contains(&"motion_A_008_idle".to_owned()));
+    assert!(!sad.contains(&"motion_A_025_idle".to_owned()));
+    assert!(sad.contains(&"motion_A_029_idle".to_owned()));
+    assert!(sad.contains(&"motion_A_032_idle".to_owned()));
+
+    let sad_agura = names_for("sad", "sitting_agura");
+    assert!(!sad_agura.contains(&"motion_A_029_idle".to_owned()));
+    assert!(!sad_agura.contains(&"motion_A_032_idle".to_owned()));
+
+    let angry = names_for("angry", DEFAULT_SITTING_ID);
+    assert!(angry.contains(&"motion_A_010_idle".to_owned()));
+    assert!(!angry.contains(&"motion_A_008_idle".to_owned()));
+}
+
+#[test]
+fn pin_gesture_locks_its_layer_across_mute_and_sync_until_cleared() {
+    let g = gesture_with_groups(vec![
+        group("grp_fg_004", "FG", "behind_back", 1.0),
+        group("grp_eh_11", "EH", "sway", 1.0),
+    ]);
+    let mut tracks = FakeTracks::with_animations(&["behind_back", "sway"]);
+    let mut motion = MotionController::new();
+    let mut rng = SeqRandom::constant(0.5);
+
+    assert!(!motion.pin_gesture(Some("missing"), &mut tracks, &g, &mut rng));
+    assert!(motion.pin_gesture(Some("grp_fg_004"), &mut tracks, &g, &mut rng));
+    assert!(
+        tracks
+            .ops
+            .iter()
+            .any(|op| matches!(op, TrackOp::Set { track: 8, name, .. } if name == "behind_back")),
+        "{:?}",
+        tracks.ops
+    );
+    tracks.ops.clear();
+
+    // Muting additives for a pinned base pose keeps the pinned arm tracks (8/9) alive.
+    motion.mute_additives(Mute::Pose, &mut tracks, &g, &mut rng);
+    assert!(
+        !tracks
+            .ops
+            .iter()
+            .any(|op| matches!(op, TrackOp::SetEmpty { track: 8 | 9, .. })),
+        "{:?}",
+        tracks.ops
+    );
+    tracks.ops.clear();
+
+    // Clearing the pinned gesture while additives are muted fades its tracks out.
+    assert!(motion.pin_gesture(None, &mut tracks, &g, &mut rng));
+    assert!(
+        tracks
+            .ops
+            .iter()
+            .any(|op| matches!(op, TrackOp::SetEmpty { track: 8, .. })),
+        "{:?}",
+        tracks.ops
+    );
+}
+
+/// Tracks whose latest op left a clip playing.
+fn playing(tracks: &FakeTracks) -> Vec<usize> {
+    let mut on = std::collections::BTreeSet::new();
+    for op in &tracks.ops {
+        match op {
+            TrackOp::Set { track, .. } => {
+                on.insert(*track);
+            }
+            TrackOp::SetEmpty { track, .. } => {
+                on.remove(track);
+            }
+            _ => {}
+        }
+    }
+    on.into_iter().collect()
+}
+
+#[test]
+fn a_tap_reaction_silences_a_pinned_gesture_until_it_ends() {
+    let g = gesture_with_groups(vec![group("peace", "B", "peace", 1.0)]);
+    let mut tracks = FakeTracks::with_animations(&["peace"]);
+    let mut motion = MotionController::new();
+    let mut rng = SeqRandom::constant(0.5);
+    motion.pin_gesture(Some("peace"), &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [8]);
+
+    motion.mute_additives(Mute::All, &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [0; 0]);
+
+    motion.mute_additives(Mute::Pose, &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [8]);
+}
+
+#[test]
+fn a_gesture_pinned_during_a_tap_reaction_waits_for_its_end() {
+    let g = gesture_with_groups(vec![group("peace", "B", "peace", 1.0)]);
+    let mut tracks = FakeTracks::with_animations(&["peace"]);
+    let mut motion = MotionController::new();
+    let mut rng = SeqRandom::constant(0.5);
+    motion.mute_additives(Mute::All, &mut tracks, &g, &mut rng);
+
+    motion.pin_gesture(Some("peace"), &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [0; 0]);
+
+    motion.mute_additives(Mute::Off, &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [8]);
+}
+
+#[test]
+fn pinning_a_gesture_on_another_layer_drops_the_previous_pin() {
+    let g = gesture_with_groups(vec![
+        group("peace", "B", "peace", 1.0),
+        group("sway", "E", "sway", 1.0),
+    ]);
+    let mut tracks = FakeTracks::with_animations(&["peace", "sway"]);
+    let mut motion = MotionController::new();
+    let mut rng = SeqRandom::constant(0.5);
+    motion.pin_gesture(Some("peace"), &mut tracks, &g, &mut rng);
+    motion.pin_gesture(Some("sway"), &mut tracks, &g, &mut rng);
+    assert_eq!(playing(&tracks), [11]);
+}
+
+#[test]
+fn a_pinned_pose_keeps_the_leg_layer_only_when_cross_legged() {
+    let legs_after_pin = |sitting: &str| {
+        let g = gesture_with_groups(vec![group("legs", "C", "legs", 1.0)]);
+        let ctx = context(&g, sitting, None);
+        let mut tracks = FakeTracks::with_animations(&["legs", "pose"]);
+        let mut motion = MotionController::new();
+        let mut rng = SeqRandom::constant(0.5);
+        motion.sync_additives("idle", SyncMode::Repick, &mut tracks, &ctx, &mut rng);
+        motion.pin_idle(&mut tracks, "idle", "pose", &ctx, &mut rng);
+        playing(&tracks).contains(&13)
+    };
+    assert!(legs_after_pin("sitting_agura"));
+    assert!(!legs_after_pin(DEFAULT_SITTING_ID));
+}
+
+#[test]
+fn reroll_idle_takes_the_pose_type_of_the_idle_it_picked() {
+    let (mut g, mut ip) = idle_gesture();
+    ip.base_poses = vec![BasePose {
+        id: "motion_A_007_idle".into(),
+        pose_type_ids: vec!["lean".into()],
+        ..BasePose::default()
+    }];
+    let mut profile = EmotionProfile::default();
+    profile.intensity_profiles.insert("normal".into(), ip);
+    g.emotional_gesture
+        .emotion_profiles
+        .insert("tease".into(), profile);
+    let mut tracks = FakeTracks::with_animations(&["motion_A_007_idle"]);
+    let ctx = MotionContext::new(&g, "tease", "normal", "low", "standing");
+    let mut motion = MotionController::new();
+    motion.reroll_idle(&mut tracks, "x", &ctx, &mut SeqRandom::constant(0.5));
+    assert_eq!(motion.pose_type(), "lean");
 }

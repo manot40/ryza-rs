@@ -249,8 +249,8 @@ impl RyzaAvatar {
         );
     }
 
-    /// Sends an imperative command (`triggerMotion`, `zoomBy`, `zoomReset`, `panBy`,
-    /// `setGazeTarget`, `tapAt`) to the mounted avatar stage identified by `stage_id`.
+    /// Sends an imperative command (`triggerMotion`, `setPose`, `setGesture`, `zoomBy`,
+    /// `zoomReset`, `panBy`, `setGazeTarget`, `tapAt`) to the mounted avatar stage identified by `stage_id`.
     pub fn send_command(stage_id: u32, name: String, args: Option<JsonValue>) {
         let _ = send_to_stage(
             stage_id,

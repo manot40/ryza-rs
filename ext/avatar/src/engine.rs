@@ -23,9 +23,9 @@ use crate::controllers::effects::{EffectsController, FxContext, hide_fx_slots};
 use crate::controllers::gaze::GazeController;
 use crate::controllers::lipsync::{LipSyncController, MOUTH_TRACK};
 use crate::controllers::motion::{
-    ATTITUDES, EMOTIONS, IDLE_TRACK, MotionContext, MotionController, ONE_SHOT_TRACK, POKE_TRACK,
-    SyncMode, intensity_band, one_shot, play_one_shot, poke_unmute_ready, sitting_from_posture,
-    step_tension, tension_band, tension_rate,
+    ATTITUDES, EMOTIONS, IDLE_TRACK, MotionContext, MotionController, Mute, ONE_SHOT_TRACK,
+    POKE_TRACK, SyncMode, intensity_band, one_shot, play_one_shot, poke_unmute_ready,
+    sitting_from_posture, step_tension, tension_band, tension_rate,
 };
 use crate::controllers::{
     AnimationTracks, EntryParams, SplitMix64, clamp_frame_dt, is_track_busy, pick_anim, weighted,
@@ -119,6 +119,8 @@ pub struct AvatarEngine<S: RigSource> {
     /// Intensity band the current face was picked for.
     face_band: &'static str,
     poke_mouth_hold: bool,
+    /// Manually pinned base idle pose (Studio pose picker); pauses automatic idle rerolls.
+    pinned_pose: Option<String>,
     /// The avatar skipped posing/physics while hidden; the next visible step resets physics.
     avatar_parked: bool,
     /// Placement drawn on the previous visible frame (for translating physics on pan/zoom).
@@ -182,6 +184,7 @@ impl<S: RigSource> AvatarEngine<S> {
             mouth_idle: None,
             face_band: "",
             poke_mouth_hold: false,
+            pinned_pose: None,
             avatar_parked: false,
             last_avatar_placement: None,
         }
@@ -343,6 +346,7 @@ impl<S: RigSource> AvatarEngine<S> {
         self.eye_closed = None;
         self.mouth_idle = None;
         self.poke_mouth_hold = false;
+        self.pinned_pose = None;
         self.last_avatar_placement = None;
         self.motion.reset();
         self.gaze.reset();
@@ -456,6 +460,12 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn switch_sitting(&mut self) {
+        self.pinned_pose = None;
+        if let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref()) {
+            self.motion
+                .pin_gesture(None, avatar.animation_state_mut(), gesture, &mut self.rng);
+        }
+        self.unmute_additives();
         let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
         let (Some(avatar), Some(gesture)) = (self.stage.avatar.as_mut(), self.gesture.as_ref())
         else {
@@ -489,8 +499,12 @@ impl<S: RigSource> AvatarEngine<S> {
         let current_idle = avatar.current_animation(IDLE_TRACK);
         let state = avatar.animation_state_mut();
         motion.roll_idle_gap(ctx.intensity, rng);
-        if current_idle.is_some() {
+        let mut rerolled = false;
+        if let Some(ref idle) = current_idle {
             AnimationTracks::set_current_timing(state, IDLE_TRACK, ctx.time_scale, None);
+            if emotion_changed && !immediate && self.pinned_pose.is_none() {
+                rerolled = motion.reroll_idle(state, idle, &ctx, rng);
+            }
         } else {
             motion.start_idle(state, &ctx, rng);
         }
@@ -499,7 +513,7 @@ impl<S: RigSource> AvatarEngine<S> {
         {
             play_one_shot(state, &shot, ctx.profile, Some(&gesture.project_config));
         }
-        if let Some(idle) = current_idle {
+        if !rerolled && let Some(idle) = current_idle {
             motion.sync_additives(&idle, SyncMode::Keep, state, &ctx, rng);
         }
         if emotion_changed {
@@ -698,7 +712,7 @@ impl<S: RigSource> AvatarEngine<S> {
             .poke_exit_mix(anim, pc, avatar.skeleton_data_arc());
         let state = avatar.animation_state_mut();
         self.motion
-            .mute_additives(true, state, gesture, &mut self.rng);
+            .mute_additives(Mute::All, state, gesture, &mut self.rng);
         if !self.talking {
             AnimationTracks::set_empty_animation(state, MOUTH_TRACK, 0.08);
             self.poke_mouth_hold = true;
@@ -729,6 +743,8 @@ impl<S: RigSource> AvatarEngine<S> {
     pub fn command(&mut self, command: &StageCommand) {
         match command {
             StageCommand::TriggerMotion(name) => self.trigger_motion(name),
+            StageCommand::SetPose(name) => self.set_pose(name.as_deref()),
+            StageCommand::SetGesture(id) => self.set_gesture(id.as_deref()),
             StageCommand::ZoomBy(delta) => self.zoom_by(*delta),
             StageCommand::ZoomReset => self.camera.zoom_reset(),
             StageCommand::PanBy { dx, dy } => self.pan_by(*dx, *dy),
@@ -751,6 +767,74 @@ impl<S: RigSource> AvatarEngine<S> {
             return;
         };
         self.play_reaction(&anim);
+    }
+
+    fn set_pose(&mut self, name: Option<&str>) {
+        let Some(name) = name else {
+            if self.pinned_pose.take().is_some() {
+                self.unmute_additives();
+                self.reroll_idle();
+            }
+            return;
+        };
+        let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
+        let Some(avatar) = self.stage.avatar.as_mut() else {
+            self.error(format!("setPose {name:?}: no character loaded"));
+            return;
+        };
+        let Some(anim) =
+            pick_anim(avatar.animation_state(), Some(name)).map(std::borrow::Cow::into_owned)
+        else {
+            self.error(format!("setPose: no animation {name:?}"));
+            return;
+        };
+        let current = avatar.current_animation(IDLE_TRACK).unwrap_or_default();
+        self.pinned_pose = Some(anim.clone());
+        let state = avatar.animation_state_mut();
+        if let Some(gesture) = self.gesture.as_ref() {
+            let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
+            self.motion
+                .pin_idle(state, &current, &anim, &ctx, &mut self.rng);
+        } else {
+            AnimationTracks::set_animation(state, IDLE_TRACK, &anim, true, EntryParams::mix(0.3));
+        }
+    }
+
+    fn set_gesture(&mut self, group_id: Option<&str>) {
+        let (band, sitting, t_band) = (self.band(), self.sitting_id(), tension_band(self.tension));
+        let Some(avatar) = self.stage.avatar.as_mut() else {
+            if let Some(id) = group_id {
+                self.error(format!("setGesture {id:?}: no character loaded"));
+            }
+            return;
+        };
+        let Some(gesture) = self.gesture.as_ref() else {
+            if let Some(id) = group_id {
+                self.error(format!("setGesture {id:?}: no gesture data"));
+            }
+            return;
+        };
+        let current_idle = avatar.current_animation(IDLE_TRACK).unwrap_or_default();
+        let state = avatar.animation_state_mut();
+        if !self
+            .motion
+            .pin_gesture(group_id, state, gesture, &mut self.rng)
+            && let Some(id) = group_id
+        {
+            self.error(format!("setGesture: no motion group {id:?}"));
+            return;
+        }
+        if self.pinned_pose.is_none() && !current_idle.is_empty() {
+            // Clearing rerolls every layer; a new pin only refills the one an older pin left.
+            let mode = if group_id.is_none() {
+                SyncMode::Repick
+            } else {
+                SyncMode::Keep
+            };
+            let ctx = MotionContext::new(gesture, &self.emotion, band, t_band, sitting);
+            self.motion
+                .sync_additives(&current_idle, mode, state, &ctx, &mut self.rng);
+        }
     }
 
     fn pan_by(&mut self, dx: f32, dy: f32) {
@@ -1007,7 +1091,7 @@ impl<S: RigSource> AvatarEngine<S> {
             self.refresh_band();
         }
 
-        if self.motion.tick_idle(dt) && self.stage.avatar.is_some() {
+        if self.pinned_pose.is_none() && self.motion.tick_idle(dt) && self.stage.avatar.is_some() {
             self.reroll_idle();
         }
         self.unmute_additives();
@@ -1081,14 +1165,19 @@ impl<S: RigSource> AvatarEngine<S> {
     }
 
     fn unmute_additives(&mut self) {
-        if self.motion.add_muted()
+        let mute = if self.pinned_pose.is_some() {
+            Mute::Pose
+        } else {
+            Mute::Off
+        };
+        if self.motion.mute() != mute
             && let (Some(avatar), Some(gesture)) =
                 (self.stage.avatar.as_mut(), self.gesture.as_ref())
             && poke_unmute_ready(avatar.animation_state())
         {
             let state = avatar.animation_state_mut();
             self.motion
-                .mute_additives(false, state, gesture, &mut self.rng);
+                .mute_additives(mute, state, gesture, &mut self.rng);
         }
     }
 
