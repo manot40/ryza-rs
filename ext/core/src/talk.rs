@@ -12,22 +12,27 @@
 //! - [`RyzaTalk::finish_turn`] records the exchange in session history and
 //!   working memory, spends the turn's stamina and advances `talk` quests
 //!   (`legacy/src/lib/talk-loop.svelte.ts`, `TalkLoopController.say`).
-//! - [`RyzaTalk::speak_reply`] prepares, synthesizes, and plays the finished
-//!   reply as one clip on the Voice bus so the TTS model controls inter-sentence
-//!   pauses and prosody naturally.
+//! - [`RyzaTalk::begin_speech`] speaks the reply while it is still streaming:
+//!   [`run_speech_session`] prepares, synthesizes and queues its beats, and
+//!   [`RyzaTalk::on_speech_event`] tells the loop when each one starts. An
+//!   engine that cannot continue its own audio gets the whole reply as one
+//!   beat, so its model controls every pause itself.
 //!
 //! The pure parts ([`build_chat_request`], [`apply_state_delta`],
-//! [`record_turn`], [`run_reply_speech`]) take plain stores and trait objects so
-//! they are unit-testable without an engine, audio device, or network.
+//! [`record_turn`], [`run_speech_session`]) take plain stores and trait objects
+//! so they are unit-testable without an engine, audio device, or network.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Instant;
 
 use nsh_core::prelude::*;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
 use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::SaveSnapshot;
@@ -35,13 +40,13 @@ use crate::ai::llm::{ChatMessage, JsChatRequest, shared_runtime, start_turn_inne
 use crate::ai::parsers::StateDelta;
 use crate::ai::prompt::{PromptContext, ScreenTags, compile_system_prompt};
 use crate::ai::providers::ProviderKind;
-use crate::audio::decoder::decode_bytes;
-use crate::audio::mixer::{Clip, PlaybackFx, VoiceSink, mixer_control};
+use crate::audio::decoder::{decode_bytes, shape_beat};
+use crate::audio::mixer::{AudioMixerResult, Clip, PlaybackFx, VoiceSink, mixer_control};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
     publish_derived, republish_session, snapshot_all, store, sync_quests,
 };
-use crate::state::config::Settings;
+use crate::state::config::{Settings, TtsConfig};
 use crate::state::game::GameState;
 use crate::state::memory::{MemoryCard, MemoryState, Role, fallback_summary};
 use crate::state::misc::NsfwState;
@@ -49,8 +54,12 @@ use crate::state::quests::QuestState;
 use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::{WorldData, flow_hour, llm_drives_clock};
 use crate::tts::cache::VoiceCache;
-use crate::tts::prepare::{ContextTurn, LinePreparer, MAX_CONTEXT_TURNS, SpeechLinePreparer};
-use crate::tts::{HttpTtsBackend, SpeechSynth};
+use crate::tts::chunker::{BeatMode, ProsodicChunker, SpeechBeat, chunk_text};
+use crate::tts::prepare::{
+    BeatPrior, ContextTurn, LinePreparer, MAX_CONTEXT_TURNS, PreparedLine, SpeechLinePreparer,
+    strip_actions,
+};
+use crate::tts::{ContinuationPrefix, HttpTtsBackend, SpeechSynth};
 
 /// Why a turn could not start or a talk op failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -601,9 +610,9 @@ pub(crate) fn world_data() -> Option<&'static WorldData> {
         .as_ref()
 }
 
-// --- Sentence speech --------------------------------------------------------
+// --- Speech -----------------------------------------------------------------
 
-/// Voice output for synthesized sentences: decoded at `sample_rate`, shaped
+/// Voice output for synthesized beats: decoded at `sample_rate`, shaped
 /// by `fx`, sent to `sink`.
 #[derive(Clone)]
 pub struct SpeechOutput {
@@ -619,81 +628,339 @@ pub struct SpeechOutput {
 #[derive(Debug, Clone)]
 pub struct SpeechSettings {
     /// TTS provider settings.
-    pub tts: crate::state::config::TtsConfig,
+    pub tts: TtsConfig,
     /// Speech language code.
     pub lang: String,
     /// Conversation mode.
     pub mode: String,
 }
 
-/// Tells a speech request how it went: the clip's playback duration in
-/// milliseconds once audio starts, or [`TalkError::VoiceFailed`]. Dropped
-/// without a message when cancelled or nothing is left to say.
-type SpeechStarted = tokio::sync::oneshot::Sender<Result<u32, TalkError>>;
+/// Makes "queue a clip unless cancelled" and "cancel, then silence" exclude
+/// each other, so a clip of a stopped session never reaches the Voice bus.
+static VOICE_GATE: Mutex<()> = Mutex::new(());
 
-/// Reports a failed speech request to its waiting caller.
-fn speech_failed(on_start: Option<SpeechStarted>) {
-    if let Some(tx) = on_start {
-        let _ = tx.send(Err(TalkError::VoiceFailed));
+fn lock_voice_gate() -> MutexGuard<'static, ()> {
+    VOICE_GATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Queues `clip` on the Voice bus and returns the id it was queued under, or
+/// `None` when `cancel` already fired.
+fn queue_clip(
+    sink: &dyn VoiceSink,
+    cancel: &CancellationToken,
+    clip: Clip,
+) -> AudioMixerResult<Option<u64>> {
+    static NEXT_CLIP_ID: AtomicU64 = AtomicU64::new(1);
+    let _gate = lock_voice_gate();
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let id = NEXT_CLIP_ID.fetch_add(1, Ordering::Relaxed);
+    sink.queue_voice(id, clip)?;
+    Ok(Some(id))
+}
+
+/// Decodes `audio`, the clip at `position` among a reply's spoken clips, with
+/// the pause that belongs before it. Live speech and replays share this, so
+/// both sound the same.
+fn decode_beat(audio: &[u8], position: usize, output: &SpeechOutput) -> Result<Clip, String> {
+    let mut decoded =
+        decode_bytes(audio, None, output.sample_rate).map_err(|error| error.to_string())?;
+    shape_beat(&mut decoded, u32::try_from(position).unwrap_or(u32::MAX));
+    Ok(Clip::new(decoded).with_fx(output.fx))
+}
+
+/// What a speech session reports, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpeechSessionEvent {
+    /// Beat `index` began to play, or was reached when it has nothing to say
+    /// (`duration_ms` is then `0`).
+    BeatStarted {
+        /// Position of the beat in the reply, from 0.
+        index: u32,
+        /// The beat's exact slice of the reply.
+        text: String,
+        /// Playback duration of its clip.
+        duration_ms: u32,
+    },
+    /// Every beat was synthesized and queued: the reply's cache digests in
+    /// order. Sent while the reply may still be playing, and never for an
+    /// incomplete one.
+    ClipsReady(Vec<String>),
+    /// No more beats will come: all started, or the session was cancelled.
+    Done,
+    /// A beat could not be prepared, synthesized or played.
+    Failed(String),
+}
+
+/// Everything one reply is spoken with.
+#[derive(Clone)]
+pub struct SpeechSession {
+    /// Synthesizer and clip cache.
+    pub synth: SpeechSynth,
+    /// Settings snapshot.
+    pub settings: SpeechSettings,
+    /// The avatar's emotion tag, a hint for the first beat.
+    pub emotion: String,
+    /// Voice output.
+    pub output: SpeechOutput,
+    /// Ends the session. The caller silences the Voice bus itself.
+    pub cancel: CancellationToken,
+    /// Translates or enriches each beat.
+    pub preparer: Arc<dyn LinePreparer>,
+}
+
+/// A beat with what to synthesize for it, or `None` when it stays silent.
+struct PreparedBeat {
+    beat: SpeechBeat,
+    line: Option<PreparedLine>,
+}
+
+/// A beat with its queued clip's id and duration, or `None` when silent.
+struct QueuedBeat {
+    beat: SpeechBeat,
+    clip: Option<(u64, u32)>,
+}
+
+/// The previous spoken beat, which the next one continues.
+struct SpokenBeat {
+    path: PathBuf,
+    text: String,
+    digest: String,
+}
+
+/// Sends a session's one terminal event as it goes, whichever way it ends:
+/// finished, failed, cancelled or panicked. The turn waits for it.
+struct TerminalEvent<'a, F: Fn(SpeechSessionEvent)> {
+    on_event: &'a F,
+    failure: Option<String>,
+}
+
+impl<F: Fn(SpeechSessionEvent)> Drop for TerminalEvent<'_, F> {
+    fn drop(&mut self) {
+        (self.on_event)(match self.failure.take() {
+            Some(message) => SpeechSessionEvent::Failed(message),
+            None => SpeechSessionEvent::Done,
+        });
     }
 }
 
-/// Decodes `audio` and starts it on the Voice bus; returns its playback
-/// duration, or `None` when it cannot play.
-fn start_audio(
-    audio: &[u8],
-    output: &SpeechOutput,
-    on_start: Option<SpeechStarted>,
-) -> Option<Duration> {
-    let clip = match decode_bytes(audio, None, output.sample_rate) {
-        Ok(decoded) => Clip::new(decoded).with_fx(output.fx),
-        Err(error) => {
-            crate::diag::log_error(
-                "tts",
-                "synthesized sentence failed to decode",
-                &error.to_string(),
-            );
-            speech_failed(on_start);
-            return None;
-        }
+/// Speaks `beats` until their channel closes. Preparing, synthesizing and
+/// playing overlap: the next beat is prepared while this one is synthesized,
+/// and synthesized while this one plays.
+///
+/// A failed stage passes its error down in beat order, so earlier beats still
+/// play and report first. The last event is always exactly one of
+/// [`SpeechSessionEvent::Done`] and [`SpeechSessionEvent::Failed`].
+pub async fn run_speech_session(
+    session: SpeechSession,
+    beats: mpsc::UnboundedReceiver<SpeechBeat>,
+    on_event: impl Fn(SpeechSessionEvent) + Send + Sync,
+) {
+    let mut end = TerminalEvent {
+        on_event: &on_event,
+        failure: None,
     };
-    let duration_ms = clip.playback_duration_ms();
-    if let Err(error) = output.sink.play_voice(clip) {
-        tracing::warn!(%error, "voice bus rejected sentence");
-        speech_failed(on_start);
-        return None;
+    let (prepared_tx, prepared_rx) = mpsc::unbounded_channel();
+    let (queued_tx, queued_rx) = mpsc::unbounded_channel();
+    let work = async {
+        tokio::join!(
+            session.prepare_beats(beats, prepared_tx),
+            session.synthesize_beats(prepared_rx, queued_tx, &on_event),
+        );
+        std::future::pending::<()>().await;
+    };
+    // Only the last stage ends the session: after a failure the reply may
+    // still be streaming in.
+    tokio::select! {
+        biased;
+        () = session.cancel.cancelled() => {}
+        outcome = session.report_beats(queued_rx, &on_event) => end.failure = outcome.err(),
+        () = work => {}
     }
-    if let Some(tx) = on_start {
-        let _ = tx.send(Ok(u32::try_from(duration_ms).unwrap_or(u32::MAX)));
-    }
-    Some(Duration::from_millis(duration_ms))
 }
 
-/// Waits until the clip of length `wait` has played; `false` when cancelled.
-async fn clip_played(wait: Duration, output: &SpeechOutput, cancel: &CancellationToken) -> bool {
-    let completed = tokio::select! {
-        () = cancel.cancelled() => false,
-        () = tokio::time::sleep(wait) => true,
-    };
-    if !completed {
-        return false;
-    }
-    // The audio callback drains the Voice bus asynchronously; wait briefly
-    // until it finishes the tail of this clip so the next sentence never cuts
-    // off the end of this one (capped so test sinks that stay `speaking`
-    // cannot hang).
-    const TAIL_POLL: Duration = Duration::from_millis(15);
-    const MAX_TAIL_POLLS: usize = 16; // ~240 ms ceiling
-    for _ in 0..MAX_TAIL_POLLS {
-        if !output.sink.is_voice_speaking() {
-            break;
+impl SpeechSession {
+    /// Prepares the beats in order, each knowing what was said before it and
+    /// all with the first one's feeling.
+    async fn prepare_beats(
+        &self,
+        mut beats: mpsc::UnboundedReceiver<SpeechBeat>,
+        out: mpsc::UnboundedSender<Result<PreparedBeat, String>>,
+    ) {
+        let mut locked_emotion: Option<String> = None;
+        let mut source_so_far = String::new();
+        let mut prepared_so_far = String::new();
+        while let Some(beat) = beats.recv().await {
+            let mut line = None;
+            if !strip_actions(&beat.raw_text).is_empty() {
+                let prior = locked_emotion.as_deref().map(|locked_emotion| BeatPrior {
+                    locked_emotion,
+                    source_so_far: &source_so_far,
+                    prepared_so_far: &prepared_so_far,
+                });
+                let prepared = self
+                    .preparer
+                    .prepare_beat(beat.raw_text.trim(), &self.emotion, prior)
+                    .await;
+                let Some(mut prepared) = prepared else {
+                    let _ = out.send(Err("the line could not be translated".to_owned()));
+                    return;
+                };
+                match &locked_emotion {
+                    Some(locked) => prepared.emotion.clone_from(locked),
+                    None => locked_emotion = Some(prepared.emotion.clone()),
+                }
+                if !prepared_so_far.is_empty() {
+                    prepared_so_far.push(' ');
+                }
+                prepared_so_far.push_str(&prepared.text);
+                line = Some(prepared).filter(|line| !line.text.trim().is_empty());
+            }
+            source_so_far.push_str(&beat.raw_text);
+            if out.send(Ok(PreparedBeat { beat, line })).is_err() {
+                return;
+            }
         }
-        tokio::select! {
-            () = cancel.cancelled() => return false,
-            () = tokio::time::sleep(TAIL_POLL) => {}
+    }
+
+    /// Synthesizes the beats one after another and queues each clip at once.
+    /// Serial, so a local GPU is not shared between beats and each clip is on
+    /// disk for the next beat to continue.
+    async fn synthesize_beats(
+        &self,
+        mut prepared: mpsc::UnboundedReceiver<Result<PreparedBeat, String>>,
+        out: mpsc::UnboundedSender<Result<QueuedBeat, String>>,
+        on_event: &impl Fn(SpeechSessionEvent),
+    ) {
+        let mut digests = Vec::new();
+        let mut previous: Option<SpokenBeat> = None;
+        while let Some(next) = prepared.recv().await {
+            let queued = match next {
+                Ok(PreparedBeat { beat, line: None }) => Ok(QueuedBeat { beat, clip: None }),
+                Ok(PreparedBeat {
+                    beat,
+                    line: Some(line),
+                }) => match self
+                    .queue_line(&line, digests.len(), previous.as_ref())
+                    .await
+                {
+                    Ok(Some((clip, spoken))) => {
+                        digests.push(spoken.digest.clone());
+                        previous = Some(spoken);
+                        Ok(QueuedBeat {
+                            beat,
+                            clip: Some(clip),
+                        })
+                    }
+                    Ok(None) => return,
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            };
+            let failed = queued.is_err();
+            if out.send(queued).is_err() || failed {
+                return;
+            }
+        }
+        // A cancelled session's input closes early: its digests are partial.
+        if !digests.is_empty() && !self.cancel.is_cancelled() {
+            on_event(SpeechSessionEvent::ClipsReady(digests));
         }
     }
-    true
+
+    /// Synthesizes one line and queues it, returning its clip's id and
+    /// duration. `None` when the session was cancelled meanwhile.
+    async fn queue_line(
+        &self,
+        line: &PreparedLine,
+        position: usize,
+        previous: Option<&SpokenBeat>,
+    ) -> Result<Option<((u64, u32), SpokenBeat)>, String> {
+        let SpeechSettings { tts, lang, mode } = &self.settings;
+        let emotion = Some(line.emotion.as_str()).filter(|emotion| !emotion.is_empty());
+        let prefix = previous.map(|spoken| ContinuationPrefix {
+            path: &spoken.path,
+            text: &spoken.text,
+            digest: &spoken.digest,
+        });
+        let clip = self
+            .synth
+            .synthesize_with_prefix(tts, &line.text, lang, mode, emotion, prefix)
+            .await
+            .map_err(|error| {
+                crate::diag::log_error("tts", "reply synthesis failed", &error.to_string());
+                error.to_string()
+            })?;
+        let decoded = decode_beat(&clip.audio, position, &self.output).map_err(|error| {
+            crate::diag::log_error("tts", "synthesized beat failed to decode", &error);
+            if let Some(cache) = self.synth.cache()
+                && let Err(error) = cache.remove_digest(&clip.digest)
+            {
+                // An unplayable clip left in the cache would fail every retry.
+                tracing::warn!(%error, "failed to drop an unplayable clip");
+            }
+            error
+        })?;
+        let duration_ms = u32::try_from(decoded.playback_duration_ms()).unwrap_or(u32::MAX);
+        let id = queue_clip(self.output.sink.as_ref(), &self.cancel, decoded)
+            .map_err(|error| error.to_string())?;
+        let path = self
+            .synth
+            .cache()
+            .map(|cache| cache.path_for_digest(&clip.digest))
+            .unwrap_or_default();
+        Ok(id.map(|id| {
+            let spoken = SpokenBeat {
+                path,
+                text: clip.spoken_text,
+                digest: clip.digest,
+            };
+            // `0` would mean a silent beat.
+            ((id, duration_ms.max(1)), spoken)
+        }))
+    }
+
+    /// Reports each beat the moment it plays.
+    async fn report_beats(
+        &self,
+        mut queued: mpsc::UnboundedReceiver<Result<QueuedBeat, String>>,
+        on_event: &impl Fn(SpeechSessionEvent),
+    ) -> Result<(), String> {
+        while let Some(next) = queued.recv().await {
+            let QueuedBeat { beat, clip } = next?;
+            let duration_ms = match clip {
+                Some((id, duration_ms)) => {
+                    let sink = &self.output.sink;
+                    if !sink.wait_voice_started(id, &self.cancel).await {
+                        return if self.cancel.is_cancelled() {
+                            Ok(())
+                        } else {
+                            Err("the audio output was lost".to_owned())
+                        };
+                    }
+                    duration_ms
+                }
+                None => 0,
+            };
+            on_event(SpeechSessionEvent::BeatStarted {
+                index: beat.index,
+                text: beat.raw_text,
+                duration_ms,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Whether replies spoken with `tts` are split into beats: only when the
+/// engine can continue its own audio.
+fn beat_mode(synth: &SpeechSynth, tts: &TtsConfig) -> BeatMode {
+    if synth.can_continue(tts) {
+        BeatMode::Split
+    } else {
+        BeatMode::Whole
+    }
 }
 
 /// How to replay one assistant history entry.
@@ -701,7 +968,7 @@ async fn clip_played(wait: Duration, output: &SpeechOutput, cancel: &Cancellatio
 pub(crate) enum ReplayPlan {
     /// Play the exact recorded cache digests in order.
     Clips(Vec<String>),
-    /// Re-prepare and re-synthesize the full reply as one clip.
+    /// Re-prepare and re-synthesize the full reply.
     Speak,
 }
 
@@ -755,7 +1022,7 @@ fn reply_with_prompt(
 }
 
 /// Chooses exact cached-clip replay when every recorded digest is present,
-/// else falls back to re-speaking the entry as one whole-reply clip.
+/// else falls back to re-speaking the entry.
 pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool) -> ReplayPlan {
     if !entry.voice_clips.is_empty() && entry.voice_clips.iter().all(|d| has_clip(d)) {
         ReplayPlan::Clips(entry.voice_clips.clone())
@@ -764,128 +1031,102 @@ pub(crate) fn replay_plan(entry: &HistoryEntry, has_clip: impl Fn(&str) -> bool)
     }
 }
 
-/// Plays cached clips in order on the Voice bus; stops on cancel. Returns the
-/// digests played.
+/// Queues a reply's cached clips on the Voice bus, skipping unreadable ones.
+/// Returns once all are queued; stops early on cancel.
 pub async fn play_cached_clips(
     cache: Arc<VoiceCache>,
     digests: Vec<String>,
     output: SpeechOutput,
     cancel: CancellationToken,
-) -> Vec<String> {
-    let mut played = Vec::new();
+) {
+    let mut position = 0;
     for digest in digests {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let audio = match cache.get_digest(&digest) {
-            Ok(Some(bytes)) => bytes,
+        let clip = match cache.get_digest(&digest) {
+            Ok(Some(audio)) => decode_beat(&audio, position, &output),
             Ok(None) => continue,
+            Err(error) => Err(error.to_string()),
+        };
+        let clip = match clip {
+            Ok(clip) => clip,
             Err(error) => {
-                crate::diag::log_error("tts", "failed to read cached clip", &error.to_string());
+                crate::diag::log_error("tts", "failed to read cached clip", &error);
                 continue;
             }
         };
-        let Some(wait) = start_audio(&audio, &output, None) else {
-            continue;
-        };
-        played.push(digest);
-        if !clip_played(wait, &output, &cancel).await {
-            break;
+        match queue_clip(output.sink.as_ref(), &cancel, clip) {
+            Ok(Some(_)) => position += 1,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "voice bus rejected a cached clip");
+                return;
+            }
         }
+        // Let the first clip play while the next ones are decoded.
+        tokio::task::yield_now().await;
     }
-    played
 }
 
-/// Prepares and synthesizes one full reply and starts it on the Voice bus,
-/// returning its cache digest once it plays, not when it ends, so the reply is
-/// replayable at once (or `None` when cancelled, blank, or failed). `on_start` hears the moment playback starts on the Voice bus,
-/// or that the line failed.
-///
-/// `cancel` stops preparation or synthesis; the caller silences
-/// the Voice bus synchronously through the active speech sink before
-/// cancelling so a cancelled task cannot silence a newer replay.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure testable entry point taking explicit dependencies"
-)]
-pub async fn run_reply_speech(
-    synth: SpeechSynth,
-    settings: SpeechSettings,
-    text: String,
-    emotion: Option<String>,
-    output: SpeechOutput,
-    cancel: CancellationToken,
-    preparer: Arc<dyn LinePreparer>,
-    on_start: Option<SpeechStarted>,
-) -> Option<String> {
-    if cancel.is_cancelled() {
-        return None;
-    }
-    let prepared = tokio::select! {
-        biased;
-        () = cancel.cancelled() => return None,
-        line = preparer.prepare(&text, emotion.as_deref().unwrap_or_default()) => line,
-    };
-    let Some(prepared) = prepared else {
-        speech_failed(on_start);
-        return None;
-    };
-    if prepared.text.trim().is_empty() {
-        return None;
-    }
-    let emotion = Some(prepared.emotion.as_str()).filter(|emotion| !emotion.is_empty());
-    let clip = match tokio::select! {
-        biased;
-        () = cancel.cancelled() => return None,
-        result = synth.synthesize(&settings.tts, &prepared.text, &settings.lang, &settings.mode, emotion) => result,
-    } {
-        Ok(clip) => clip,
-        Err(error) => {
-            crate::diag::log_error("tts", "reply synthesis failed", &error.to_string());
-            speech_failed(on_start);
-            return None;
-        }
-    };
-    if cancel.is_cancelled() {
-        return None;
-    }
-    if start_audio(&clip.audio, &output, on_start).is_some() {
-        return Some(clip.digest);
-    }
-    if let Some(cache) = synth.cache()
-        && let Err(error) = cache.remove_digest(&clip.digest)
-    {
-        // An unplayable clip left in the cache would fail every retry.
-        tracing::warn!(%error, "failed to drop an unplayable clip");
-    }
-    None
+/// The open text input of a live turn's speech.
+struct SpeechInput {
+    chunker: ProsodicChunker,
+    beats: mpsc::UnboundedSender<SpeechBeat>,
 }
 
-/// The speech task currently playing on the Voice bus.
+/// The speech currently playing on the Voice bus or being prepared for it.
 struct ActiveSpeech {
+    /// The live turn it speaks; `None` for a history entry.
+    turn_id: Option<String>,
+    /// Present until the reply's text is complete.
+    input: Option<SpeechInput>,
     cancel: CancellationToken,
     sink: Arc<dyn VoiceSink>,
 }
 
-static ACTIVE_SPEECH: Mutex<Option<ActiveSpeech>> = Mutex::new(None);
-
-fn lock_speech() -> std::sync::MutexGuard<'static, Option<ActiveSpeech>> {
-    match ACTIVE_SPEECH.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+impl ActiveSpeech {
+    /// Cancels the session and silences the Voice bus synchronously. The
+    /// session itself never silences it, so it cannot cut off its successor.
+    fn stop(&self) {
+        let _gate = lock_voice_gate();
+        self.cancel.cancel();
+        self.sink.stop_voice();
     }
 }
 
-/// Stops and cancels the active speech task (if any), silencing the
-/// Voice bus synchronously before cancelling the token.
+static ACTIVE_SPEECH: Mutex<Option<ActiveSpeech>> = Mutex::new(None);
+
+fn lock_speech(slot: &Mutex<Option<ActiveSpeech>>) -> MutexGuard<'_, Option<ActiveSpeech>> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Stops and cancels the active speech (if any).
 fn stop_speech_slot(slot: &Mutex<Option<ActiveSpeech>>) {
-    let active = match slot.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    };
-    if let Some(active) = active {
-        active.sink.stop_voice();
-        active.cancel.cancel();
+    if let Some(active) = lock_speech(slot).take() {
+        active.stop();
+    }
+}
+
+/// Adds streamed text to `turn_id`'s speech; ignored when that is not the
+/// active speech or its text is already complete.
+fn feed_speech(slot: &Mutex<Option<ActiveSpeech>>, turn_id: &str, text: &str) {
+    if let Some(active) = lock_speech(slot).as_mut()
+        && active.turn_id.as_deref() == Some(turn_id)
+        && let Some(input) = &mut active.input
+    {
+        for beat in input.chunker.push(text) {
+            let _ = input.beats.send(beat);
+        }
+    }
+}
+
+/// Completes the text of `turn_id`'s speech; ignored like [`feed_speech`].
+fn finish_speech(slot: &Mutex<Option<ActiveSpeech>>, turn_id: &str) {
+    if let Some(active) = lock_speech(slot).as_mut()
+        && active.turn_id.as_deref() == Some(turn_id)
+        && let Some(mut input) = active.input.take()
+    {
+        for beat in input.chunker.finish() {
+            let _ = input.beats.send(beat);
+        }
     }
 }
 
@@ -954,7 +1195,7 @@ pub(crate) fn speech_lang(settings: &Settings) -> String {
 pub(crate) const LEDGER_CAP: usize = 16;
 
 /// Pairs a turn's recorded reply history id with the cache digests of the
-/// clips `run_speech` played, regardless of which finishes first.
+/// clips its speech was synthesized to, regardless of which finishes first.
 #[derive(Debug, Default)]
 pub(crate) struct VoiceLedger {
     replies: VecDeque<(String, String)>,
@@ -1017,7 +1258,8 @@ fn store_voice_clips(reply_id: &str, clips: Vec<String>) {
     }
 }
 
-/// Which reply a speech request speaks, and so where its clip is stored.
+/// Which reply a speech session speaks, and so where its clips are stored.
+#[derive(Clone)]
 enum SpeechOwner {
     /// A live turn whose history entry may not be recorded yet.
     Turn(String),
@@ -1038,27 +1280,123 @@ fn speech_finished(owner: &SpeechOwner, clips: Vec<String>) {
     }
 }
 
-/// Starts preparing, synthesizing, and playing `text`, Ryza's reply to
-/// `player_text`, on the Voice bus for `owner` (cancelling any previous
-/// speech); `fresh` skips the cached translation. Returns a oneshot receiver
-/// for the outcome (see [`SpeechStarted`]), or `None` when voice is off, `text` is blank, or no
-/// output/runtime is available.
-fn start_reply_speech(
+/// One event of a speech session on the Voice bus.
+///
+/// `kind` discriminates: `beat_started` (a part of the reply began to play),
+/// `speech_done` (no more beats will come: all started, or the speech was
+/// stopped) and `speech_error`. Every session that `beginSpeech` accepted ends
+/// with exactly one of the last two.
+#[derive(Debug, Clone, Default, PartialEq, JsObject)]
+pub struct JsSpeechEvent {
+    /// Event discriminator (see the struct docs).
+    pub kind: String,
+    /// The live turn being spoken; empty for a history entry.
+    pub turn_id: String,
+    /// The history entry being replayed or regenerated; absent for a live turn.
+    pub entry_id: Option<String>,
+    /// Position of the beat in the reply, from 0 (`beat_started`).
+    pub beat_index: u32,
+    /// The beat's exact slice of the reply (`beat_started`).
+    pub text: Option<String>,
+    /// Playback duration in milliseconds, `0` for a beat with nothing to say (`beat_started`).
+    pub duration_ms: u32,
+    /// What went wrong (`speech_error`).
+    pub error: Option<String>,
+}
+
+thread_local! {
+    /// This engine's `on_speech_event` subscribers.
+    static SPEECH_SUBSCRIBERS: RefCell<Vec<(u64, mpsc::UnboundedSender<JsSpeechEvent>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn broadcast_speech(event: &JsSpeechEvent) {
+    SPEECH_SUBSCRIBERS.with_borrow(|subscribers| {
+        for (_, tx) in subscribers {
+            let _ = tx.send(event.clone());
+        }
+    });
+}
+
+/// Forwards a session's events to TSX and stores its clips, on the engine
+/// thread. `on_start` hears whether an entry's first beat plays; it is dropped
+/// unanswered when the speech was stopped or had nothing to say.
+async fn forward_speech(
+    owner: SpeechOwner,
+    mut events: mpsc::UnboundedReceiver<SpeechSessionEvent>,
+    on_start: oneshot::Sender<Result<(), TalkError>>,
+) {
+    let mut on_start = Some(on_start);
+    while let Some(event) = events.recv().await {
+        let mut js = match &owner {
+            SpeechOwner::Turn(turn_id) => JsSpeechEvent {
+                turn_id: turn_id.clone(),
+                ..JsSpeechEvent::default()
+            },
+            SpeechOwner::Entry(entry_id) => JsSpeechEvent {
+                entry_id: Some(entry_id.clone()),
+                ..JsSpeechEvent::default()
+            },
+        };
+        match event {
+            SpeechSessionEvent::BeatStarted {
+                index,
+                text,
+                duration_ms,
+            } => {
+                if let Some(on_start) = on_start.take() {
+                    let _ = on_start.send(Ok(()));
+                }
+                if duration_ms > 0 && matches!(owner, SpeechOwner::Turn(_)) {
+                    log_first_audio();
+                }
+                "beat_started".clone_into(&mut js.kind);
+                js.beat_index = index;
+                js.text = Some(text);
+                js.duration_ms = duration_ms;
+            }
+            SpeechSessionEvent::ClipsReady(digests) => {
+                speech_finished(&owner, digests);
+                continue;
+            }
+            SpeechSessionEvent::Done => "speech_done".clone_into(&mut js.kind),
+            SpeechSessionEvent::Failed(message) => {
+                // The caller of a replay that never started hears it directly.
+                if let Some(on_start) = on_start.take()
+                    && matches!(owner, SpeechOwner::Entry(_))
+                {
+                    let _ = on_start.send(Err(TalkError::VoiceFailed));
+                    continue;
+                }
+                "speech_error".clone_into(&mut js.kind);
+                js.error = Some(message);
+            }
+        }
+        broadcast_speech(&js);
+    }
+}
+
+/// Opens a speech session on the Voice bus for `owner`, answering
+/// `player_text` (cancelling any previous speech); `fresh` skips the cached
+/// translation. `text` is the complete reply, or `None` when a live turn will
+/// feed it with [`feed_speech`]. Returns a receiver for the start (see
+/// [`forward_speech`]), or `None` when voice is off or no output/runtime is
+/// available.
+fn start_speech(
     owner: SpeechOwner,
     player_text: &str,
     context: Vec<ContextTurn>,
-    text: String,
-    emotion: Option<&str>,
+    text: Option<&str>,
+    emotion: String,
     fresh: bool,
-) -> Option<tokio::sync::oneshot::Receiver<Result<u32, TalkError>>> {
+) -> Option<oneshot::Receiver<Result<(), TalkError>>> {
     let settings = global::<Settings>().with(Clone::clone);
-    if !settings.app.voice || text.trim().is_empty() {
+    if !settings.app.voice {
         return None;
     }
-    let mut active = lock_speech();
+    let mut active = lock_speech(&ACTIVE_SPEECH);
     if let Some(previous) = active.take() {
-        previous.sink.stop_voice();
-        previous.cancel.cancel();
+        previous.stop();
     }
     let (Some(runtime), Some(synth), Some(output)) = (
         shared_runtime(),
@@ -1067,51 +1405,62 @@ fn start_reply_speech(
     ) else {
         return None;
     };
-    let cancel = CancellationToken::new();
-    let sink = Arc::clone(&output.sink);
     let reply = reply_lang(&settings);
     let lang = speech_lang(&settings);
-    let preparer: Arc<dyn LinePreparer> = Arc::new(
-        SpeechLinePreparer::from_settings(&settings, &reply, &lang, player_text)
-            .with_context(context)
-            .with_fresh(fresh),
-    );
-    let speech = SpeechSettings {
-        lang,
-        mode: settings.state.mode.clone(),
-        tts: settings.tts,
+    let preparer = SpeechLinePreparer::from_settings(&settings, &reply, &lang, player_text)
+        .with_context(context)
+        .with_fresh(fresh);
+    let mode = beat_mode(&synth, &settings.tts);
+    let cancel = CancellationToken::new();
+    let sink = Arc::clone(&output.sink);
+    let session = SpeechSession {
+        synth,
+        settings: SpeechSettings {
+            lang,
+            mode: settings.state.mode,
+            tts: settings.tts,
+        },
+        emotion,
+        output,
+        cancel: cancel.clone(),
+        preparer: Arc::new(preparer),
     };
-    let run_cancel = cancel.clone();
-    let emotion_owned = emotion.map(ToOwned::to_owned);
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Option<String>>();
-    runtime.spawn(async move {
-        let clip = run_reply_speech(
-            synth,
-            speech,
-            text,
-            emotion_owned,
-            output,
-            run_cancel,
-            preparer,
-            Some(started_tx),
-        )
-        .await;
-        let _ = done_tx.send(clip);
-    });
-    // nsh-core spawns detached tasks; dropping the handle does not cancel it.
-    drop(spawn(async move {
-        if let Ok(Some(digest)) = done_rx.await {
-            speech_finished(&owner, vec![digest]);
-        }
+    let (beats, beats_rx) = mpsc::unbounded_channel();
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    runtime.spawn(run_speech_session(session, beats_rx, move |event| {
+        let _ = events_tx.send(event);
     }));
-    *active = Some(ActiveSpeech { cancel, sink });
+    let turn_id = match &owner {
+        SpeechOwner::Turn(turn_id) => Some(turn_id.clone()),
+        SpeechOwner::Entry(_) => None,
+    };
+    // nsh-core spawns detached tasks; dropping the handle does not cancel it.
+    drop(spawn(forward_speech(owner, events_rx, started_tx)));
+    let input = match text {
+        Some(text) => {
+            for beat in chunk_text(text, mode) {
+                let _ = beats.send(beat);
+            }
+            None
+        }
+        None => Some(SpeechInput {
+            chunker: ProsodicChunker::new(mode),
+            beats,
+        }),
+    };
+    *active = Some(ActiveSpeech {
+        turn_id,
+        input,
+        cancel,
+        sink,
+    });
     Some(started_rx)
 }
 
 /// Speaks history entry `entry_id`: its recorded clips when all are cached,
 /// else (or always when `fresh`) through the whole pipeline, storing the new
-/// clip on the entry. `false` when nothing can speak.
+/// clips on the entry. `false` when nothing can speak.
 async fn speak_entry(entry_id: &str, fresh: bool) -> Result<bool, TalkError> {
     stop_active_speech();
     let Some((entry, player_text, context)) =
@@ -1129,19 +1478,22 @@ async fn speak_entry(entry_id: &str, fresh: bool) -> Result<bool, TalkError> {
         // The clips were deleted behind the app's back: the UI still offers a replay.
         republish_session();
     }
-    let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
-    let Some(started_rx) = start_reply_speech(
+    let text = entry.text.trim();
+    if text.is_empty() {
+        return Ok(false);
+    }
+    let Some(started_rx) = start_speech(
         SpeechOwner::Entry(entry.id),
         &player_text,
         context,
-        entry.text.trim().to_owned(),
-        emotion,
+        Some(text),
+        entry.emotion,
         fresh,
     ) else {
         return Ok(false);
     };
     // A dropped sender means cancelled or nothing to say, not a failure.
-    started_rx.await.unwrap_or(Ok(0)).map(|_| true)
+    started_rx.await.unwrap_or(Ok(())).map(|()| true)
 }
 
 /// Plays a reply's recorded clips; `false` when voice is off or unavailable.
@@ -1154,19 +1506,19 @@ fn play_recorded(cache: Arc<VoiceCache>, digests: Vec<String>) -> bool {
         return false;
     };
     let cancel = CancellationToken::new();
-    *lock_speech() = Some(ActiveSpeech {
+    *lock_speech(&ACTIVE_SPEECH) = Some(ActiveSpeech {
+        turn_id: None,
+        input: None,
         cancel: cancel.clone(),
         sink: Arc::clone(&output.sink),
     });
-    runtime.spawn(async move {
-        let _digests = play_cached_clips(cache, digests, output, cancel).await;
-    });
+    runtime.spawn(play_cached_clips(cache, digests, output, cancel));
     true
 }
 
 // --- NSH module ---------------------------------------------------------------
 
-/// Chat-turn operations behind the talk view: start a turn, apply its `<state>` delta, record it in history, and speak its sentences.
+/// Chat-turn operations behind the talk view: start a turn, apply its `<state>` delta, record it in history, and speak it.
 #[module]
 pub struct RyzaTalk;
 
@@ -1275,35 +1627,53 @@ impl RyzaTalk {
         Ok(favorite)
     }
 
-    /// Speaks `text`, the finished reply of turn `turn_id` to the player's `user_text`, as one clip on the Voice bus. Resolves with the clip's playback duration in milliseconds the moment audio starts playing (so the typewriter can reveal in sync), or `0` when voice replies are off, `text` is blank, or speech was cancelled.
-    ///
-    /// # Errors
-    ///
-    /// Rejects with `voice-failed` when the line could not be translated,
-    /// synthesized or played.
-    pub async fn speak_reply(
+    /// Subscribes to the speech events of live turns, replays and regenerations. Returns the function that ends the subscription.
+    pub fn on_speech_event(#[args(event)] cb: Callback<JsSpeechEvent>, _cx: &mut ModuleCx) -> Stop {
+        static NEXT_SUBSCRIBER_ID: AtomicU64 = AtomicU64::new(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let id = NEXT_SUBSCRIBER_ID.fetch_add(1, Ordering::Relaxed);
+        SPEECH_SUBSCRIBERS.with_borrow_mut(|subscribers| subscribers.push((id, tx)));
+        // The handle lives in the `Stop` closure so that it can end the task,
+        // as in `RyzaAi::on_stream`.
+        let forwarder = std::rc::Rc::new(RefCell::new(Some(spawn(async move {
+            while let Some(event) = rx.recv().await {
+                cb.post(event);
+            }
+        }))));
+        Stop::new(move || {
+            SPEECH_SUBSCRIBERS
+                .with_borrow_mut(|subscribers| subscribers.retain(|(other, _)| *other != id));
+            if let Some(task) = forwarder.borrow_mut().take() {
+                task.cancel();
+            }
+        })
+    }
+
+    /// Opens the speech of turn `turn_id`, Ryza's reply to the player's `user_text`, stopping any other speech. Feed it with `pushSpeechText`, then call `finishSpeechText`; its events arrive on `onSpeechEvent`. Resolves `false` when voice replies are off or no audio output is available: no event will come then.
+    pub fn begin_speech(
         turn_id: String,
         user_text: String,
-        text: String,
         emotion: String,
-    ) -> Result<u32, String> {
+        _cx: &mut ModuleCx,
+    ) -> bool {
         ensure_initialized();
         let context = global::<SessionState>()
             .with(|session| prior_turns(&session.history, MAX_CONTEXT_TURNS.saturating_sub(1)));
-        let emotion = Some(emotion.as_str()).filter(|value| !value.is_empty());
         let owner = SpeechOwner::Turn(turn_id);
-        let Some(started_rx) = start_reply_speech(owner, &user_text, context, text, emotion, false)
-        else {
-            return Ok(0);
-        };
-        let duration_ms = started_rx.await.unwrap_or(Ok(0))?;
-        if duration_ms > 0 {
-            log_first_audio();
-        }
-        Ok(duration_ms)
+        start_speech(owner, &user_text, context, None, emotion, false).is_some()
     }
 
-    /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks and records it when they are gone. Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
+    /// Adds the next chunk of the reply to turn `turn_id`'s speech. Ignored once that speech was finished or stopped.
+    pub fn push_speech_text(turn_id: String, chunk: String) {
+        feed_speech(&ACTIVE_SPEECH, &turn_id, &chunk);
+    }
+
+    /// Marks the reply of turn `turn_id` as complete, so that its last part is spoken. Safe to call again.
+    pub fn finish_speech_text(turn_id: String) {
+        finish_speech(&ACTIVE_SPEECH, &turn_id);
+    }
+
+    /// Replays Ryza's history entry `entry_id` with the clips recorded when it was first spoken; re-speaks and records it when they are gone (a failure after playback started arrives as a `speech_error` event). Resolves `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
     ///
     /// # Errors
     ///
@@ -1314,7 +1684,7 @@ impl RyzaTalk {
         Ok(speak_entry(&entry_id, false).await?)
     }
 
-    /// Speaks Ryza's history entry `entry_id` again from the start: a new translation, then synthesis (audio already made for the very same line is reused). The new clip replaces the recorded one; a failure keeps it. Resolves once playback starts or the speech is cancelled, or with `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
+    /// Speaks Ryza's history entry `entry_id` again from the start: a new translation, then synthesis (audio already made for the very same line is reused). The new clips replace the recorded ones; a failure keeps them. Resolves once playback starts or the speech is cancelled (a later failure arrives as a `speech_error` event), or with `false` when voice replies are off, no audio output is available, or the entry is not one of Ryza's lines.
     ///
     /// # Errors
     ///

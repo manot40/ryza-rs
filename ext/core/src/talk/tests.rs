@@ -1,8 +1,10 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use tokio::sync::{Notify, Semaphore};
 
 use crate::audio::decoder::DecodedAudio;
 use crate::audio::mixer::AudioMixerResult;
@@ -10,7 +12,7 @@ use crate::state::config::TtsConfig;
 use crate::state::game::BagOwner;
 use crate::state::session::HistoryEntry;
 use crate::tts::backend::{TtsBackend, pcm_to_wav};
-use crate::tts::prepare::{BeatPrior, PassThroughPreparer, PreparedLine};
+use crate::tts::prepare::{BeatPrior, PreparedLine};
 use crate::tts::{TtsError, TtsRequest};
 
 /// A snapshot whose provider is configured and affordable.
@@ -490,77 +492,198 @@ fn build_chat_request_emits_live_emotion_and_attitude_tags() {
 
 // --- Speech pipeline -----------------------------------------------------------
 
-/// 20 ms of 16 kHz mono silence as a WAV file.
-fn short_wav() -> Vec<u8> {
-    pcm_to_wav(&vec![0_u8; 640], 16_000, 1, 16)
+/// Beat 0 and Beat 1 as the chunker would cut them.
+const BEATS: [&str; 2] = [
+    "Good morning! I already set the cauldron up for today's brand new recipe. ",
+    "Bring your basket along.",
+];
+
+/// `ms` of a constant 16 kHz mono tone as a WAV file.
+fn tone_wav(ms: usize) -> Vec<u8> {
+    let pcm: Vec<u8> = std::iter::repeat_n(8_000_i16.to_le_bytes(), ms * 16)
+        .flatten()
+        .collect();
+    pcm_to_wav(&pcm, 16_000, 1, 16)
 }
 
-/// Returns a one-minute WAV for every request, recording the spoken texts: a
-/// test that waited for the clip to end would time out.
-struct WavBackend {
-    texts: Arc<Mutex<Vec<String>>>,
+/// The JSON body sent to the engine.
+fn request_body(request: TtsRequest) -> Value {
+    match request {
+        TtsRequest::Http(http) => http.body,
+        TtsRequest::Voicevox { .. } => panic!("expected http request"),
+    }
 }
 
-impl TtsBackend for WavBackend {
+/// Returns a one-minute clip for every request (a test that waited for one to
+/// end would time out), recording the request bodies. An input containing
+/// `boom` fails, and `hold` keeps every request waiting.
+#[derive(Default)]
+struct ToneBackend {
+    bodies: Mutex<Vec<Value>>,
+    hold: Option<Arc<Notify>>,
+}
+
+impl ToneBackend {
+    fn inputs(&self) -> Vec<String> {
+        let bodies = self.bodies.lock().expect("bodies");
+        let input = |body: &Value| body["input"].as_str().unwrap_or_default().to_owned();
+        bodies.iter().map(input).collect()
+    }
+}
+
+impl TtsBackend for ToneBackend {
     fn synthesize(&self, request: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>> {
+        let body = request_body(request);
+        let boom = body["input"].as_str().is_some_and(|t| t.contains("boom"));
+        self.bodies.lock().expect("bodies").push(body);
         Box::pin(async move {
-            let text = match request {
-                TtsRequest::Http(http) => http
-                    .body
-                    .get("input")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                TtsRequest::Voicevox { text, .. } => text,
-            };
-            self.texts.lock().expect("texts").push(text);
-            Ok(pcm_to_wav(&vec![0_u8; 60 * 32_000], 16_000, 1, 16))
+            if let Some(hold) = &self.hold {
+                hold.notified().await;
+            }
+            if boom {
+                Err(TtsError::InvalidResponse("boom".to_owned()))
+            } else {
+                Ok(tone_wav(60_000))
+            }
         })
     }
 }
 
-/// Records the clips sent to the Voice bus.
-#[derive(Default)]
+/// Answers with bytes that are not audio.
+struct GarbageBackend;
+
+impl TtsBackend for GarbageBackend {
+    fn synthesize(&self, _: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>> {
+        Box::pin(async { Ok(b"not audio".to_vec()) })
+    }
+}
+
+/// Records what reaches the Voice bus. Queued clips start one per `starts`
+/// permit.
 struct RecordingSink {
-    played: Mutex<Vec<usize>>,
-    stopped: AtomicBool,
+    /// `(id, milliseconds)` of the queued clips.
+    queued: Mutex<Vec<(u64, u64)>>,
+    played: AtomicUsize,
     stop_calls: AtomicUsize,
-    speaking: AtomicBool,
+    starts: Semaphore,
+    lost: AtomicBool,
 }
 
 impl RecordingSink {
-    fn stop_calls(&self) -> usize {
-        self.stop_calls.load(Ordering::SeqCst)
+    /// A sink that starts the first `starts` clips it is asked about.
+    fn new(starts: usize) -> Arc<Self> {
+        Arc::new(Self {
+            queued: Mutex::new(Vec::new()),
+            played: AtomicUsize::new(0),
+            stop_calls: AtomicUsize::new(0),
+            starts: Semaphore::new(starts),
+            lost: AtomicBool::new(false),
+        })
+    }
+
+    fn queued_ms(&self) -> Vec<u64> {
+        let queued = self.queued.lock().expect("queued");
+        queued.iter().map(|(_, ms)| *ms).collect()
     }
 }
 
 impl VoiceSink for RecordingSink {
-    fn play_voice(&self, clip: Clip) -> AudioMixerResult<()> {
-        self.played.lock().expect("played").push(clip.frames());
-        self.speaking.store(true, Ordering::SeqCst);
+    fn play_voice(&self, _: Clip) -> AudioMixerResult<()> {
+        self.played.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
-    fn queue_voice(&self, _id: u64, clip: Clip) -> AudioMixerResult<()> {
-        self.play_voice(clip)
+    fn queue_voice(&self, id: u64, clip: Clip) -> AudioMixerResult<()> {
+        let mut queued = self.queued.lock().expect("queued");
+        queued.push((id, clip.playback_duration_ms()));
+        Ok(())
     }
 
     fn wait_voice_started<'a>(
         &'a self,
-        _id: u64,
-        _cancel: &'a CancellationToken,
+        id: u64,
+        cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, bool> {
-        Box::pin(async { true })
+        let queued = self.queued.lock().expect("queued");
+        assert!(
+            queued.iter().any(|(queued, _)| *queued == id),
+            "unknown clip"
+        );
+        Box::pin(async move {
+            if self.lost.load(Ordering::SeqCst) {
+                return false;
+            }
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => false,
+                permit = self.starts.acquire() => {
+                    permit.expect("open").forget();
+                    true
+                }
+            }
+        })
     }
 
     fn stop_voice(&self) {
         self.stop_calls.fetch_add(1, Ordering::SeqCst);
-        self.stopped.store(true, Ordering::SeqCst);
-        self.speaking.store(false, Ordering::SeqCst);
     }
 
     fn is_voice_speaking(&self) -> bool {
-        self.speaking.load(Ordering::SeqCst)
+        false
+    }
+}
+
+/// Appends the emotion to each line and calls Beat 0 `sad`. A line containing
+/// `untranslatable` fails, `*sigh*`-like leftovers (`...`) come back empty.
+#[derive(Default)]
+struct ScriptedPreparer {
+    /// `(text, prior)` of every call.
+    calls: Mutex<Vec<(String, Option<[String; 3]>)>>,
+    /// Told when a later beat is being prepared.
+    later_beat: Arc<Notify>,
+    /// Never answers.
+    stuck: bool,
+}
+
+impl LinePreparer for ScriptedPreparer {
+    fn prepare_beat<'a>(
+        &'a self,
+        text: &'a str,
+        _: &'a str,
+        prior: Option<BeatPrior<'a>>,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
+        let seen = prior.map(|prior| {
+            [
+                prior.locked_emotion,
+                prior.source_so_far,
+                prior.prepared_so_far,
+            ]
+            .map(str::to_owned)
+        });
+        if seen.is_some() {
+            self.later_beat.notify_one();
+        }
+        self.calls
+            .lock()
+            .expect("calls")
+            .push((text.to_owned(), seen));
+        Box::pin(async move {
+            if self.stuck {
+                std::future::pending::<()>().await;
+            }
+            if text.contains("untranslatable") {
+                return None;
+            }
+            Some(PreparedLine {
+                text: if text == "..." {
+                    String::new()
+                } else {
+                    format!("<{text}>")
+                },
+                // A later beat that re-rolls the feeling must not win.
+                emotion: if prior.is_some() { "happy" } else { "sad" }.to_owned(),
+            })
+        })
     }
 }
 
@@ -581,121 +704,427 @@ fn speech_settings() -> SpeechSettings {
     }
 }
 
-#[tokio::test]
-async fn run_reply_speech_returns_the_clip_as_soon_as_it_plays() {
-    let texts = Arc::new(Mutex::new(Vec::new()));
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::clone(&texts),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let digest = tokio::time::timeout(
-        Duration::from_secs(5),
-        run_reply_speech(
-            synth,
-            speech_settings(),
-            "Hi! Ready?".to_owned(),
-            Some("happy".to_owned()),
-            output,
-            CancellationToken::new(),
-            Arc::new(PassThroughPreparer),
-            Some(started_tx),
-        ),
-    )
-    .await
-    .expect("speech finishes")
-    .expect("digest");
-    assert!(started_rx.await.expect("start notified").expect("plays") > 0);
-    assert_eq!(*texts.lock().expect("texts"), vec!["Hi! Ready?"]);
-    assert_eq!(sink.played.lock().expect("played").len(), 1);
-    assert!(!sink.stopped.load(Ordering::SeqCst), "not cancelled");
-    assert!(!digest.is_empty());
+/// Settings of an engine that continues its own audio.
+fn continuing_settings() -> SpeechSettings {
+    let mut settings = speech_settings();
+    settings.tts.wire_style = "audio-cpp".to_owned();
+    settings.tts.model = "irodori-tts-v5-small".to_owned();
+    settings
 }
 
-#[tokio::test]
-async fn cancellation_returns_without_contacting_the_voice_sink() {
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::new(Mutex::new(Vec::new())),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let digest = tokio::time::timeout(
-        Duration::from_secs(5),
-        run_reply_speech(
-            synth,
-            speech_settings(),
-            "hello".to_owned(),
-            None,
-            output,
-            cancel,
-            Arc::new(PassThroughPreparer),
-            None,
-        ),
-    )
-    .await
-    .expect("speech stops");
-    assert!(digest.is_none());
-    assert_eq!(
-        sink.stop_calls(),
-        0,
-        "the caller stops speech synchronously"
-    );
-    assert!(!sink.stopped.load(Ordering::SeqCst));
+/// One speech session with its fakes and the events it reported.
+struct Session {
+    speech: SpeechSession,
+    sink: Arc<RecordingSink>,
+    events: Arc<Mutex<Vec<SpeechSessionEvent>>>,
 }
 
-#[tokio::test]
-async fn stopping_active_speech_stops_voice_synchronously_without_silencing_the_next_play() {
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::new(Mutex::new(Vec::new())),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let cancel = CancellationToken::new();
-    let slot = Mutex::new(Some(ActiveSpeech {
-        cancel: cancel.clone(),
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-    }));
-    let task = tokio::spawn(run_reply_speech(
-        synth,
-        speech_settings(),
-        "slow".to_owned(),
-        None,
-        output,
-        cancel,
-        Arc::new(SleepyPreparer),
-        None,
-    ));
-    tokio::task::yield_now().await;
+impl Session {
+    fn new(
+        backend: Arc<dyn TtsBackend>,
+        preparer: Arc<dyn LinePreparer>,
+        sink: Arc<RecordingSink>,
+    ) -> Self {
+        Self {
+            speech: SpeechSession {
+                synth: SpeechSynth::new(backend),
+                settings: speech_settings(),
+                emotion: "neutral".to_owned(),
+                output: SpeechOutput {
+                    sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
+                    sample_rate: 16_000,
+                    fx: PlaybackFx::default(),
+                },
+                cancel: CancellationToken::new(),
+                preparer,
+            },
+            sink,
+            events: Arc::default(),
+        }
+    }
 
-    stop_speech_slot(&slot);
-    assert_eq!(sink.stop_calls(), 1, "stop_voice is called synchronously");
-    assert!(!sink.is_voice_speaking());
+    /// Starts the session; its input stays open while the sender lives.
+    fn start(
+        &self,
+    ) -> (
+        mpsc::UnboundedSender<SpeechBeat>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let events = Arc::clone(&self.events);
+        let on_event = move |event| events.lock().expect("events").push(event);
+        let task = tokio::spawn(run_speech_session(self.speech.clone(), rx, on_event));
+        (tx, task)
+    }
 
-    let next = Clip::new(DecodedAudio::new(16_000, 1, vec![0.1_f32; 16]));
-    sink.play_voice(next).expect("play next clip");
-    assert!(sink.is_voice_speaking());
+    /// Speaks `texts` as one beat each and returns every event.
+    async fn speak(&self, texts: &[&str]) -> Vec<SpeechSessionEvent> {
+        let (tx, task) = self.start();
+        send(&tx, texts);
+        drop(tx);
+        finish(task).await;
+        self.events()
+    }
+
+    fn events(&self) -> Vec<SpeechSessionEvent> {
+        self.events.lock().expect("events").clone()
+    }
+}
+
+fn send(tx: &mpsc::UnboundedSender<SpeechBeat>, texts: &[&str]) {
+    for (index, text) in (0_u32..).zip(texts) {
+        let raw_text = (*text).to_owned();
+        tx.send(SpeechBeat { index, raw_text })
+            .expect("session reads");
+    }
+}
+
+async fn finish(task: tokio::task::JoinHandle<()>) {
     tokio::time::timeout(Duration::from_secs(5), task)
         .await
-        .expect("old speech stops")
+        .expect("the session ends")
         .expect("task");
-    assert!(sink.is_voice_speaking());
-    assert_eq!(sink.stop_calls(), 1);
-    assert_eq!(*sink.played.lock().expect("played"), vec![16]);
+}
+
+/// Waits until `ready`, failing after a few seconds.
+async fn until(ready: impl Fn() -> bool) {
+    for _ in 0..1_000 {
+        if ready() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+    panic!("never happened");
+}
+
+fn beat_started(index: u32, text: &str, duration_ms: u32) -> SpeechSessionEvent {
+    SpeechSessionEvent::BeatStarted {
+        index,
+        text: text.to_owned(),
+        duration_ms,
+    }
+}
+
+fn clips_ready(events: &[SpeechSessionEvent]) -> Vec<&[String]> {
+    let clips = |event| match event {
+        &SpeechSessionEvent::ClipsReady(ref clips) => Some(clips.as_slice()),
+        _ => None,
+    };
+    events.iter().filter_map(clips).collect()
+}
+
+/// Events other than `ClipsReady`, whose place among them does not matter.
+fn spoken(events: &[SpeechSessionEvent]) -> Vec<SpeechSessionEvent> {
+    let kept = |event: &&SpeechSessionEvent| !matches!(event, SpeechSessionEvent::ClipsReady(_));
+    events.iter().filter(kept).cloned().collect()
+}
+
+#[tokio::test]
+async fn speech_session_overlaps_beat1_prepare_with_beat0_tts_and_locks_emotion() {
+    let preparer = Arc::new(ScriptedPreparer::default());
+    // Every synthesis waits for a later beat's preparation to begin, so a
+    // session that prepared Beat 1 after Beat 0's synthesis would hang.
+    let backend = Arc::new(ToneBackend {
+        hold: Some(Arc::clone(&preparer.later_beat)),
+        ..ToneBackend::default()
+    });
+    let mut session = Session::new(backend.clone(), preparer.clone(), RecordingSink::new(9));
+    session.speech.settings = continuing_settings();
+    let (tx, task) = session.start();
+    send(&tx, &BEATS);
+    drop(tx);
+    until(|| backend.inputs().len() == 2).await;
+    preparer.later_beat.notify_one();
+    finish(task).await;
+
+    let calls = preparer.calls.lock().expect("calls").clone();
+    assert_eq!(calls[0], (BEATS[0].trim().to_owned(), None));
+    assert_eq!(
+        calls[1].1,
+        Some([
+            "sad".to_owned(),
+            BEATS[0].to_owned(),
+            format!("<{}>", BEATS[0].trim())
+        ])
+    );
+    let bodies = backend.bodies.lock().expect("bodies");
+    let style = |body: &Value| body["options"]["style_instruct"].clone();
+    assert!(style(&bodies[0]).is_string(), "{}", bodies[0]);
+    assert_eq!(
+        style(&bodies[0]),
+        style(&bodies[1]),
+        "one feeling per reply"
+    );
+
+    let events = session.events();
+    // Beat 0 loses its tail silence only; Beat 1 gains the 700 ms pause.
+    assert_eq!(
+        spoken(&events),
+        [
+            beat_started(0, BEATS[0], 60_000),
+            beat_started(1, BEATS[1], 60_700),
+            SpeechSessionEvent::Done
+        ]
+    );
+    assert_eq!(clips_ready(&events).concat().len(), 2);
+}
+
+#[tokio::test]
+async fn action_only_trailing_beat_skips_tts_and_emits_zero_duration_beat_started() {
+    let backend = Arc::new(ToneBackend::default());
+    let session = Session::new(
+        backend.clone(),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    let events = session.speak(&[BEATS[0], " *smiles softly*", "..."]).await;
+    assert_eq!(backend.inputs().len(), 1);
+    assert_eq!(
+        spoken(&events),
+        [
+            beat_started(0, BEATS[0], 60_000),
+            beat_started(1, " *smiles softly*", 0),
+            beat_started(2, "...", 0),
+            SpeechSessionEvent::Done
+        ]
+    );
+    assert_eq!(clips_ready(&events).concat().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_with_nothing_to_say_is_revealed_and_records_no_clips() {
+    let session = Session::new(
+        Arc::new(ToneBackend::default()),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    assert_eq!(
+        session.speak(&["*waves*"]).await,
+        [beat_started(0, "*waves*", 0), SpeechSessionEvent::Done]
+    );
+}
+
+#[tokio::test]
+async fn beat1_failure_emits_speech_error_and_returns_none_for_voice_clips() {
+    for broken in ["boom", "untranslatable"] {
+        let session = Session::new(
+            Arc::new(ToneBackend::default()),
+            Arc::new(ScriptedPreparer::default()),
+            RecordingSink::new(9),
+        );
+        // The input stays open: a failure must not wait for the reply to end.
+        let (tx, task) = session.start();
+        send(&tx, &[BEATS[0], broken]);
+        finish(task).await;
+        drop(tx);
+        let events = session.events();
+        assert_eq!(events.len(), 2, "{broken}: {events:?}");
+        assert_eq!(events[0], beat_started(0, BEATS[0], 60_000));
+        assert!(
+            matches!(&events[1], SpeechSessionEvent::Failed(_)),
+            "{broken}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unplayable_clip_fails_the_beat_and_leaves_the_cache() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::new(VoiceCache::new(dir.path()));
+    let mut session = Session::new(
+        Arc::new(GarbageBackend),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    session.speech.synth = session.speech.synth.with_cache(Arc::clone(&cache));
+    let events = session.speak(&["Hi"]).await;
+    assert!(
+        matches!(events[..], [SpeechSessionEvent::Failed(_)]),
+        "{events:?}"
+    );
+    let cached = std::fs::read_dir(cache.dir()).expect("cache dir").count();
+    assert_eq!(cached, 0, "a retry must synthesize again");
+}
+
+#[tokio::test]
+async fn clips_are_ready_before_the_reply_has_finished_playing() {
+    let session = Session::new(
+        Arc::new(ToneBackend::default()),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(1),
+    );
+    let (tx, task) = session.start();
+    send(&tx, &BEATS);
+    drop(tx);
+    until(|| !clips_ready(&session.events()).is_empty()).await;
+    session.speech.cancel.cancel();
+    finish(task).await;
+    let events = session.events();
+    assert_eq!(clips_ready(&events).concat().len(), 2);
+    assert_eq!(
+        spoken(&events),
+        [beat_started(0, BEATS[0], 60_000), SpeechSessionEvent::Done]
+    );
+}
+
+/// Puts `session` into a slot as the active speech.
+fn slot_of(session: &Session) -> Mutex<Option<ActiveSpeech>> {
+    Mutex::new(Some(ActiveSpeech {
+        turn_id: None,
+        input: None,
+        cancel: session.speech.cancel.clone(),
+        sink: Arc::clone(&session.sink) as Arc<dyn VoiceSink>,
+    }))
+}
+
+#[tokio::test]
+async fn cancellation_stops_pending_beats_without_touching_next_session() {
+    // While Beat 0 is prepared, while it waits to start, and after it.
+    for stage in 0..3_usize {
+        let preparer = Arc::new(ScriptedPreparer {
+            stuck: stage == 0,
+            ..ScriptedPreparer::default()
+        });
+        let session = Session::new(
+            Arc::new(ToneBackend::default()),
+            preparer.clone(),
+            RecordingSink::new(usize::from(stage == 2)),
+        );
+        let slot = slot_of(&session);
+        let (tx, task) = session.start();
+        send(&tx, &BEATS[..1]);
+        match stage {
+            0 => until(|| !preparer.calls.lock().expect("calls").is_empty()).await,
+            1 => until(|| !session.sink.queued_ms().is_empty()).await,
+            _ => until(|| !session.events().is_empty()).await,
+        }
+        stop_speech_slot(&slot);
+        assert_eq!(
+            session.sink.stop_calls.load(Ordering::SeqCst),
+            1,
+            "silenced synchronously"
+        );
+        // Text that still arrives must not be spoken.
+        let queued = session.sink.queued_ms().len();
+        let _ = tx.send(SpeechBeat {
+            index: 1,
+            raw_text: BEATS[1].to_owned(),
+        });
+        drop(tx);
+        finish(task).await;
+
+        let mut expected = vec![SpeechSessionEvent::Done];
+        if stage == 2 {
+            expected.insert(0, beat_started(0, BEATS[0], 60_000));
+        }
+        assert_eq!(session.events(), expected, "stage {stage}");
+        assert_eq!(session.sink.queued_ms().len(), queued, "stage {stage}");
+        assert_eq!(session.sink.stop_calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_session_cannot_queue_another_clip() {
+    let sink = RecordingSink::new(9);
+    let clip = || Clip::new(DecodedAudio::new(16_000, 1, vec![0.1; 16]));
+    let cancel = CancellationToken::new();
+    assert!(
+        queue_clip(sink.as_ref(), &cancel, clip())
+            .expect("queued")
+            .is_some()
+    );
+    cancel.cancel();
+    assert!(
+        queue_clip(sink.as_ref(), &cancel, clip())
+            .expect("skipped")
+            .is_none()
+    );
+    assert_eq!(sink.queued_ms().len(), 1);
+}
+
+#[tokio::test]
+async fn a_lost_output_device_ends_the_session_with_speech_error() {
+    let session = Session::new(
+        Arc::new(ToneBackend::default()),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    session.sink.lost.store(true, Ordering::SeqCst);
+    let (tx, task) = session.start();
+    send(&tx, &BEATS[..1]);
+    finish(task).await;
+    drop(tx);
+    let events = session.events();
+    assert!(
+        matches!(events[..], [SpeechSessionEvent::Failed(_)]),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn later_beats_continue_the_previous_spoken_beat() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cache = Arc::new(VoiceCache::new(dir.path()));
+    let backend = Arc::new(ToneBackend::default());
+    let mut session = Session::new(
+        backend.clone(),
+        Arc::new(ScriptedPreparer::default()),
+        RecordingSink::new(9),
+    );
+    session.speech.settings = continuing_settings();
+    session.speech.synth = session.speech.synth.with_cache(Arc::clone(&cache));
+    let events = session.speak(&[BEATS[0], " *nods* ", BEATS[1]]).await;
+
+    let digests = clips_ready(&events).concat();
+    let bodies = backend.bodies.lock().expect("bodies");
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0]["options"].get("continuation_audio").is_none());
+    let path = cache.path_for_digest(&digests[0]);
+    assert_eq!(
+        bodies[1]["options"]["continuation_audio"],
+        json!(path.to_str())
+    );
+    assert_eq!(
+        bodies[1]["options"]["continuation_text"],
+        bodies[0]["input"]
+    );
+}
+
+#[test]
+fn an_engine_without_continuation_speaks_the_whole_reply_as_one_clip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let synth = SpeechSynth::new(Arc::new(ToneBackend::default()))
+        .with_cache(Arc::new(VoiceCache::new(dir.path())));
+    let beats = |settings: &SpeechSettings| {
+        let mode = beat_mode(&synth, &settings.tts);
+        crate::tts::chunker::chunk_text(&BEATS.concat(), mode).len()
+    };
+    assert_eq!(beats(&speech_settings()), 1);
+    assert_eq!(beats(&continuing_settings()), 2);
+}
+
+#[test]
+fn only_the_turn_that_owns_the_speech_can_feed_it() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let slot = Mutex::new(Some(ActiveSpeech {
+        turn_id: Some("t1".to_owned()),
+        input: Some(SpeechInput {
+            chunker: ProsodicChunker::new(BeatMode::Whole),
+            beats: tx,
+        }),
+        cancel: CancellationToken::new(),
+        sink: RecordingSink::new(0),
+    }));
+    feed_speech(&slot, "t0", "Old turn.");
+    finish_speech(&slot, "t0");
+    feed_speech(&slot, "t1", "Hi ");
+    feed_speech(&slot, "t1", "there.");
+    assert!(rx.try_recv().is_err(), "whole mode waits for the end");
+    finish_speech(&slot, "t1");
+    finish_speech(&slot, "t1");
+    feed_speech(&slot, "t1", "Too late.");
+    assert_eq!(rx.try_recv().expect("beat").raw_text, "Hi there.");
+    assert_eq!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
 }
 
 #[test]
@@ -711,181 +1140,6 @@ fn speech_lang_prefers_the_tts_language_then_the_reply_language() {
     settings.llm.lang = "auto".to_owned();
     settings.app.lang.clear();
     assert_eq!(speech_lang(&settings), "ja");
-}
-
-struct SleepyPreparer;
-
-impl LinePreparer for SleepyPreparer {
-    fn prepare_beat<'a>(
-        &'a self,
-        text: &'a str,
-        emotion: &'a str,
-        prior: Option<BeatPrior<'a>>,
-    ) -> BoxFuture<'a, Option<PreparedLine>> {
-        Box::pin(async move {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            PassThroughPreparer.prepare_beat(text, emotion, prior).await
-        })
-    }
-}
-
-struct DropSighPreparer;
-
-impl LinePreparer for DropSighPreparer {
-    fn prepare_beat<'a>(
-        &'a self,
-        text: &'a str,
-        emotion: &'a str,
-        prior: Option<BeatPrior<'a>>,
-    ) -> BoxFuture<'a, Option<PreparedLine>> {
-        let spoken = if text == "*sigh*" { "" } else { text };
-        PassThroughPreparer.prepare_beat(spoken, emotion, prior)
-    }
-}
-
-#[tokio::test]
-async fn cancel_during_prepare_returns_without_playing() {
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::new(Mutex::new(Vec::new())),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let cancel = CancellationToken::new();
-    let task = tokio::spawn(run_reply_speech(
-        synth,
-        speech_settings(),
-        "slow".to_owned(),
-        None,
-        output,
-        cancel.clone(),
-        Arc::new(SleepyPreparer),
-        None,
-    ));
-    tokio::task::yield_now().await;
-    cancel.cancel();
-    let digest = tokio::time::timeout(Duration::from_secs(2), task)
-        .await
-        .expect("cancels promptly")
-        .expect("task");
-    assert!(digest.is_none());
-    assert!(sink.played.lock().expect("played").is_empty());
-}
-
-#[tokio::test]
-async fn an_empty_prepared_reply_is_skipped() {
-    let texts = Arc::new(Mutex::new(Vec::new()));
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::clone(&texts),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let digest = tokio::time::timeout(
-        Duration::from_secs(5),
-        run_reply_speech(
-            synth,
-            speech_settings(),
-            "*sigh*".to_owned(),
-            None,
-            output,
-            CancellationToken::new(),
-            Arc::new(DropSighPreparer),
-            None,
-        ),
-    )
-    .await
-    .expect("speech finishes");
-    assert!(digest.is_none());
-    assert!(texts.lock().expect("texts").is_empty());
-    assert!(sink.played.lock().expect("played").is_empty());
-}
-
-/// Fails every line, like a translator that timed out.
-struct FailingPreparer;
-
-impl LinePreparer for FailingPreparer {
-    fn prepare_beat<'a>(
-        &'a self,
-        _: &'a str,
-        _: &'a str,
-        _: Option<BeatPrior<'a>>,
-    ) -> BoxFuture<'a, Option<PreparedLine>> {
-        Box::pin(async { None })
-    }
-}
-
-#[tokio::test]
-async fn a_failed_translation_is_reported_and_stays_silent() {
-    let texts = Arc::new(Mutex::new(Vec::new()));
-    let synth = SpeechSynth::new(Arc::new(WavBackend {
-        texts: Arc::clone(&texts),
-    }));
-    let sink = Arc::new(RecordingSink::default());
-    let output = SpeechOutput {
-        sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let digest = run_reply_speech(
-        synth,
-        speech_settings(),
-        "Hi".to_owned(),
-        None,
-        output,
-        CancellationToken::new(),
-        Arc::new(FailingPreparer),
-        Some(started_tx),
-    )
-    .await;
-    assert_eq!(digest, None);
-    assert_eq!(started_rx.await, Ok(Err(TalkError::VoiceFailed)));
-    assert!(texts.lock().expect("texts").is_empty(), "not synthesized");
-    assert!(sink.played.lock().expect("played").is_empty());
-}
-
-/// Answers with bytes that are not audio.
-struct GarbageBackend;
-
-impl TtsBackend for GarbageBackend {
-    fn synthesize(&self, _: TtsRequest) -> BoxFuture<'_, Result<Vec<u8>, TtsError>> {
-        Box::pin(async { Ok(b"not audio".to_vec()) })
-    }
-}
-
-#[tokio::test]
-async fn an_unplayable_clip_is_reported_and_leaves_the_cache() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let cache = Arc::new(VoiceCache::new(dir.path()));
-    let synth = SpeechSynth::new(Arc::new(GarbageBackend)).with_cache(Arc::clone(&cache));
-    let output = SpeechOutput {
-        sink: Arc::new(RecordingSink::default()),
-        sample_rate: 16_000,
-        fx: PlaybackFx::default(),
-    };
-    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let digest = run_reply_speech(
-        synth,
-        speech_settings(),
-        "Hi".to_owned(),
-        None,
-        output,
-        CancellationToken::new(),
-        Arc::new(PassThroughPreparer),
-        Some(started_tx),
-    )
-    .await;
-    assert_eq!(digest, None);
-    assert_eq!(started_rx.await, Ok(Err(TalkError::VoiceFailed)));
-    let cached = std::fs::read_dir(cache.dir()).expect("cache dir").count();
-    assert_eq!(cached, 0, "a retry must synthesize again");
 }
 
 #[test]
@@ -1036,34 +1290,35 @@ fn replay_plan_falls_back_when_any_clip_is_missing() {
 }
 
 #[tokio::test]
-async fn play_cached_clips_plays_every_cached_digest_in_order() {
+async fn play_cached_clips_queues_all_digests_gaplessly_in_order() {
     use crate::tts::VoiceCacheKey;
 
     let dir = tempfile::tempdir().expect("tempdir");
     let cache = Arc::new(VoiceCache::new(dir.path()));
-    let k1 = VoiceCacheKey::new("openai", "v", "", "one");
-    let k2 = VoiceCacheKey::new("openai", "v", "", "two");
-    let wav = short_wav();
-    cache.put(&k1, &wav).expect("put k1");
-    cache.put(&k2, &wav).expect("put k2");
-
-    let sink = Arc::new(RecordingSink::default());
+    let put = |text: &str, ms: usize| {
+        let key = VoiceCacheKey::new("openai", "v", "", text);
+        cache.put(&key, &tone_wav(ms)).expect("put");
+        key.digest_hex()
+    };
+    let digests = vec![
+        put("one", 200),
+        "missing-digest".to_owned(),
+        put("two", 300),
+    ];
+    let sink = RecordingSink::new(0);
     let output = SpeechOutput {
         sink: Arc::clone(&sink) as Arc<dyn VoiceSink>,
         sample_rate: 16_000,
         fx: PlaybackFx::default(),
     };
-    let played = play_cached_clips(
-        Arc::clone(&cache),
-        vec![
-            k1.digest_hex(),
-            "missing-digest".to_owned(),
-            k2.digest_hex(),
-        ],
-        output,
-        CancellationToken::new(),
+    let cancel = CancellationToken::new();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        play_cached_clips(Arc::clone(&cache), digests, output, cancel),
     )
-    .await;
-    assert_eq!(played, vec![k1.digest_hex(), k2.digest_hex()]);
-    assert_eq!(sink.played.lock().expect("played").len(), 2);
+    .await
+    .expect("waits for nothing");
+    // The second clip gets the same pause as when it was first spoken.
+    assert_eq!(sink.queued_ms(), [200, 1_000]);
+    assert_eq!(sink.played.load(Ordering::SeqCst), 0, "never interrupts");
 }
