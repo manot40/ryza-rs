@@ -19,6 +19,7 @@ import {
   modePopoverOpen,
   sidebarOpen,
   studioOpen,
+  worldBackHandler,
 } from '../../state/views';
 import { stage } from '../../state/stage-handle';
 import { ChatLog } from '../talk/ChatLog';
@@ -34,6 +35,7 @@ import { TopLayerFx } from './TopLayer';
 import { TopBar } from './TopBar';
 import { RailMenu } from './RailMenu';
 import { ViewSheetHost } from './ViewSheetHost';
+import { WorldMapScreen } from '../../views/world/WorldMapScreen';
 
 /** Window width (points) from which the shell switches to its wide layout. */
 export { WIDE_BREAKPOINT } from './layout';
@@ -52,6 +54,12 @@ const BACK_STACK: readonly { open: () => boolean; close: () => void }[] = [
   { open: chatLogOpen, close: () => chatLogOpen.set(false) },
   { open: modePopoverOpen, close: () => modePopoverOpen.set(false) },
   { open: () => activeSheet() !== null, close: closeSheet },
+  {
+    open: () => activeView() === 'world' && (worldBackHandler()?.() ?? false),
+    close: () => {
+      /* handled inside `worldBackHandler` above */
+    },
+  },
   { open: () => activeView() !== null, close: closeView },
   { open: sidebarOpen, close: () => sidebarOpen.set(false) },
   { open: studioOpen, close: closeStudio },
@@ -131,6 +139,9 @@ export function AppShell() {
       </View>
       <StudioDock />
       <PhotoControls />
+      <If when={activeView() === 'world'}>
+        <WorldMapScreen />
+      </If>
       <ViewSheetHost />
       <QuickSheetHost />
       <Sidebar />

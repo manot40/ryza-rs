@@ -14,6 +14,7 @@ nsh-gpu = "=0.10.1"
 rusty_spine = { git = "https://github.com/manot40/rusty_spine", branch = "main", features = ["draw_functions"] }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
 png = "0.17"
+zune-jpeg = "0.4"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 bytemuck = { version = "1.19", features = ["derive"] }
 glam = "0.29"

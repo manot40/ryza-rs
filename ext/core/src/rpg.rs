@@ -13,8 +13,6 @@
 //! `legacy/src/lib/stores/welcome.svelte.ts` (`claimGroup`, `mark`).
 //!
 //! Intentional deviations (modernized flows, same functional outcome):
-//! - Travelling costs [`TRAVEL_COST`] stamina (legacy travel was free; the
-//!   stamina economy now gates exploration like every other action).
 //! - Welcome activity counters are actually fed (legacy declared
 //!   `markActivity` but never called it): `talk` by finished turns,
 //!   `mission_clear` by quest claims, `login_bonus` by daily claims and
@@ -47,8 +45,8 @@ use crate::state::world::WorldData;
 use crate::talk::{interrupt_speech, world_data};
 use crate::tts::voicebank::{VoiceBank, load_clip as load_voice_clip, voice_locale};
 
-/// Stamina one trip on the world map costs (waived under cheat).
-pub const TRAVEL_COST: u32 = 1;
+/// Stamina one trip on the world map costs (free, matching the APK and legacy).
+pub const TRAVEL_COST: u32 = 0;
 /// Gold the Quest #8 sailing claim spends (waived under cheat).
 pub const SAIL_COST: i64 = 200;
 /// Welcome activity counter fed by stage taps.
@@ -180,6 +178,10 @@ pub struct StageInfo {
     pub name: String,
     /// Ryza stands here now.
     pub current: bool,
+    /// Calibrated or fallback horizontal offset around the parent field (scaled by `0.08`).
+    pub offset_x: f64,
+    /// Calibrated or fallback vertical offset around the parent field (scaled by `0.08`).
+    pub offset_y: f64,
     /// Today's guests, sorted by name.
     pub guests: Vec<GuestInfo>,
 }
@@ -191,6 +193,14 @@ pub struct FieldInfo {
     pub id: String,
     /// Localized display name.
     pub name: String,
+    /// Normalized map X coordinate (`0.0..=1.0`).
+    pub map_x: f64,
+    /// Normalized map Y coordinate (`0.0..=1.0`).
+    pub map_y: f64,
+    /// Focus zoom level when inspecting this field.
+    pub focus_zoom: f64,
+    /// Deduplicated today's guests across this field's stages, sorted by name.
+    pub guests: Vec<GuestInfo>,
     /// Its stages in index order.
     pub stages: Vec<StageInfo>,
 }
@@ -208,6 +218,8 @@ pub struct AreaInfo {
     pub current: bool,
     /// Number of stages in the area.
     pub stage_count: u32,
+    /// Deduplicated today's guests across this area's fields, sorted by name.
+    pub guests: Vec<GuestInfo>,
     /// Its fields in index order.
     pub fields: Vec<FieldInfo>,
 }
@@ -449,6 +461,134 @@ fn stage_display(world: &WorldData, stage_id: &str, localize: &dyn Fn(&str) -> S
         .map_or_else(|| stage_id.to_owned(), |location| localize(&location.stage))
 }
 
+fn field_map_pos(field_id: &str, index: usize, total: usize) -> (f64, f64, f64) {
+    let known = match field_id {
+        "field_01_001" => Some((0.73, 0.9, 2.35)),
+        "field_01_002" => Some((0.854, 0.647, 2.55)),
+        "field_01_003" => Some((0.657, 0.508, 2.15)),
+        "field_01_004" => Some((0.524, 0.654, 2.35)),
+        "field_01_005" => Some((0.4, 0.746, 2.15)),
+        "field_01_006" => Some((0.87, 0.41, 2.35)),
+        "field_01_007" => Some((0.88, 0.12, 2.15)),
+        "field_01_008" => Some((0.645, 0.117, 2.15)),
+        "field_01_009" => Some((0.445, 0.328, 2.15)),
+        "field_01_010" => Some((0.418, 0.133, 2.15)),
+        "field_01_011" => Some((0.296, 0.431, 2.15)),
+        "field_01_012" => Some((0.24, 0.18, 2.15)),
+        "field_01_013" => Some((0.193, 0.694, 2.15)),
+        "field_01_014" => Some((0.089, 0.785, 2.15)),
+        "field_01_015" => Some((0.5, 0.5, 2.15)),
+        "field_02_001" => Some((0.317, 0.24, 2.15)),
+        "field_02_002" => Some((0.541, 0.222, 2.15)),
+        "field_02_003" => Some((0.283, 0.648, 2.15)),
+        "field_02_004" => Some((0.881, 0.365, 2.15)),
+        "field_02_005" => Some((0.679, 0.66, 2.15)),
+        "field_03_001" => Some((0.573, 0.792, 2.15)),
+        "field_03_002" => Some((0.621, 0.317, 2.15)),
+        "field_03_003" => Some((0.805, 0.784, 2.15)),
+        "field_03_004" => Some((0.251, 0.645, 2.15)),
+        "field_03_005" => Some((0.235, 0.246, 2.15)),
+        "field_04_001" => Some((0.473, 0.519, 2.15)),
+        "field_04_002" => Some((0.588, 0.867, 2.15)),
+        "field_04_003" => Some((0.585, 0.258, 2.15)),
+        "field_05_001" => Some((0.483, 0.562, 2.15)),
+        "field_05_002" => Some((0.124, 0.644, 2.15)),
+        "field_05_003" => Some((0.751, 0.511, 2.15)),
+        "field_05_004" => Some((0.133, 0.846, 2.15)),
+        "field_05_005" => Some((0.36, 0.3, 2.15)),
+        "field_05_006" => Some((0.6, 0.72, 2.15)),
+        "field_05_007" => Some((0.82, 0.3, 2.15)),
+        "field_05_008" => Some((0.3, 0.86, 2.15)),
+        "field_05_009" => Some((0.66, 0.14, 2.15)),
+        "field_05_010" => Some((0.18, 0.44, 2.15)),
+        _ => None,
+    };
+    if let Some(pos) = known {
+        return pos;
+    }
+    let idx = f64::from(u32::try_from(index).unwrap_or(0));
+    let denom = f64::from(u32::try_from(total.max(1)).unwrap_or(1));
+    let ang = (idx / denom) * std::f64::consts::TAU;
+    let x = (0.5 + ang.cos() * 0.16).clamp(0.15, 0.85);
+    let y = (0.5 + ang.sin() * 0.16).clamp(0.15, 0.85);
+    (x, y, 2.15)
+}
+
+fn stage_map_offset(stage_id: &str, index: usize, total: usize) -> (f64, f64) {
+    let known = match stage_id {
+        "stage_01_001_01" => Some((-0.24, 0.06)),
+        "stage_01_001_02" => Some((-0.08, -0.83)),
+        "stage_01_001_04" => Some((-0.84, -0.25)),
+        "stage_01_001_05" => Some((-0.84, 0.73)),
+        "stage_01_001_06" => Some((0.09, 0.73)),
+        "stage_01_001_08" => Some((0.34, -0.15)),
+        "stage_01_001_09" => Some((0.42, -0.52)),
+        "stage_01_001_10" => Some((-0.3, 0.55)),
+        "stage_01_002_01" => Some((-0.25, 0.83)),
+        "stage_01_002_02" => Some((-1.29, 0.33)),
+        "stage_01_002_03" => Some((0.3, -0.4)),
+        "stage_01_002_04" => Some((-0.6, -0.35)),
+        _ => None,
+    };
+    if let Some(offset) = known {
+        return offset;
+    }
+    let idx = f64::from(u32::try_from(index).unwrap_or(0));
+    let denom = f64::from(u32::try_from(total.max(1)).unwrap_or(1));
+    let r = if total <= 1 { 0.05 } else { 0.065 };
+    let ang = (idx / denom) * std::f64::consts::TAU;
+    (ang.cos() * r / 0.08, ang.sin() * r / 0.08)
+}
+
+fn is_safe_asset_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains("..")
+        && !id.contains('/')
+        && !id.contains('\\')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Asset-relative path for a character's portrait icon under `images/chara_icons/`.
+pub(crate) fn chara_icon_rel(npc_id: &str) -> Option<String> {
+    let trimmed = npc_id.trim();
+    if !is_safe_asset_id(trimmed) {
+        return None;
+    }
+    let stripped = trimmed.strip_prefix("npc_").unwrap_or(trimmed);
+    let key = match stripped {
+        "empel" => "ampel",
+        "klaudia" => "claudia",
+        "patricia" => "patrizia",
+        other => other,
+    };
+    Some(format!("images/chara_icons/{key}.png"))
+}
+
+/// Asset-relative path for an area thumbnail (`area_thumbs` for `area_01..=03`, full plate fallback otherwise).
+pub(crate) fn area_thumb_rel(area_id: &str) -> Option<String> {
+    let trimmed = area_id.trim();
+    if !is_safe_asset_id(trimmed) {
+        return None;
+    }
+    if matches!(trimmed, "area_01" | "area_02" | "area_03") {
+        Some(format!("world_map/area_thumbs/{trimmed}.jpg"))
+    } else {
+        Some(format!("world_map/areas/{trimmed}.jpg"))
+    }
+}
+
+fn dedup_sorted_guests(iter: impl IntoIterator<Item = GuestInfo>) -> Vec<GuestInfo> {
+    let mut by_id: BTreeMap<String, GuestInfo> = BTreeMap::new();
+    for guest in iter {
+        by_id.entry(guest.id.clone()).or_insert(guest);
+    }
+    let mut out: Vec<GuestInfo> = by_id.into_values().collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 /// The world map for `stores` (guests placed for the current day).
 #[must_use]
 pub fn world_map(
@@ -463,7 +603,7 @@ pub fn world_map(
         current_stage: settings.state.stage.clone(),
         sailed: game.sailed,
         day: settings.state.day,
-        travel_cost: if settings.app.cheat { 0 } else { TRAVEL_COST },
+        travel_cost: TRAVEL_COST,
         home_stage: HOME_STAGE.to_owned(),
         ..WorldMapInfo::default()
     };
@@ -491,33 +631,56 @@ pub fn world_map(
         .areas()
         .iter()
         .map(|area| {
+            let field_total = area.fields.len();
             let fields: Vec<FieldInfo> = area
                 .fields
                 .iter()
-                .map(|field| FieldInfo {
-                    id: field.id.clone(),
-                    name: localize(&field.name),
-                    stages: field
+                .enumerate()
+                .map(|(f_idx, field)| {
+                    let (map_x, map_y, focus_zoom) = field_map_pos(&field.id, f_idx, field_total);
+                    let stage_total = field.stages.len();
+                    let stages: Vec<StageInfo> = field
                         .stages
                         .iter()
-                        .map(|stage| StageInfo {
-                            id: stage.id.clone(),
-                            name: localize(&stage.name),
-                            current: stage.id == settings.state.stage,
-                            guests: guests_by_stage
-                                .get(stage.id.as_str())
-                                .cloned()
-                                .unwrap_or_default(),
+                        .enumerate()
+                        .map(|(s_idx, stage)| {
+                            let (offset_x, offset_y) =
+                                stage_map_offset(&stage.id, s_idx, stage_total);
+                            StageInfo {
+                                id: stage.id.clone(),
+                                name: localize(&stage.name),
+                                current: stage.id == settings.state.stage,
+                                offset_x,
+                                offset_y,
+                                guests: guests_by_stage
+                                    .get(stage.id.as_str())
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            }
                         })
-                        .collect(),
+                        .collect();
+                    let field_guests =
+                        dedup_sorted_guests(stages.iter().flat_map(|s| s.guests.iter().cloned()));
+                    FieldInfo {
+                        id: field.id.clone(),
+                        name: localize(&field.name),
+                        map_x,
+                        map_y,
+                        focus_zoom,
+                        guests: field_guests,
+                        stages,
+                    }
                 })
                 .collect();
+            let area_guests =
+                dedup_sorted_guests(fields.iter().flat_map(|f| f.guests.iter().cloned()));
             AreaInfo {
                 id: area.id.clone(),
                 name: localize(&area.name),
                 locked: world.locked(&area.id, game.sailed || settings.app.cheat),
                 current: area.id == info.current_area,
                 stage_count: count_u32(fields.iter().map(|field| field.stages.len()).sum()),
+                guests: area_guests,
                 fields,
             }
         })
@@ -527,14 +690,13 @@ pub fn world_map(
 
 /// Travels to `stage_id`: validates it against the world index (any
 /// non-empty id passes without one), checks the Quest #8 sailing gate,
-/// spends [`TRAVEL_COST`] stamina (waived under cheat), moves the scene,
-/// meets today's guests there, advances `explore` quests and marks the
-/// welcome `map` milestone.
+/// moves the scene for free, meets today's guests there, advances `explore`
+/// quests and marks the welcome `map` milestone.
 ///
 /// # Errors
 ///
-/// [`RpgError::UnknownStage`], [`RpgError::SameStage`], [`RpgError::Locked`]
-/// or [`RpgError::NoStamina`]; `stores` is then unchanged.
+/// [`RpgError::UnknownStage`], [`RpgError::SameStage`] or [`RpgError::Locked`];
+/// `stores` is then unchanged.
 pub fn travel(
     stores: &mut SaveSnapshot,
     world: Option<&WorldData>,
@@ -554,10 +716,6 @@ pub fn travel(
     }
     if stores.settings.state.stage == stage_id {
         return Err(RpgError::SameStage);
-    }
-    let cheat = stores.settings.app.cheat;
-    if !stores.game.spend(TRAVEL_COST, cheat) {
-        return Err(RpgError::NoStamina);
     }
     stage_id.clone_into(&mut stores.settings.state.stage);
     let mut met = Vec::new();
@@ -1444,23 +1602,82 @@ pub struct RyzaRpg;
     reason = "NSH module exports take owned JS values"
 )]
 impl RyzaRpg {
-    /// The world map: 5 areas with their fields and stages (localized names), the sailing lock per area, today's guests per stage, and the stamina a trip costs. `available` is `false` (an empty map) when the world index is not installed.
+    /// The world map: 5 areas with their fields and stages (localized names), calibrated map coordinates, the sailing lock per area, today's guests, and the stamina a trip costs (`0`). `available` is `false` (an empty map) when the world index is not installed.
     pub fn world_map(_cx: &mut ModuleCx) -> WorldMapInfo {
         ensure_initialized();
         world_map(world_data(), &snapshot_all(), &localizer())
     }
 
-    /// Travels to `stageId`: checks the Quest #8 sailing gate, spends the trip's stamina (free under cheat), moves the scene, meets today's guests, advances `explore` quests and marks the welcome `map` milestone. Persists and republishes the affected signals.
+    /// Travels to `stageId`: checks the Quest #8 sailing gate, moves the scene for free, meets today's guests, advances `explore` quests and marks the welcome `map` milestone. Persists and republishes the affected signals.
     ///
     /// # Errors
     ///
     /// Rejects with `unknown-stage`, `same-stage`, `locked` (no ship yet),
-    /// `no-stamina`, or a storage error; the live state is then unchanged.
+    /// or a storage error; the live state is then unchanged.
     pub fn travel_to_stage(stage_id: String, _cx: &mut ModuleCx) -> Result<TravelResult, String> {
         let localize = localizer();
         transact(|stores| {
             travel(stores, world_data(), &stage_id, now_ms(), &localize).map_err(String::from)
         })
+    }
+
+    /// The thumbnail image for world area `areaId` as a `data:` URI for `<Image src>`, or `null` when missing (or `.assets/` is not installed).
+    ///
+    /// # Errors
+    ///
+    /// Never rejects: an unreadable file is reported as `null` and logged.
+    pub async fn area_thumb(area_id: String) -> Result<Option<String>, String> {
+        let Some(rel) = area_thumb_rel(&area_id) else {
+            return Ok(None);
+        };
+        let fallback = format!("world_map/areas/{}.jpg", area_id.trim());
+        let read = tokio::task::spawn_blocking(move || {
+            let store = asset_store();
+            store
+                .read(&rel)
+                .or_else(|_| store.read(&fallback))
+                .map(|bytes| format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(bytes)))
+        })
+        .await;
+        match read {
+            Ok(Ok(uri)) => Ok(Some(uri)),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, %area_id, "area thumbnail unreadable");
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "area thumbnail task failed");
+                Ok(None)
+            }
+        }
+    }
+
+    /// The portrait icon for character `npcId` (accepts `npc_`-prefixed ids or `"ryza"`) as a `data:` URI for `<Image src>`, or `null` when missing.
+    ///
+    /// # Errors
+    ///
+    /// Never rejects: an unreadable file is reported as `null` and logged.
+    pub async fn chara_icon(npc_id: String) -> Result<Option<String>, String> {
+        let Some(rel) = chara_icon_rel(&npc_id) else {
+            return Ok(None);
+        };
+        let read = tokio::task::spawn_blocking(move || {
+            asset_store()
+                .read(&rel)
+                .map(|bytes| format!("data:image/png;base64,{}", BASE64_STANDARD.encode(bytes)))
+        })
+        .await;
+        match read {
+            Ok(Ok(uri)) => Ok(Some(uri)),
+            Ok(Err(error)) => {
+                tracing::debug!(%error, %npc_id, "character icon unreadable");
+                Ok(None)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "character icon task failed");
+                Ok(None)
+            }
+        }
     }
 
     /// Sleeps at home: back to Ryza's house, full stamina, the next day begins in the morning. Persists and republishes the affected signals.

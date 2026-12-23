@@ -11,7 +11,7 @@ import { game, shell } from '../../state/game-loop';
 import { liveQuery } from '../../state/live-query';
 import { toast } from '../../state/toast';
 import { Button, Icon } from '../../ui';
-import { EMPTY_MAP } from '../../views/WorldMapView';
+import { EMPTY_MAP } from '../../views/world/WorldMapScreen';
 
 function findStage(
   areas: readonly { fields: readonly { stages: readonly StageInfo[] }[] }[],

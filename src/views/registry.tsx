@@ -13,10 +13,8 @@ import { MemoryView } from './MemoryView';
 import { QuestView } from './QuestView';
 import { SettingsView } from './SettingsView';
 import { WelcomeView } from './WelcomeView';
-import { WorldMapView } from './WorldMapView';
 
 const registered: Partial<Record<AppView, () => JSX.Element>> = {
-  world: () => <WorldMapView />,
   quest: () => <QuestView />,
   settings: () => <SettingsView />,
   daily: () => <DailyView />,

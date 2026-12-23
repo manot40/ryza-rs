@@ -71,6 +71,11 @@ export function closeView(): void {
   view.close();
 }
 
+/** Internal back-button hook registered by `WorldMapScreen` to unwind sub-states before closing. */
+export const worldBackHandler = signal<(() => boolean) | null>(null);
+/** Whether `WorldMapScreen`'s modal `AreaBottomSheet` is currently open (for `TopLayerFx`). */
+export const worldAreaSheetOpen = signal(false);
+
 export type SheetKind = 'inv' | 'status' | 'npc';
 
 const sheet = createPresented<SheetKind>();

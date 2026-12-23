@@ -49,23 +49,33 @@ fn local_day_applies_the_js_timezone_offset() {
 }
 
 #[test]
-fn travel_moves_spends_stamina_meets_guests_and_advances_explore() {
+fn travel_moves_free_meets_guests_and_advances_explore() {
     let world = world();
     let mut stores = stores();
     stores.quests.chain_no = 2; // explore, need 2
     let result = travel(&mut stores, Some(&world), "stage_01_001_05", 7, &same).expect("travel");
     assert_eq!(stores.settings.state.stage, "stage_01_001_05");
-    assert_eq!(
-        stores.game.stamina,
-        10 - TRAVEL_COST,
-        "a trip costs stamina"
-    );
+    assert_eq!(stores.game.stamina, 10, "map travel is free");
+    assert_eq!(TRAVEL_COST, 0);
     assert_eq!(result.met, vec!["Tao".to_owned()], "today's guest is met");
     assert!(stores.game.met_charas.contains(&"npc_tao".to_owned()));
     assert_eq!(stores.quests.step, 1, "explore progressed");
     assert!(!result.quest_ready);
     assert_eq!(stores.welcome.milestones.get("map"), Some(&true));
     assert_eq!(result.stage_name, "港");
+}
+
+#[test]
+fn travel_is_free_even_at_zero_stamina() {
+    let world = world();
+    let mut stores = stores();
+    stores.settings.app.cheat = false;
+    stores.game.stamina = 0;
+    let res = travel(&mut stores, Some(&world), "stage_01_001_05", 1000, &same)
+        .expect("free travel succeeds at 0 stamina");
+    assert_eq!(res.stage_id, "stage_01_001_05");
+    assert_eq!(stores.game.stamina, 0);
+    assert_eq!(world_map(Some(&world), &stores, &same).travel_cost, 0);
 }
 
 #[test]
@@ -94,7 +104,7 @@ fn travel_refuses_locked_areas_until_sailing() {
 }
 
 #[test]
-fn travel_refuses_unknown_same_and_unaffordable_trips() {
+fn travel_refuses_unknown_and_same_stage_trips() {
     let world = world();
     let mut stores = stores();
     assert_eq!(
@@ -104,11 +114,6 @@ fn travel_refuses_unknown_same_and_unaffordable_trips() {
     assert_eq!(
         travel(&mut stores, Some(&world), HOME_STAGE, 1, &same),
         Err(RpgError::SameStage)
-    );
-    stores.game.stamina = 0;
-    assert_eq!(
-        travel(&mut stores, Some(&world), "stage_01_001_05", 1, &same),
-        Err(RpgError::NoStamina)
     );
     assert_eq!(stores.settings.state.stage, HOME_STAGE);
 }
@@ -520,4 +525,109 @@ fn skipping_onboarding_finishes_without_touching_the_profile() {
     assert!(stores.settings.state.onboarding_done);
     assert!(stores.onboarding.done);
     assert_eq!(stores.settings.profile.name, name_before);
+}
+
+#[test]
+fn world_map_attaches_calibrated_and_fallback_coordinates() {
+    let world = WorldData::from_json(
+        r#"{"areas":[
+            {"id":"area_01","name":"A1","fields":[
+                {"id":"field_01_001","name":"F1","stages":[
+                    {"id":"stage_01_001_04","name":"Home"},
+                    {"id":"stage_01_001_99","name":"Unknown"}]}]},
+            {"id":"area_05","name":"A5","fields":[
+                {"id":"field_05_012","name":"Uncalibrated","stages":[
+                    {"id":"stage_05_012_01","name":"S1"}]}]}]}"#,
+        r#"{"npcs":[]}"#,
+    )
+    .expect("world json");
+    let map = world_map(Some(&world), &stores(), &same);
+    let f1 = &map.areas[0].fields[0];
+    assert!((f1.map_x - 0.73).abs() < 1e-6);
+    assert!((f1.map_y - 0.9).abs() < 1e-6);
+    assert!((f1.focus_zoom - 2.35).abs() < 1e-6);
+    let s_home = &f1.stages[0];
+    assert!((s_home.offset_x - (-0.84)).abs() < 1e-6);
+    assert!((s_home.offset_y - (-0.25)).abs() < 1e-6);
+    let s_unknown = &f1.stages[1];
+    assert!(
+        s_unknown.offset_x.is_finite()
+            && s_unknown.offset_y.is_finite()
+            && (s_unknown.offset_x != 0.0 || s_unknown.offset_y != 0.0)
+    );
+    let f_uncal = &map.areas[1].fields[0];
+    assert!((0.15..=0.85).contains(&f_uncal.map_x));
+    assert!((0.15..=0.85).contains(&f_uncal.map_y));
+    assert!((f_uncal.focus_zoom - 2.15).abs() < 1e-6);
+    // Deterministic across calls
+    let map2 = world_map(Some(&world), &stores(), &same);
+    assert_eq!(map2.areas[1].fields[0].map_x, f_uncal.map_x);
+    assert_eq!(map2.areas[1].fields[0].map_y, f_uncal.map_y);
+}
+
+#[test]
+fn world_map_populates_deduplicated_area_and_field_guests() {
+    let world = WorldData::from_json(
+        r#"{"areas":[
+            {"id":"area_01","name":"A1","fields":[
+                {"id":"field_01_001","name":"F1","stages":[
+                    {"id":"stage_01_001_04","name":"Home"},
+                    {"id":"stage_01_001_05","name":"Harbor"}]},
+                {"id":"field_01_002","name":"F2","stages":[
+                    {"id":"stage_01_002_01","name":"Square"}]}]}]}"#,
+        r#"{"npcs":[
+            {"id":"npc_tao","name":"Tao","resolveOrder":1,"bases":[{"stageId":"stage_01_001_05","pct":100}]},
+            {"id":"npc_lent","name":"Lent","resolveOrder":2,"bases":[{"stageId":"stage_01_001_04","pct":100}]}]}"#,
+    )
+    .expect("world json");
+    let map = world_map(Some(&world), &stores(), &same);
+    let area_guests: Vec<&str> = map.areas[0]
+        .guests
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(area_guests, vec!["Lent", "Tao"]);
+    let f1_guests: Vec<&str> = map.areas[0].fields[0]
+        .guests
+        .iter()
+        .map(|g| g.name.as_str())
+        .collect();
+    assert_eq!(f1_guests, vec!["Lent", "Tao"]);
+    assert!(map.areas[0].fields[1].guests.is_empty());
+}
+
+#[test]
+fn chara_icon_path_maps_aliases_and_strips_prefix() {
+    assert_eq!(
+        chara_icon_rel("npc_ryza").as_deref(),
+        Some("images/chara_icons/ryza.png")
+    );
+    assert_eq!(
+        chara_icon_rel("ryza").as_deref(),
+        Some("images/chara_icons/ryza.png")
+    );
+    assert_eq!(
+        chara_icon_rel("npc_empel").as_deref(),
+        Some("images/chara_icons/ampel.png")
+    );
+    assert_eq!(
+        chara_icon_rel("npc_klaudia").as_deref(),
+        Some("images/chara_icons/claudia.png")
+    );
+    assert_eq!(
+        chara_icon_rel("npc_patricia").as_deref(),
+        Some("images/chara_icons/patrizia.png")
+    );
+    assert_eq!(chara_icon_rel(""), None);
+    assert_eq!(chara_icon_rel("../secret"), None);
+    assert_eq!(chara_icon_rel("npc_a/b"), None);
+    assert_eq!(
+        area_thumb_rel("area_01").as_deref(),
+        Some("world_map/area_thumbs/area_01.jpg")
+    );
+    assert_eq!(
+        area_thumb_rel("area_05").as_deref(),
+        Some("world_map/areas/area_05.jpg")
+    );
+    assert_eq!(area_thumb_rel("../evil"), None);
 }

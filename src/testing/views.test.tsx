@@ -24,6 +24,19 @@ function alarmIds(app: App): string[] {
     .filter((id) => id.length > 0);
 }
 
+/** Presses a map pin once the map has faded in: a fully transparent view takes no presses. */
+async function pressPin(app: App, selector: string): Promise<void> {
+  const deadline = Date.now() + 4000;
+  for (;;) {
+    try {
+      await app.press(selector);
+      return;
+    } catch (error) {
+      if (!String(error).includes('is covered') || Date.now() > deadline) throw error;
+    }
+  }
+}
+
 /** Waits for toast `message` to leave (the stack sits over view headers). */
 async function toastGone(app: App, message: string): Promise<void> {
   await app.waitUntil(() => !hasText(app, message), { timeout: 8000 });
@@ -80,31 +93,39 @@ test('every ported route renders in the shell over a single avatar stage', async
   });
 });
 
-test('the world map shows the sailing lock and sleeping at home starts the next day', async () => {
+test('the world map opens full-screen and enforces the ship gate', async () => {
   await withSeed(async (app) => {
     await app.press('id:go-world');
-    await app.waitFor('id:world-sail-lock');
-    await app.press('id:sleep-home');
-    await app.waitUntil(() => probe(app).day === '2');
-    await app.waitFor('text:Rested safely at home — stamina fully restored!');
+    await app.waitFor('id:view-world');
+    expect(app.shows('id:view-sheet')).toBe(false);
+    await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:area-area_01') || app.shows('id:world-area-picker'), {
+      timeout: 8000,
+    });
+    if (app.shows('id:world-unavailable')) return; // Asset-free run.
+    await app.press('id:world-area-picker');
+    await app.waitFor('id:area-area_02');
+    await app.press('id:area-area_02');
+    await app.waitFor('text:No ship, no leaving Kurken Island (finish Main Quest 8)');
+    expect(app.shows('id:world-area-sheet')).toBe(true);
     expect(probe(app).stage).toBe('stage_01_001_04');
   });
 });
 
-test('travelling to another island stage spends stamina and returns to talk', async () => {
+test('focusing a field shows stage pins and travelling is free', async () => {
   await withSeed(async (app) => {
     await app.press('id:go-world');
     await app.waitFor('id:view-world');
-    await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:area-area_01'), {
+    await app.waitUntil(() => app.shows('id:world-unavailable') || app.shows('id:field-field_01_002'), {
       timeout: 8000,
     });
     if (app.shows('id:world-unavailable')) return; // Asset-free run: no world index to travel through.
-    await app.press('id:area-area_01');
-    await app.waitFor('id:travel-stage_01_002_01');
-    await app.press('id:travel-stage_01_002_01');
-    await app.waitUntil(() => probe(app).stage === 'stage_01_002_01');
-    expect(probe(app).stamina).toBe('39');
-    await app.waitUntil(() => !app.shows('id:view-sheet'), { timeout: 8000 });
+    await pressPin(app, 'id:field-field_01_002');
+    await app.waitFor('id:world-field-back');
+    await app.waitFor('id:stage-stage_01_002_01');
+    await app.press('id:stage-stage_01_002_01');
+    await app.waitUntil(() => probe(app).stage === 'stage_01_002_01', { timeout: 8000 });
+    expect(probe(app).stamina).toBe('40');
+    await app.waitUntil(() => !app.shows('id:view-world'), { timeout: 8000 });
   });
 });
 
@@ -510,17 +531,38 @@ test('the view sheet switches side across the breakpoint and keeps its view', as
   });
 });
 
-test('back closes the stacked quick sheet before the view sheet', async () => {
+test('back unwinds area sheet, npc sheet, focused field, and world map in order', async () => {
   await withSeed(
     async (app) => {
       await app.press('id:go-world');
       await app.waitFor('id:view-world');
+      await app.waitUntil(
+        () => app.shows('id:world-unavailable') || app.shows('id:field-field_01_002'),
+        { timeout: 8000 }
+      );
+      if (!app.shows('id:world-unavailable')) {
+        await app.press('id:world-area-picker');
+        await app.waitFor('id:world-area-sheet');
+        await app.back();
+        await app.waitUntil(() => !app.shows('id:world-area-sheet'), { timeout: 8000 });
+        expect(app.shows('id:view-world')).toBe(true);
+
+        await pressPin(app, 'id:field-field_01_002');
+        await app.waitFor('id:world-field-back');
+      }
+
       await app.host.send('probe-open-npc');
       await app.waitFor('id:sheet-npc', { timeout: 8000 });
 
       await app.back();
       await app.waitUntil(() => !app.shows('id:sheet-npc'), { timeout: 8000 });
       expect(app.shows('id:view-world')).toBe(true);
+
+      if (app.shows('id:world-field-back')) {
+        await app.back();
+        await app.waitUntil(() => !app.shows('id:world-field-back'), { timeout: 8000 });
+        expect(app.shows('id:view-world')).toBe(true);
+      }
 
       await app.back();
       await app.waitUntil(() => !app.shows('id:view-world'), { timeout: 8000 });

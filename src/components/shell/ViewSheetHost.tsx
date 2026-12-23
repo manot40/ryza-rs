@@ -12,21 +12,25 @@ import { TopLayerFx } from './TopLayer';
 /** The modal sheet every view opens in: bottom on narrow windows, right on wide. */
 export function ViewSheetHost() {
   const wide = () => windowSize().width >= WIDE_BREAKPOINT;
-  const label = () => {
+  const sheetView = () => {
     const view = shownView();
+    return view && view !== 'world' ? view : null;
+  };
+  const label = () => {
+    const view = sheetView();
     return view ? NAV[view].label() : '';
   };
   return (
     <Sheet
       testID="view-sheet"
-      open={activeView() !== null}
+      open={activeView() !== null && activeView() !== 'world'}
       onOpenChange={(open) => {
         if (!open) closeView();
       }}
       side={wide() ? 'right' : 'bottom'}
       accessibilityLabel={label()}
       popupClass={wide() ? 'w-[420px] max-w-full' : 'h-[60%]'}>
-      {shownView() ? renderView(shownView()!) : null}
+      {sheetView() ? renderView(sheetView()!) : null}
       <TopLayerFx layer="view" />
     </Sheet>
   );

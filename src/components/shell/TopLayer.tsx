@@ -4,18 +4,27 @@
 // them. Every layer mounts a `TopLayerFx`; only the topmost one renders, inside
 // an `Overlay` that covers its whole root view and passes taps through.
 import { Overlay } from 'nsh';
-import { activeOverlay, activeSheet, activeView, sidebarOpen } from '../../state/views';
+import {
+  activeOverlay,
+  activeSheet,
+  activeView,
+  sidebarOpen,
+  worldAreaSheetOpen,
+} from '../../state/views';
 import { ConfettiCanvas } from '../fx/ConfettiCanvas';
 import { FireCanvas } from '../fx/FireCanvas';
 import { ToastHost } from './ToastHost';
 
 /** A native layer that can host the toasts and FX, bottom to top. */
-export type TopLayer = 'root' | 'sidebar' | 'view' | 'quick' | 'overlay';
+export type TopLayer = 'root' | 'sidebar' | 'view' | 'world-sheet' | 'quick' | 'overlay';
 
 /** The topmost open layer (reactive). */
 export function topLayer(): TopLayer {
   if (activeOverlay()) return 'overlay';
   if (activeSheet()) return 'quick';
+  if (activeView() === 'world') {
+    return worldAreaSheetOpen() ? 'world-sheet' : 'root';
+  }
   if (activeView() !== null) return 'view';
   if (sidebarOpen()) return 'sidebar';
   return 'root';

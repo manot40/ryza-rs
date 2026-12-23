@@ -42,3 +42,7 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Unoptimized, a world map plate takes 600 ms to decode on the shared GPU render thread.
+[profile.dev.package.zune-jpeg]
+opt-level = 3

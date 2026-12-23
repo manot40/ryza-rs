@@ -16,6 +16,7 @@ pub mod platform;
 pub mod renderer;
 pub mod spine_rig;
 pub mod types;
+pub mod world_map;
 
 pub use crfstore::{
     CrfError, CrfManifestEntry, CrfRecord, CrfStore, CrfValidation, MAX_CRF_BYTES, MAX_CRF_ENTRIES,
@@ -42,6 +43,7 @@ pub use spine_rig::{
     VariantSwapResult,
 };
 pub use types::{GestureData, HitZone, MaxFps};
+pub use world_map::{MapCameraState, WORLD_MAP_NAME, WorldMapGpuRenderer};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -208,6 +210,45 @@ impl RyzaAvatar {
         AVATAR_STAGE_NAME.to_owned()
     }
 
+    /// The GPU view name to pass to `gpuView` (`"ryza.worldMap"`).
+    #[must_use]
+    pub fn world_map_component_name() -> String {
+        WORLD_MAP_NAME.to_owned()
+    }
+
+    /// Synchronizes camera, spotlight, and dive blackout state for the mounted world map
+    /// view identified by `map_id`. Wakes the GPU clock only when a value changed.
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::cast_possible_truncation,
+        reason = "NSH module export passes flat CSS-space f64 camera/spotlight lanes to GPU f32"
+    )]
+    pub fn set_map_camera(
+        map_id: u32,
+        pan_x: f64,
+        pan_y: f64,
+        zoom: f64,
+        spot_u: f64,
+        spot_v: f64,
+        spot_radius: f64,
+        spot_strength: f64,
+        blackout: f64,
+    ) {
+        let _ = world_map::set_map_camera(
+            map_id,
+            MapCameraState {
+                pan_x: pan_x as f32,
+                pan_y: pan_y as f32,
+                zoom: zoom as f32,
+                spot_u: spot_u as f32,
+                spot_v: spot_v as f32,
+                spot_radius: spot_radius as f32,
+                spot_strength: spot_strength as f32,
+                blackout: blackout as f32,
+            },
+        );
+    }
+
     /// Sends an imperative command (`triggerMotion`, `zoomBy`, `zoomReset`, `panBy`,
     /// `setGazeTarget`, `tapAt`) to the mounted avatar stage identified by `stage_id`.
     pub fn send_command(stage_id: u32, name: String, args: Option<JsonValue>) {
@@ -286,7 +327,8 @@ fn native(registry: &mut Registry) {
     }
     registry
         .module::<RyzaAvatar>()
-        .gpu_renderer(AVATAR_STAGE_NAME, AvatarGpuRenderer::new);
+        .gpu_renderer(AVATAR_STAGE_NAME, AvatarGpuRenderer::new)
+        .gpu_renderer(WORLD_MAP_NAME, WorldMapGpuRenderer::new);
 }
 
 #[cfg(test)]

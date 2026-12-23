@@ -114,7 +114,7 @@ test('the avatar stage is created once across route switches and resizes', async
   await app.press('id:sidebar-world');
   await app.waitFor('id:view-world');
   await app.back();
-  await app.waitUntil(() => !app.shows('id:view-sheet'));
+  await app.waitUntil(() => !app.shows('id:view-world'));
 
   await app.setViewport(1280, 800);
   await app.press('id:open-sidebar');
