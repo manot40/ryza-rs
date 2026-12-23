@@ -10,6 +10,7 @@ use shared::{
 
 use super::source::asset_rel;
 use super::*;
+use crate::controllers::motion::ADD_TRACKS;
 use crate::platform::{PointerAction, StageCommand, StageEvent, StageProps};
 use crate::spine_rig::SpineRigError;
 use crate::types::MaxFps;
@@ -965,4 +966,42 @@ fn a_scene_staged_for_both_postures_keeps_its_framing_when_the_posture_changes()
     assert_eq!(framing(both, sitting), framing(both, standing));
     let one = "stage_01_001_04";
     assert_ne!(framing(one, sitting), framing(one, standing));
+}
+
+#[test]
+#[ignore = "requires local .assets/ (real Spine character rig)"]
+fn triggered_motion_plays_without_additives_then_brings_them_back() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.assets");
+    assert!(assets.is_dir(), "missing {}", assets.display());
+    let mut engine = AvatarEngine::headless(source_at(&assets)).with_bus(LipSyncBus::new());
+    engine.resize(400.0, 800.0);
+    engine.apply_props(&stage_props(None, Some("crf_skn_002_0001_01")));
+    let busy = |engine: &AvatarEngine<AssetRigSource>, track| {
+        let avatar = engine.stage.avatar.as_ref().expect("avatar loaded");
+        is_track_busy(avatar.animation_state(), track)
+    };
+    let additives = |engine: &AvatarEngine<AssetRigSource>| {
+        ADD_TRACKS.into_iter().filter(|t| busy(engine, *t)).count()
+    };
+    let resting = additives(&engine);
+    assert!(resting > 0, "the idle layers additives");
+
+    engine.command(&StageCommand::TriggerMotion(
+        "motion_touch_A_001_active".into(),
+    ));
+    for _ in 0..12 {
+        engine.step(1.0 / 60.0);
+    }
+
+    assert!(busy(&engine, POKE_TRACK), "the motion plays");
+    assert_eq!(additives(&engine), 0, "additives must not distort it");
+
+    for _ in 0..60 * 15 {
+        engine.step(1.0 / 60.0);
+        if !busy(&engine, POKE_TRACK) {
+            break;
+        }
+    }
+    assert!(!busy(&engine, POKE_TRACK), "the motion ends");
+    assert!(additives(&engine) > 0, "additives return after it");
 }
