@@ -93,8 +93,13 @@ test('the top bar shows every chip on narrow and wide, with no mode chip', async
     }
     expect(app.shows('id:mode-chip')).toBe(false);
     const hide = app.layout('id:rail-hide-hud');
+    const tod = app.layout('id:tod-toggle');
     const stamina = app.layout('id:stamina-chip');
-    expect(stamina!.x + stamina!.width).toBeLessThanOrEqual(hide!.x);
+    const gold = app.layout('id:gold-chip');
+    expect(tod!.x + tod!.width).toBeLessThanOrEqual(hide!.x);
+    expect(stamina!.y).toBeGreaterThanOrEqual(tod!.y + tod!.height);
+    expect(gold!.y).toBeGreaterThanOrEqual(stamina!.y + stamina!.height);
+    expect(gold!.x).toBe(stamina!.x);
     expect(hide!.x + hide!.width).toBeLessThanOrEqual(width);
   }
 });

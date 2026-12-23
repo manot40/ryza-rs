@@ -1,5 +1,5 @@
-// Top-left HUD row: hamburger, location, time of day, stamina and (on wide)
-// gold. Its empty space passes taps straight through to the avatar stage.
+// Top-left HUD: hamburger, location and time of day in a row, then stamina and
+// gold below it. Its empty space passes taps straight through to the avatar stage.
 import { cn } from 'cn';
 import { Text, View } from 'nsh';
 import { t } from '../../i18n';
@@ -18,7 +18,7 @@ const CHIP = 'h-7 gap-1.5 px-2.5 text-xs font-medium';
 /** Backdrop blur mapped from the mockup's `backdrop-blur-md`. */
 const GLASS = HUD_GLASS;
 
-/** The HUD status strip: hamburger, location, time of day, stamina and (wide) gold. */
+/** The HUD status strip: hamburger, location, time of day, then stamina and gold. */
 export function TopBar() {
   return (
     <View
@@ -36,13 +36,13 @@ export function TopBar() {
           onPress={() => sidebarOpen.set(true)}>
           <Icon name="menu" size={18} />
         </Button>
-        <View class="flex min-w-0 flex-1 gap-1.5 items-center">
+        <View class="flex flex-1 gap-1.5 items-center">
           <Button
             size="sm"
             variant="toggle"
             testID="location-chip"
             accessibilityLabel={t('shell.location')}
-            class={cn(CHIP, 'max-w-28 min-w-0 shrink')}
+            class={cn(CHIP, 'max-w-28')}
             style={GLASS}
             onPress={() => setView('world')}>
             <Icon name="map-pin" size={ICON_SIZE} color="gold" />
@@ -51,16 +51,6 @@ export function TopBar() {
             </Text>
           </Button>
           <TodToggle class={CHIP} style={GLASS} iconSize={ICON_SIZE} />
-          <Button
-            size="sm"
-            variant="toggle"
-            testID="stamina-chip"
-            accessibilityLabel={`${t('shell.stamina')}: ${config().cheat ? '∞' : `${shell().stamina}/${shell().maxStamina}`}`}
-            class={CHIP}
-            style={GLASS}
-            onPress={() => openSheet('status')}>
-            <StaminaAppleRow fills={shell().appleFills} size={14} testID="top-stamina-apples" />
-          </Button>
         </View>
         <Button
           size="icon"
@@ -71,6 +61,18 @@ export function TopBar() {
           style={GLASS}
           onPress={hideHud}>
           <Icon name="eye-off" size={18} />
+        </Button>
+      </View>
+      <View class="self-start">
+        <Button
+          size="sm"
+          variant="toggle"
+          testID="stamina-chip"
+          accessibilityLabel={`${t('shell.stamina')}: ${config().cheat ? '∞' : `${shell().stamina}/${shell().maxStamina}`}`}
+          class={CHIP}
+          style={GLASS}
+          onPress={() => openSheet('status')}>
+          <StaminaAppleRow fills={shell().appleFills} size={14} testID="top-stamina-apples" />
         </Button>
       </View>
       <View class="self-start">
