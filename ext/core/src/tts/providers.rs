@@ -83,10 +83,8 @@ pub fn resolve_openai_wire_style(
     TtsWireStyle::Speech
 }
 
-/// Whether `base_url` is a loopback/local-host endpoint that may omit an API
-/// key: `localhost`, `127.0.0.1`, `[::1]` or `*.local`.
-#[must_use]
-pub fn is_local_endpoint(base_url: &str) -> bool {
+/// The lowercase host of `base_url`, without credentials, port or brackets.
+fn endpoint_host(base_url: &str) -> String {
     let trimmed = base_url.trim();
     let authority = trimmed
         .split_once("://")
@@ -102,8 +100,28 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
     } else {
         host_port.split(':').next().unwrap_or(host_port)
     };
-    let host = host.trim().to_ascii_lowercase();
+    host.trim().to_ascii_lowercase()
+}
+
+/// Whether `base_url` is a loopback/local-host endpoint that may omit an API
+/// key: `localhost`, `127.0.0.1`, `[::1]` or `*.local`.
+#[must_use]
+pub fn is_local_endpoint(base_url: &str) -> bool {
+    let host = endpoint_host(base_url);
     host == "localhost" || host == "127.0.0.1" || host == "::1" || host.ends_with(".local")
+}
+
+/// Whether the server at `base_url` runs on this machine and so can open the
+/// app's files. A `*.local` host is another machine. On Android, loopback
+/// reaches at most a server that may not read the app's private files.
+#[must_use]
+pub fn shares_our_files(base_url: &str) -> bool {
+    let host = endpoint_host(base_url);
+    !cfg!(target_os = "android")
+        && (host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()))
 }
 
 /// `url` without the first of `suffixes` it ends with, ignoring ASCII case.

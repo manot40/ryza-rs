@@ -15,7 +15,8 @@ use super::emotion::{
     is_openai_audio_family, is_qwen_family, is_voicevox_family, normalize_emotion,
     voicevox_adjustment,
 };
-use super::providers::{TtsWireStyle, fish_emotion};
+use super::providers::{TtsWireStyle, fish_emotion, shares_our_files};
+use super::request::{ContinuationPrefix, ResolvedTts};
 
 /// How a profile adapts emotion into spoken text, instruction or payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +60,17 @@ pub struct SpeechOptionInput<'a> {
     pub model: &'a str,
 }
 
+/// How an engine continues speech it already generated, so that separately
+/// synthesized beats sound like one take. Supporting another engine means
+/// writing these two functions and setting [`TtsModelProfile::continuation`].
+#[derive(Debug, Clone, Copy)]
+pub struct Continuation {
+    /// Whether the configured endpoint can continue audio.
+    pub available: fn(&ResolvedTts) -> bool,
+    /// Writes the previous beat into the request body in the engine's format.
+    pub apply: fn(&mut Value, &ContinuationPrefix<'_>),
+}
+
 /// One row of the ordered TTS model profile registry.
 #[derive(Debug, Clone, Copy)]
 pub struct TtsModelProfile {
@@ -76,6 +88,9 @@ pub struct TtsModelProfile {
     /// Whether `/audio/speech` emotion adaptation layers mode delivery hints
     /// (`tts_style_for(mode, tts)`) on top of `style_hint`.
     pub include_mode_style: bool,
+    /// Audio continuation, when the engine has it. Replies are split into
+    /// beats only then.
+    pub continuation: Option<Continuation>,
 }
 
 fn matches_higgs(key: &TtsProfileKey<'_>) -> bool {
@@ -144,6 +159,17 @@ fn irodori_v5_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
     options
 }
 
+/// `audio.cpp` opens the previous clip itself, by path.
+const AUDIO_CPP_CONTINUATION: Continuation = Continuation {
+    available: |resolved| {
+        resolved.wire_style == TtsWireStyle::AudioCpp && shares_our_files(&resolved.base_url)
+    },
+    apply: |body, prefix| {
+        body["options"]["continuation_audio"] = json!(prefix.path.to_string_lossy());
+        body["options"]["continuation_text"] = json!(prefix.text);
+    },
+};
+
 fn irodori_v4_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
     let mut options = Map::new();
     let style_hint = input.style_hint.trim();
@@ -167,6 +193,7 @@ const DEFAULT_PROFILE: TtsModelProfile = TtsModelProfile {
     audio_cpp_options: |_| Map::new(),
     omit_reference_text: false,
     include_mode_style: false,
+    continuation: None,
 };
 
 /// Ordered model profiles; the first matching row wins and `default` is last.
@@ -188,6 +215,7 @@ pub const TTS_MODEL_PROFILES: &[TtsModelProfile] = &[
         audio_cpp_options: irodori_v5_options,
         omit_reference_text: true,
         include_mode_style: true,
+        continuation: Some(AUDIO_CPP_CONTINUATION),
     },
     TtsModelProfile {
         id: "irodori-v4",

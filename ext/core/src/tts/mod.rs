@@ -25,7 +25,9 @@ pub use backend::{
 pub use cache::{VoiceCache, VoiceCacheKey};
 pub use profiles::TTS_MODEL_PROFILES;
 pub use providers::{TtsWireStyle, is_local_endpoint};
-pub use request::{TtsRequest, prepare_tts_request};
+pub use request::{
+    ContinuationPrefix, TtsRequest, prepare_tts_request, prepare_tts_request_with_prefix,
+};
 pub use synth::SpeechSynth;
 
 /// TTS failures.

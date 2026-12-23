@@ -1119,3 +1119,183 @@ fn openai_speech_url_normalizes_trailing_audio_segments() {
         TtsRequest::Voicevox { .. } => panic!("expected http request"),
     }
 }
+
+/// The one setup that can continue its own audio: Irodori v5 on a local
+/// `audio.cpp` server.
+fn irodori_v5_config() -> TtsConfig {
+    let mut tts = preset_config("openai");
+    tts.model = "irodori-tts-v5-small".to_owned();
+    tts.wire_style = "audio-cpp".to_owned();
+    tts.base_url = "http://127.0.0.1:12111/v1".to_owned();
+    tts
+}
+
+fn http_body(prepared: &PreparedTts) -> &serde_json::Value {
+    match &prepared.request {
+        TtsRequest::Http(request) => &request.body,
+        TtsRequest::Voicevox { .. } => panic!("expected http request"),
+    }
+}
+
+#[test]
+fn irodori_v5_sends_the_continuation_options_and_keys_the_clip_by_its_prefix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("beat0.audio");
+    std::fs::write(&path, b"RIFF").expect("write prefix");
+    let tts = irodori_v5_config();
+    let prepare = |prefix| {
+        prepare_tts_request_with_prefix(&tts, "next", "ja", "chat", None, None, prefix)
+            .expect("prepare")
+    };
+    let prefix = |digest| ContinuationPrefix {
+        path: &path,
+        text: "[sad] first",
+        digest,
+    };
+
+    let continued = prepare(Some(prefix("d0")));
+    let options = &http_body(&continued)["options"];
+    assert_eq!(options["continuation_audio"], json!(path.to_str()));
+    assert_eq!(options["continuation_text"], "[sad] first");
+    assert_eq!(
+        options["num_inference_steps"],
+        json!(40),
+        "options are kept"
+    );
+
+    let plain = prepare(None);
+    assert!(
+        http_body(&plain)["options"]
+            .get("continuation_audio")
+            .is_none()
+    );
+    let other = prepare(Some(prefix("d1")));
+    assert_ne!(continued.emotion_params, plain.emotion_params);
+    assert_ne!(continued.emotion_params, other.emotion_params);
+}
+
+#[test]
+fn a_prefix_the_engine_cannot_open_gives_the_plain_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let existing = dir.path().join("beat0.audio");
+    std::fs::write(&existing, b"RIFF").expect("write prefix");
+    let mut fish = irodori_v5_config();
+    fish.model = "tts-1".to_owned();
+    for (tts, path) in [
+        (irodori_v5_config(), dir.path().join("missing.audio")),
+        (irodori_v5_config(), std::path::PathBuf::from("Cargo.toml")),
+        (fish, existing),
+    ] {
+        let prepare = |prefix| {
+            prepare_tts_request_with_prefix(&tts, "next", "ja", "chat", None, None, prefix)
+                .expect("prepare")
+        };
+        let prefix = ContinuationPrefix {
+            path: &path,
+            text: "first",
+            digest: "d0",
+        };
+        assert_eq!(prepare(Some(prefix)), prepare(None), "{}", path.display());
+    }
+}
+
+#[test]
+fn can_continue_only_where_the_engine_can_read_the_clip() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = Arc::new(RejectingBackend::default());
+    let uncached = SpeechSynth::new(backend);
+    let synth = uncached
+        .clone()
+        .with_cache(Arc::new(VoiceCache::new(dir.path())));
+    let at = |base_url: &str| {
+        let mut tts = irodori_v5_config();
+        tts.base_url = base_url.to_owned();
+        tts
+    };
+    for base in [
+        "http://127.0.0.1:12111/v1",
+        "http://localhost:12111/v1",
+        "http://[::1]:12111/v1",
+    ] {
+        assert!(synth.can_continue(&at(base)), "{base}");
+        assert!(!uncached.can_continue(&at(base)), "{base} without a cache");
+    }
+    for base in [
+        "http://192.168.1.20:12111/v1",
+        "http://gpu-box.local:12111/v1",
+        "https://127.0.0.1.example.com/v1",
+        "",
+    ] {
+        assert!(!synth.can_continue(&at(base)), "{base}");
+    }
+    let mut speech = irodori_v5_config();
+    speech.wire_style = "speech".to_owned();
+    assert!(!synth.can_continue(&speech), "another wire style");
+    for profile in TTS_MODEL_PROFILES {
+        assert_eq!(profile.continuation.is_some(), profile.id == "irodori-v5");
+    }
+}
+
+/// Rejects continued requests (every request when `always`), counting calls.
+#[derive(Default)]
+struct RejectingBackend {
+    always: bool,
+    continued: Mutex<Vec<bool>>,
+}
+
+impl TtsBackend for RejectingBackend {
+    fn synthesize(&self, request: TtsRequest) -> BoxFuture<'_, TtsResult<Vec<u8>>> {
+        let TtsRequest::Http(request) = request else {
+            panic!("expected http request");
+        };
+        let continued = request.body["options"].get("continuation_audio").is_some();
+        self.continued.lock().expect("calls").push(continued);
+        let result = if continued || self.always {
+            Err(TtsError::Http {
+                status: 400,
+                message: "unknown option".to_owned(),
+            })
+        } else {
+            Ok(b"RIFF".to_vec())
+        };
+        Box::pin(async move { result })
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_continuation_retries_once_as_a_plain_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("beat0.audio");
+    std::fs::write(&path, b"RIFF").expect("write prefix");
+    let tts = irodori_v5_config();
+    let prefix = ContinuationPrefix {
+        path: &path,
+        text: "first",
+        digest: "d0",
+    };
+
+    let backend = Arc::new(RejectingBackend::default());
+    let synth = SpeechSynth::new(Arc::clone(&backend) as Arc<dyn TtsBackend>);
+    let clip = synth
+        .synthesize_with_prefix(&tts, "next", "ja", "chat", None, Some(prefix))
+        .await
+        .expect("plain retry");
+    assert_eq!(*backend.continued.lock().expect("calls"), [true, false]);
+    let plain = synth
+        .synthesize(&tts, "next", "ja", "chat", None)
+        .await
+        .expect("plain");
+    assert_eq!(clip, plain, "stored under the plain key");
+    assert_eq!(clip.spoken_text, "next");
+
+    let backend = Arc::new(RejectingBackend {
+        always: true,
+        ..RejectingBackend::default()
+    });
+    let synth = SpeechSynth::new(Arc::clone(&backend) as Arc<dyn TtsBackend>);
+    let failed = synth
+        .synthesize_with_prefix(&tts, "next", "ja", "chat", None, Some(prefix))
+        .await;
+    assert!(matches!(failed, Err(TtsError::Http { status: 400, .. })));
+    assert_eq!(*backend.continued.lock().expect("calls"), [true, false]);
+}

@@ -1,5 +1,7 @@
 //! Provider resolution and synthesis request building.
 
+use std::path::Path;
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use serde_json::{Map, Value, json};
 use shared::AssetStore;
@@ -9,7 +11,7 @@ use crate::state::config::TtsConfig;
 use super::emotion::{
     EmotionAdaptation, EmotionContext, VoicevoxAdjustment, resolve_emotion_adaptation,
 };
-use super::profiles::{SpeechOptionInput, TtsProfileKey, profile_for};
+use super::profiles::{Continuation, SpeechOptionInput, TtsProfileKey, profile_for};
 use super::providers::{
     FISH_LEGACY_DEFAULT_MODEL, FISH_MODERN_DEFAULT_MODEL, FishApiStyle, QwenTtsKind, TtsWireStyle,
     fish_api_root, fish_api_style, fish_language, fish_tts_url, fish_wants_instruction,
@@ -49,6 +51,14 @@ impl ResolvedTts {
             model_family: &self.model_family,
             wire_style: self.wire_style,
         }
+    }
+
+    /// The model's audio continuation, when this endpoint supports it.
+    #[must_use]
+    pub fn continuation(&self) -> Option<Continuation> {
+        profile_for(&self.profile_key())
+            .continuation
+            .filter(|continuation| (continuation.available)(self))
     }
 }
 
@@ -160,6 +170,17 @@ pub enum TtsRequest {
     },
 }
 
+/// The beat spoken right before the one being synthesized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContinuationPrefix<'a> {
+    /// Its cached audio file.
+    pub path: &'a Path,
+    /// Its spoken text as sent to the engine, tags included.
+    pub text: &'a str,
+    /// Its cache digest.
+    pub digest: &'a str,
+}
+
 /// Resolved synthesis request plus cache-key metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedTts {
@@ -171,6 +192,8 @@ pub struct PreparedTts {
     pub emotion_params: String,
     /// Spoken text after emotion adaptation (hashed normalized).
     pub spoken_text: String,
+    /// The request continues the previous beat's audio.
+    pub continued: bool,
     /// Request to send to the backend.
     pub request: TtsRequest,
 }
@@ -192,6 +215,24 @@ pub fn prepare_tts_request(
     emotion: Option<&str>,
     assets: Option<&dyn AssetStore>,
 ) -> TtsResult<PreparedTts> {
+    prepare_tts_request_with_prefix(tts, text, lang, mode, emotion, assets, None)
+}
+
+/// [`prepare_tts_request`] for a line that continues `prefix`. The prefix is
+/// ignored when the engine cannot continue audio or open the file.
+///
+/// # Errors
+///
+/// Same as [`prepare_tts_request`].
+pub fn prepare_tts_request_with_prefix(
+    tts: &TtsConfig,
+    text: &str,
+    lang: &str,
+    mode: &str,
+    emotion: Option<&str>,
+    assets: Option<&dyn AssetStore>,
+    prefix: Option<ContinuationPrefix<'_>>,
+) -> TtsResult<PreparedTts> {
     if tts.mode == "off" {
         return Err(TtsError::Disabled);
     }
@@ -209,13 +250,23 @@ pub fn prepare_tts_request(
         emotion,
         assets,
     };
-    match (resolved.provider, resolved.wire_style) {
+    let mut prepared = match (resolved.provider, resolved.wire_style) {
         ("voicevox" | "aivis", _) => builder.voicevox(),
         ("qwen", _) => builder.qwen(),
         ("fish", TtsWireStyle::Auto) => builder.fish(),
         (_, TtsWireStyle::ChatAudio) => builder.openai_chat(),
         _ => builder.openai_speech(),
+    }?;
+    if let Some(prefix) = prefix.filter(|p| p.path.is_absolute() && p.path.is_file())
+        && let Some(continuation) = resolved.continuation()
+        && let TtsRequest::Http(request) = &mut prepared.request
+    {
+        (continuation.apply)(&mut request.body, &prefix);
+        // The clip depends on what it continues, so its cache key does too.
+        prepared.emotion_params = format!("{}|cont:{}", prepared.emotion_params, prefix.digest);
+        prepared.continued = true;
     }
+    Ok(prepared)
 }
 
 /// `Authorization` and `api-key` headers; none for a blank key.
@@ -487,6 +538,7 @@ impl RequestBuilder<'_> {
             voice_id: self.resolved.voice.clone(),
             emotion_params: adaptation.cache_params(),
             spoken_text,
+            continued: false,
             request,
         }
     }

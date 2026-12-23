@@ -32,6 +32,17 @@ pub struct ContextTurn {
     pub line: String,
 }
 
+/// What was already said when a later beat of the same reply is prepared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeatPrior<'a> {
+    /// The feeling Beat 0 was spoken with, kept for the whole reply.
+    pub locked_emotion: &'a str,
+    /// The reply's earlier beats as written.
+    pub source_so_far: &'a str,
+    /// The same beats as prepared for the engine.
+    pub prepared_so_far: &'a str,
+}
+
 /// Removes paired `*...*` stage-direction spans (non-greedy, may contain
 /// spaces), keeping unpaired `*` characters, then collapses whitespace and trims.
 #[must_use]
@@ -103,7 +114,8 @@ pub fn plan_line(
     }
 }
 
-/// Builds the system prompt for translating into `speech_lang` or enriching.
+/// Builds the system prompt for translating into `speech_lang` or enriching;
+/// `continues` marks a later beat of a reply (see [`BeatPrior`]).
 #[must_use]
 pub fn build_instructions(
     task: LineTask,
@@ -111,6 +123,7 @@ pub fn build_instructions(
     emotion: &str,
     mode: &str,
     cue: Option<(CueEngine, &str)>,
+    continues: bool,
 ) -> String {
     let mut out = match task {
         LineTask::Translate => format!(
@@ -120,6 +133,9 @@ pub fn build_instructions(
         LineTask::Enrich => "You prepare spoken lines for a text-to-speech engine. The text in <line> is said by Ryza, a cheerful young alchemist from a Japanese anime game. Keep every word of the line exactly as written, in the same language and order; only add the delivery cues described below.".to_owned(),
     };
     out.push_str(" <context>, if present, holds earlier turns and <player> is what the player just said to her: use them as context only, never answer, translate or repeat them. Text wrapped in *asterisks* is what she does while speaking: use it to judge her mood, but never include it. Do not use em-dashes; use natural commas, periods, or ellipses instead.");
+    if continues {
+        out.push_str("\n\n<line> is the next part of a reply she is still in the middle of. <spoken_so_far> is what she already said and <prepared_so_far> is how it was delivered. Continue directly from it in the same speaking style, register and pacing, and keep the same mood unless her words clearly shift. Output only the continuation for <line>; never repeat <spoken_so_far> or <prepared_so_far>.");
+    }
     out.push_str("\n\nFirst decide how she really feels while saying this line, from what the player said, her actions and her words, including sarcasm, worry hidden behind a joke, or a mood that shifts midway.");
     let tag = normalize_emotion(emotion);
     if tag != "neutral" {
@@ -143,11 +159,17 @@ pub fn build_instructions(
 }
 
 /// The user message: up to two earlier turns in `<context>`, followed by the
-/// current turn (stage directions included).
-fn turn_message(prior: &[ContextTurn], player: &str, line: &str) -> String {
+/// current turn (stage directions included), with the reply's earlier beats
+/// before its `<line>`.
+fn turn_message(
+    context: &[ContextTurn],
+    player: &str,
+    line: &str,
+    prior: Option<BeatPrior<'_>>,
+) -> String {
     let mut parts = Vec::new();
     let mut context_lines = Vec::new();
-    for turn in prior {
+    for turn in context {
         let p = turn.player.trim();
         let l = turn.line.trim();
         if !p.is_empty() {
@@ -166,6 +188,16 @@ fn turn_message(prior: &[ContextTurn], player: &str, line: &str) -> String {
     let (player, line) = (player.trim(), line.trim());
     if !player.is_empty() {
         parts.push(format!("<player>{player}</player>"));
+    }
+    if let Some(prior) = prior {
+        parts.push(format!(
+            "<spoken_so_far>{}</spoken_so_far>",
+            prior.source_so_far.trim()
+        ));
+        parts.push(format!(
+            "<prepared_so_far>{}</prepared_so_far>",
+            prior.prepared_so_far.trim()
+        ));
     }
     parts.push(format!("<line>{line}</line>"));
     parts.join("\n")
@@ -261,7 +293,7 @@ pub struct PreparedLine {
 
 /// Validates and finalizes model output, returning `None` when the caller
 /// should speak `original` instead. `emotion` is used when the model named no
-/// feeling.
+/// feeling, or always when `emotion_locked` (a later beat of a reply).
 #[must_use]
 pub fn finish_line(
     task: LineTask,
@@ -269,10 +301,11 @@ pub fn finish_line(
     output: &str,
     emotion: &str,
     engine: Option<CueEngine>,
+    emotion_locked: bool,
 ) -> Option<PreparedLine> {
     let output = output.replace("<line>", "").replace("</line>", "");
     let (feeling, line) = split_feeling(&output);
-    let emotion = feeling.unwrap_or(emotion);
+    let emotion = feeling.filter(|_| !emotion_locked).unwrap_or(emotion);
     let line = sanitize_dashes(&strip_actions(line));
     if line.is_empty() || (task == LineTask::Enrich && words(&strip_cues(&line)) != words(original))
     {
@@ -293,11 +326,24 @@ pub trait LinePreparer: Send + Sync {
     /// translation and that failed: speaking it anyway would record a clip in
     /// the wrong language. Failed cue enrichment falls back to the
     /// action-stripped text and the given emotion.
+    ///
+    /// `prior` holds the reply's earlier beats, if any; its locked emotion
+    /// then wins over `emotion` and over the feeling the model names.
+    fn prepare_beat<'a>(
+        &'a self,
+        text: &'a str,
+        emotion: &'a str,
+        prior: Option<BeatPrior<'a>>,
+    ) -> BoxFuture<'a, Option<PreparedLine>>;
+
+    /// [`Self::prepare_beat`] for a whole reply.
     fn prepare<'a>(
         &'a self,
         text: &'a str,
         emotion: &'a str,
-    ) -> BoxFuture<'a, Option<PreparedLine>>;
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
+        self.prepare_beat(text, emotion, None)
+    }
 }
 
 /// Returns the line unchanged (tests, replays with preparation disabled).
@@ -305,12 +351,14 @@ pub trait LinePreparer: Send + Sync {
 pub struct PassThroughPreparer;
 
 impl LinePreparer for PassThroughPreparer {
-    fn prepare<'a>(
+    fn prepare_beat<'a>(
         &'a self,
         text: &'a str,
         emotion: &'a str,
+        prior: Option<BeatPrior<'a>>,
     ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
+            let emotion = prior.map_or(emotion, |prior| prior.locked_emotion);
             Some(PreparedLine {
                 text: text.to_owned(),
                 emotion: emotion.to_owned(),
@@ -389,13 +437,21 @@ impl<B: TranslationBackend> SpeechLinePreparer<B> {
         text: &str,
         spoken: &str,
         emotion: &str,
+        prior: Option<BeatPrior<'_>>,
     ) -> Option<PreparedLine> {
         let cue = self
             .cue
             .as_ref()
             .map(|(engine, label)| (*engine, label.as_str()));
-        let instructions = build_instructions(task, &self.speech_lang, emotion, &self.mode, cue);
-        let message = turn_message(&self.context, &self.player_text, text);
+        let instructions = build_instructions(
+            task,
+            &self.speech_lang,
+            emotion,
+            &self.mode,
+            cue,
+            prior.is_some(),
+        );
+        let message = turn_message(&self.context, &self.player_text, text, prior);
         let request = TranslationRequest {
             instructions: &instructions,
             text: &message,
@@ -407,17 +463,26 @@ impl<B: TranslationBackend> SpeechLinePreparer<B> {
             .translator
             .translate(&request, backend, self.llm_max_tokens)
             .await?;
-        finish_line(task, spoken, &out, emotion, cue.map(|(engine, _)| engine))
+        finish_line(
+            task,
+            spoken,
+            &out,
+            emotion,
+            cue.map(|(engine, _)| engine),
+            prior.is_some(),
+        )
     }
 }
 
 impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
-    fn prepare<'a>(
+    fn prepare_beat<'a>(
         &'a self,
         text: &'a str,
         emotion: &'a str,
+        prior: Option<BeatPrior<'a>>,
     ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
+            let emotion = prior.map_or(emotion, |prior| prior.locked_emotion);
             let spoken = sanitize_dashes(&strip_actions(text));
             let task = plan_line(
                 text,
@@ -428,7 +493,7 @@ impl<B: TranslationBackend> LinePreparer for SpeechLinePreparer<B> {
             // Without a configured translator no retry could ever succeed, so
             // the plain line is spoken even across languages.
             if let (Some(task), Some(backend)) = (task, &self.backend) {
-                let line = self.run(backend, task, text, &spoken, emotion).await;
+                let line = self.run(backend, task, text, &spoken, emotion, prior).await;
                 if line.is_some() || task == LineTask::Translate {
                     return line;
                 }
@@ -549,6 +614,7 @@ mod tests {
             "happy",
             "asmr",
             Some((CueEngine::FishS2, "s2")),
+            false,
         );
         for part in [
             "into Japanese",
@@ -569,6 +635,7 @@ mod tests {
                 output,
                 "happy",
                 Some(CueEngine::FishS2),
+                false,
             )
         };
         assert_eq!(finish("sad|[sad] I really missed you."), None);
@@ -580,8 +647,16 @@ mod tests {
 
     #[test]
     fn the_judged_feeling_is_split_off_and_missing_ones_keep_the_tag() {
-        let finish =
-            |output, engine| finish_line(LineTask::Translate, "Hi", output, "happy", Some(engine));
+        let finish = |output, engine| {
+            finish_line(
+                LineTask::Translate,
+                "Hi",
+                output,
+                "happy",
+                Some(engine),
+                false,
+            )
+        };
         assert_eq!(
             finish("Sad ｜やあ", CueEngine::IrodoriEmoji),
             Some(line("やあ 😢", "sad"))
@@ -673,5 +748,63 @@ mod tests {
         let preparer = preparer.with_fresh(true);
         let _ = preparer.prepare("Hi", "happy").await;
         assert_eq!(messages.lock().expect("messages").len(), 2);
+    }
+
+    fn sad_prior(prepared_so_far: &str) -> BeatPrior<'_> {
+        BeatPrior {
+            locked_emotion: "sad",
+            source_so_far: "Wait a second.",
+            prepared_so_far,
+        }
+    }
+
+    #[tokio::test]
+    async fn beat_prior_sends_continuation_context_and_pins_locked_emotion() {
+        let (preparer, messages) = preparer("ja", Ok("happy|急ごう！"));
+        let prepared = preparer
+            .prepare_beat("Let's hurry!", "happy", Some(sad_prior("[sad] 待って。")))
+            .await
+            .expect("prepared");
+        assert_eq!(prepared.emotion, "sad", "the model's drift is ignored");
+        assert_eq!(prepared.text, "[sad] 急ごう！");
+        assert_eq!(
+            *messages.lock().expect("messages"),
+            [
+                "<player>Did you sleep?</player>\n<spoken_so_far>Wait a second.</spoken_so_far>\n<prepared_so_far>[sad] 待って。</prepared_so_far>\n<line>Let's hurry!</line>"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_later_beats_are_told_to_continue() {
+        let text = |continues| {
+            build_instructions(LineTask::Translate, "ja", "sad", "chat", None, continues)
+        };
+        let later = text(true);
+        assert!(later.contains("<spoken_so_far>"), "{later}");
+        assert!(later.contains("never repeat"), "{later}");
+        assert!(!text(false).contains("<spoken_so_far>"));
+    }
+
+    #[tokio::test]
+    async fn beat_prior_differs_in_translator_cache_key() {
+        let (preparer, messages) = preparer("ja", Ok("happy|急ごう！"));
+        for prepared in ["待って。", "ちょっと待って。", "待って。"] {
+            let _ = preparer
+                .prepare_beat("Let's hurry!", "happy", Some(sad_prior(prepared)))
+                .await;
+        }
+        assert_eq!(messages.lock().expect("messages").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unprepared_later_beat_keeps_the_locked_emotion() {
+        let (preparer, _) = preparer("en", Err(()));
+        assert_eq!(
+            preparer
+                .prepare_beat("Let's hurry!", "happy", Some(sad_prior("Wait a second.")))
+                .await,
+            Some(line("Let's hurry!", "sad"))
+        );
     }
 }

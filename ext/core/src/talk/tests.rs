@@ -10,7 +10,7 @@ use crate::state::config::TtsConfig;
 use crate::state::game::BagOwner;
 use crate::state::session::HistoryEntry;
 use crate::tts::backend::{TtsBackend, pcm_to_wav};
-use crate::tts::prepare::{PassThroughPreparer, PreparedLine};
+use crate::tts::prepare::{BeatPrior, PassThroughPreparer, PreparedLine};
 use crate::tts::{TtsError, TtsRequest};
 
 /// A snapshot whose provider is configured and affordable.
@@ -704,14 +704,15 @@ fn speech_lang_prefers_the_tts_language_then_the_reply_language() {
 struct SleepyPreparer;
 
 impl LinePreparer for SleepyPreparer {
-    fn prepare<'a>(
+    fn prepare_beat<'a>(
         &'a self,
         text: &'a str,
         emotion: &'a str,
+        prior: Option<BeatPrior<'a>>,
     ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            PassThroughPreparer.prepare(text, emotion).await
+            PassThroughPreparer.prepare_beat(text, emotion, prior).await
         })
     }
 }
@@ -719,13 +720,14 @@ impl LinePreparer for SleepyPreparer {
 struct DropSighPreparer;
 
 impl LinePreparer for DropSighPreparer {
-    fn prepare<'a>(
+    fn prepare_beat<'a>(
         &'a self,
         text: &'a str,
         emotion: &'a str,
+        prior: Option<BeatPrior<'a>>,
     ) -> BoxFuture<'a, Option<PreparedLine>> {
         let spoken = if text == "*sigh*" { "" } else { text };
-        PassThroughPreparer.prepare(spoken, emotion)
+        PassThroughPreparer.prepare_beat(spoken, emotion, prior)
     }
 }
 
@@ -797,7 +799,12 @@ async fn an_empty_prepared_reply_is_skipped() {
 struct FailingPreparer;
 
 impl LinePreparer for FailingPreparer {
-    fn prepare<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, Option<PreparedLine>> {
+    fn prepare_beat<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: Option<BeatPrior<'a>>,
+    ) -> BoxFuture<'a, Option<PreparedLine>> {
         Box::pin(async { None })
     }
 }
