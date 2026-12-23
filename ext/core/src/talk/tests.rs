@@ -232,6 +232,16 @@ fn dynamic_quest_delta_respects_active_side_quest() {
 }
 
 #[test]
+fn an_ignored_quest_delta_reports_no_progress() {
+    let mut stores = stores_from(&SaveSnapshot::default());
+    stores.quests.chain_no = 14;
+    let raw = r#"{"quest":{"step_add":1}}"#;
+    let outcome = apply_state_delta(&mut stores, raw, None, 1).expect("parsed");
+    assert_eq!(outcome.applied, Vec::<String>::new());
+    assert!(!outcome.changed.quests);
+}
+
+#[test]
 fn dynamic_quest_survives_the_stream_round_trip() {
     let raw = r#"{"dynamic_quest":{"type":"explore","goal":"See the lake","cost":9}}"#;
     let delta = StateDelta::parse(raw, None, false).expect("parsed");

@@ -533,6 +533,12 @@ pub fn quest_block(quests: &QuestState) -> String {
             def.goal, quests.step, def.need
         ));
         lines.push(format!("  詳細：{}", def.desc));
+        if def.gold_cost() > 0 {
+            lines.push(
+                "  支払いと達成はプレイヤーがクエスト画面で行う。<state> で money_delta を引いたり達成を報告したりしない。"
+                    .to_owned(),
+            );
+        }
     } else {
         lines.push("- メインクエストはすべて達成済み。".to_owned());
     }
@@ -713,6 +719,19 @@ mod tests {
         snapshot.settings.state.stage = "stage_02_001_01".to_owned();
         snapshot.game.sailed = true;
         snapshot
+    }
+
+    #[test]
+    fn gold_quests_tell_ryza_the_quest_board_takes_the_payment() {
+        let block = |chain_no| {
+            quest_block(&QuestState {
+                chain_no,
+                ..QuestState::default()
+            })
+        };
+        assert!(block(8).contains("支払い"));
+        assert!(block(20).contains("支払い"));
+        assert!(!block(7).contains("支払い"));
     }
 
     #[test]

@@ -293,9 +293,12 @@ pub fn apply_state_delta(
         .extend(game_tags.into_iter().filter(|tag| tag != "quest"));
 
     if let Some(quest) = value.get("quest") {
+        let before = (stores.quests.step, stores.quests.side);
         stores.quests.apply_delta(quest);
-        outcome.changed.quests = true;
-        outcome.applied.push("quest".to_owned());
+        if before != (stores.quests.step, stores.quests.side) {
+            outcome.changed.quests = true;
+            outcome.applied.push("quest".to_owned());
+        }
     }
     if let Some(quest) = delta.dynamic_quest.take()
         && stores.quests.apply_dynamic(quest)

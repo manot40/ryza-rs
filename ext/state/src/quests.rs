@@ -699,32 +699,36 @@ impl QuestState {
 
     /// Applies a `<state>` quest delta:
     /// `step_add`/`advance`/`progress` increments (clamped to need),
-    /// `complete`/`clear` forces completion. Returns true when the
-    /// current chain quest reached `need` through this delta. Milestone
-    /// quests ignore it.
+    /// `complete`/`clear` forces completion. It moves the current chain quest,
+    /// or the pool side quest when that one is a milestone or the chain is
+    /// finished. Returns true when the chain quest reached `need` through it.
     pub fn apply_delta(&mut self, delta: &Value) -> bool {
-        let Some(def) = self.current_def() else {
-            return false;
-        };
-        if def.rule != QuestRule::EventCount {
-            return false;
-        }
         let force = delta
             .get("complete")
             .and_then(Value::as_bool)
             .or_else(|| delta.get("clear").and_then(Value::as_bool))
             .unwrap_or(false);
-        if force {
-            self.step = def.need;
-            return true;
-        }
         let add = ["step_add", "advance", "progress"]
             .iter()
             .filter_map(|key| delta.get(*key))
             .find_map(parse_delta_count);
-        if let Some(add) = add {
-            self.step = self.step.saturating_add(add).min(def.need);
-            return self.step >= def.need;
+        let advance = |step: u32, need: u32| {
+            if force {
+                need
+            } else {
+                step.saturating_add(add.unwrap_or(0)).min(need)
+            }
+        };
+        if let Some(def) = self.current_def()
+            && def.rule == QuestRule::EventCount
+        {
+            self.step = advance(self.step, def.need);
+            return (force || add.is_some()) && self.step >= def.need;
+        }
+        if let Some((index, step)) = self.side
+            && let Some(def) = pool_def(index)
+        {
+            self.side = Some((index, advance(step, def.need)));
         }
         false
     }
@@ -843,6 +847,18 @@ mod tests {
         assert_eq!(quests.side, Some((3, 1)));
         assert_eq!(quests.milestones, QuestBaselines::default());
         assert_eq!(quests.dynamic_side, None);
+    }
+
+    #[test]
+    fn quest_delta_moves_the_pool_side_quest_when_the_main_quest_cannot_take_it() {
+        for no in [14, 25] {
+            let mut quests = at(no);
+            quests.start_side(1); // gather, need 2
+            assert!(!quests.apply_delta(&json!({"step_add": 1})));
+            assert_eq!(quests.side, Some((1, 1)), "main quest {no}");
+            quests.apply_delta(&json!({"complete": true}));
+            assert!(quests.side_ready(), "main quest {no}");
+        }
     }
 
     #[test]
