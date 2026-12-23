@@ -4,6 +4,8 @@ import type { JSX } from 'nsh';
 import { Text, View } from 'nsh';
 import { Sheet as BaseSheet } from 'nsh/base';
 import { cva, type VariantProps } from '../libs/cva';
+import { cn } from 'cn';
+import { isExtraWide } from '../components/shell/layout';
 
 const sheetPopupVariants = cva('bg-popover', {
   variants: {
@@ -48,7 +50,7 @@ export function Sheet(props: {
       side={side()}
       closeOnSwipe
       accessibilityLabel={props.accessibilityLabel ?? props.title}
-      backdropClass="bg-background/60"
+      backdropClass={cn(!isExtraWide() && 'bg-background/60')}
       popupClass={sheetPopupVariants({ side: side(), class: props.popupClass })}>
       <View testID={props.testID} class="min-h-0 flex-1 gap-2 p-4">
         <If when={title().length > 0}>
