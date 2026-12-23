@@ -47,6 +47,7 @@ export const DEFAULT_SHELL: ShellSnapshot = {
   skin: '',
   posture: '',
   stageSkin: '',
+  mainQuestReady: false,
   mode: 'chat',
   day: 1,
   rim: true,
@@ -150,6 +151,7 @@ const questsState = rustState<QuestSnapshot>({
   chainNo: 1,
   step: 0,
   sideStep: 0,
+  hasDynamicSide: false,
 });
 /** Quest progress (reactive). */
 export const quests = questsState.read;

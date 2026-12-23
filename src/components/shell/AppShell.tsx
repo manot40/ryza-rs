@@ -22,6 +22,8 @@ import {
   worldBackHandler,
 } from '../../state/views';
 import { stage } from '../../state/stage-handle';
+import { toast } from '../../state/toast';
+import { t } from '../../i18n';
 import { ChatLog } from '../talk/ChatLog';
 import { DialogueBox } from '../talk/DialogueBox';
 import { ConfirmOverlay } from '../overlays/ConfirmOverlay';
@@ -82,6 +84,16 @@ export function AppShell() {
           : 'talk';
     const s = shell();
     void RyzaAudio.syncSceneAudio(route, s.stage, timeOfDayCode(s.tod));
+  });
+
+  // Tell the player when the main quest becomes claimable, wherever it happened.
+  // The first bound value only sets the baseline (no toast on launch).
+  let questWasReady: boolean | undefined;
+  effect(() => {
+    if (!shell().stage) return;
+    const ready = shell().mainQuestReady;
+    if (ready && questWasReady === false) toast.show(t('rpg.quest_goal_reached'));
+    questWasReady = ready;
   });
 
   // Android hardware/gesture back: close the topmost transient UI, or let the

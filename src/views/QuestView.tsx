@@ -36,7 +36,9 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
       <Text role="header" class="text-base font-semibold text-card-foreground">
         {quest().title}
       </Text>
-      <Text class="text-sm text-muted-foreground">{quest().desc}</Text>
+      <If when={quest().desc}>
+        <Text class="text-sm text-muted-foreground">{quest().desc}</Text>
+      </If>
       <View class="flex-row items-center gap-2">
         <Icon name="list-checks" size={14} color="muted-foreground" />
         <Text class="flex-1 text-xs text-card-foreground">{quest().goal}</Text>
@@ -44,6 +46,11 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
           {`${quest().step}/${quest().need}`}
         </Text>
       </View>
+      <If when={quest().obstacle}>
+        <Text testID={`quest-${quest().kind}-obstacle`} class="text-xs text-muted-foreground">
+          {`${t('questview.obstacle')} ${quest().obstacle}`}
+        </Text>
+      </If>
       <ProgressBar step={quest().step} need={quest().need} />
       <View class="flex-row flex-wrap items-center gap-3">
         <Text class="text-xs text-muted-foreground">{t('questview.rewards')}</Text>
@@ -52,6 +59,11 @@ function QuestCard(props: { quest: QuestInfo; onClaim: () => void; children?: JS
         <Text class="text-xs text-muted-foreground">
           {t('questview.cost_0_stamina', { p0: quest().cost })}
         </Text>
+        <If when={quest().goldCost > 0}>
+          <Text testID={`quest-${quest().kind}-gold-cost`} class="text-xs text-gold">
+            {t('questview.gold_cost_0_g', { p0: quest().goldCost })}
+          </Text>
+        </If>
       </View>
       <View class="flex-row flex-wrap gap-2">
         <Button

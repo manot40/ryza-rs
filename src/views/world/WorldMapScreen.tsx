@@ -15,7 +15,7 @@ import {
 } from 'nsh';
 import { RyzaRpg, type AreaInfo, type FieldInfo, type StageInfo, type WorldMapInfo } from 'core';
 import { t } from '../../i18n';
-import { config, game, shell } from '../../state/game-loop';
+import { config, game, quests, shell } from '../../state/game-loop';
 import { liveQuery } from '../../state/live-query';
 import { toast } from '../../state/toast';
 import { closeView, openNpcSheet, worldAreaSheetOpen, worldBackHandler } from '../../state/views';
@@ -44,6 +44,7 @@ export const EMPTY_MAP: WorldMapInfo = {
   currentStage: '',
   currentArea: '',
   sailed: false,
+  shipGateStep: 0,
   day: 1,
   travelCost: 0,
   homeStage: '',
@@ -66,6 +67,7 @@ export function WorldMapScreen() {
       shell().tod,
       shell().lang,
       game().sailed,
+      quests().chainNo,
       game().metCharas.length,
       config().cheat,
     ]
@@ -221,7 +223,14 @@ export function WorldMapScreen() {
   const selectArea = (area: AreaInfo) => {
     if (diving()) return;
     if (area.locked) {
-      toast.error(t('worldview.no_ship_no_leaving_kurken_island_finish_main_que'));
+      const step = map.value().shipGateStep;
+      toast.error(
+        step === 1
+          ? t('worldmapview.ship_gate_step1')
+          : step === 2
+            ? t('worldmapview.ship_gate_step2')
+            : t('worldmapview.ship_gate_step3')
+      );
       return;
     }
     tween.cancel();

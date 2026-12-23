@@ -111,7 +111,7 @@ test('the world map opens full-screen and enforces the ship gate', async () => {
     await app.press('id:world-area-picker');
     await app.waitFor('id:area-area_02');
     await app.press('id:area-area_02');
-    await app.waitFor('text:No ship, no leaving Kurken Island (finish Main Quest 8)');
+    await app.waitFor('text:You need a ship to leave Kurken Island. Follow the main quests!');
     expect(app.shows('id:world-area-sheet')).toBe(true);
     expect(probe(app).stage).toBe('stage_01_001_04');
   });
@@ -151,6 +151,36 @@ test('claiming a finished main quest celebrates and advances the chain', async (
     // So does the claim's toast.
     await app.press('id:toast-dismiss');
     await app.waitUntil(() => !app.shows('id:toast-dismiss'));
+  });
+});
+
+test('the quest board shows a gold cost and the obstacle of a quest made up in chat', async () => {
+  await withSeed(async (app) => {
+    await app.host.send('probe-seed-quests', {
+      chain_no: 20,
+      step: 0,
+      dynamic_side: {
+        title: 'Cliff Herbs',
+        goal: 'Find 2 herbs',
+        obstacle: 'Slippery rocks',
+        complete: true,
+      },
+    });
+    await app.press('id:go-quest');
+    await app.waitFor('text:Buy a House on Kurken Island');
+    expect(app.shows('text:Costs 500 G')).toBe(true);
+    await app.waitUntil(() => app.enabled('id:claim-main'));
+    expect(app.shows('text:Obstacle: Slippery rocks')).toBe(true);
+    expect(app.enabled('id:claim-side')).toBe(true);
+  });
+});
+
+test('reaching the main quest goal toasts from anywhere', async () => {
+  await withSeed(async (app) => {
+    await app.host.send('probe-seed-quests', { chain_no: 2, step: 0 });
+    await toastGone(app, 'Quest goal reached!');
+    await app.host.send('probe-seed-quests', { chain_no: 2, step: 2 });
+    await app.waitUntil(() => hasText(app, 'Quest goal reached!'), { timeout: 8000 });
   });
 });
 

@@ -191,6 +191,15 @@ function Harness() {
     .then((json) => baseline.set(canonicalBaseline(json)))
     .catch((error: unknown) => toast.error(String(error)));
   const go = (view: AppView) => setView(view);
+  // Lays the fixture again with these `quests.json` fields.
+  host.on('probe-seed-quests', (quests) => {
+    const bundle = record(JSON.parse(seeded(baseline())));
+    const current = record(bundle.current);
+    current.quests = { ...record(current.quests), ...record(quests) };
+    void RyzaCore.loadBundleJson(JSON.stringify({ ...bundle, current })).catch((error: unknown) =>
+      toast.error(String(error))
+    );
+  });
 
   return (
     // An absolute overlay column keeps the shell full-window (the view sheet's
