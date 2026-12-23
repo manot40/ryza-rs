@@ -105,6 +105,58 @@ impl DecodedAudio {
     }
 }
 
+/// Peak level below which a frame counts as silence (about -50 dBFS).
+const SILENCE_PEAK: f32 = 0.00316;
+/// Silence kept before the first beat of a reply.
+const FIRST_LEAD_MS: u32 = 40;
+/// Silence kept after a beat.
+const TAIL_MS: u32 = 80;
+/// Pause before a later beat whose clip brings none of its own. One single
+/// clip pauses 0.9-1.0 s at the same sentence boundary.
+const BEAT_PAUSE_MS: u32 = 700;
+/// A leading pause from here on is the engine's own and is kept...
+const MIN_OWN_PAUSE_MS: u32 = 300;
+/// ...up to this length.
+const MAX_OWN_PAUSE_MS: u32 = 1_500;
+
+/// Trims or pads the silence around beat `index` of a reply, so that beats
+/// played back to back keep a natural pause between them. A clip without any
+/// audible frame is left alone.
+pub fn shape_beat(audio: &mut DecodedAudio, index: u32) {
+    let channels = usize::from(audio.channels);
+    if channels == 0 {
+        return;
+    }
+    let audible = |frame: &[f32]| frame.iter().any(|sample| sample.abs() > SILENCE_PEAK);
+    let mut frames = audio.samples.chunks_exact(channels);
+    let Some(lead) = frames.position(audible) else {
+        return;
+    };
+    // `frames` now starts after the first audible frame.
+    let end = frames
+        .rposition(audible)
+        .map_or(lead + 1, |at| lead + at + 2);
+
+    let rate = u64::from(audio.sample_rate);
+    let frames_in = |ms: u32| usize::try_from(rate * u64::from(ms) / 1000).unwrap_or(usize::MAX);
+    let keep_end = end.saturating_add(frames_in(TAIL_MS));
+    audio.samples.truncate(keep_end.saturating_mul(channels));
+
+    let wanted = if index == 0 {
+        lead.min(frames_in(FIRST_LEAD_MS))
+    } else if lead < frames_in(MIN_OWN_PAUSE_MS) {
+        frames_in(BEAT_PAUSE_MS)
+    } else {
+        lead.min(frames_in(MAX_OWN_PAUSE_MS))
+    };
+    if wanted <= lead {
+        audio.samples.drain(..(lead - wanted) * channels);
+    } else {
+        let pad = std::iter::repeat_n(0.0, (wanted - lead) * channels);
+        audio.samples.splice(..0, pad);
+    }
+}
+
 /// Decodes an in-memory audio buffer into interleaved `f32` PCM at
 /// `target_rate`.
 ///
@@ -365,6 +417,64 @@ mod tests {
         assert_eq!(decoded.frames(), 2);
         assert!((decoded.sample_at(0, 0) - 0.5).abs() < 1.0e-4);
         assert!((decoded.sample_at(0, 1) + 0.5).abs() < 1.0e-4);
+    }
+
+    /// 16 kHz audio: `lead_ms` of silence, `speech_ms` at 0.5, `tail_ms` of silence.
+    fn beat(channels: u16, lead_ms: usize, speech_ms: usize, tail_ms: usize) -> DecodedAudio {
+        let part = |ms: usize, value: f32| vec![value; ms * 16 * usize::from(channels)];
+        let samples = [part(lead_ms, 0.0), part(speech_ms, 0.5), part(tail_ms, 0.0)].concat();
+        DecodedAudio::new(16_000, channels, samples)
+    }
+
+    /// `(lead, speech, tail)` of a shaped [`beat`] in milliseconds.
+    fn shaped(mut audio: DecodedAudio, index: u32) -> (usize, usize, usize) {
+        shape_beat(&mut audio, index);
+        let per_ms = 16 * usize::from(audio.channels);
+        assert_eq!(audio.samples.len() % per_ms, 0, "frames stay aligned");
+        let loud = |sample: &f32| *sample != 0.0;
+        let first = audio.samples.iter().position(loud).expect("speech");
+        let last = audio.samples.iter().rposition(loud).expect("speech") + 1;
+        (
+            first / per_ms,
+            (last - first) / per_ms,
+            (audio.samples.len() - last) / per_ms,
+        )
+    }
+
+    #[test]
+    fn shape_beat_caps_the_outer_silence_of_beat_0() {
+        assert_eq!(shaped(beat(1, 500, 200, 500), 0), (40, 200, 80));
+        assert_eq!(shaped(beat(1, 10, 200, 30), 0), (10, 200, 30));
+    }
+
+    #[test]
+    fn shape_beat_gives_later_beats_a_natural_pause() {
+        for (lead, expected) in [(10, 700), (1_000, 1_000), (2_000, 1_500)] {
+            assert_eq!(
+                shaped(beat(1, lead, 200, 0), 1),
+                (expected, 200, 0),
+                "{lead} ms"
+            );
+            assert_eq!(
+                shaped(beat(2, lead, 200, 0), 1),
+                (expected, 200, 0),
+                "{lead} ms stereo"
+            );
+        }
+    }
+
+    #[test]
+    fn shape_beat_keeps_all_silent_and_ultra_short_clips_non_empty() {
+        for samples in [vec![0.0; 1_600], vec![0.001; 80]] {
+            for index in [0, 1] {
+                let mut audio = DecodedAudio::new(16_000, 1, samples.clone());
+                shape_beat(&mut audio, index);
+                assert_eq!(audio.samples, samples, "beat {index}");
+            }
+        }
+        let mut empty = DecodedAudio::new(0, 0, Vec::new());
+        shape_beat(&mut empty, 1);
+        assert!(empty.is_empty());
     }
 
     #[test]

@@ -541,6 +541,18 @@ impl VoiceSink for RecordingSink {
         Ok(())
     }
 
+    fn queue_voice(&self, _id: u64, clip: Clip) -> AudioMixerResult<()> {
+        self.play_voice(clip)
+    }
+
+    fn wait_voice_started<'a>(
+        &'a self,
+        _id: u64,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+
     fn stop_voice(&self) {
         self.stop_calls.fetch_add(1, Ordering::SeqCst);
         self.stopped.store(true, Ordering::SeqCst);

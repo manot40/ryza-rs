@@ -9,16 +9,20 @@
 //! Only the **Voice** bus publishes loudness to [`shared::LipSyncBus`]:
 //! BGM, ambient, and SFX samples never contribute to the lip-sync RMS.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use futures_util::future::BoxFuture;
 use nsh_core::prelude::*;
 use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
 use shared::{AssetStore, Envelope, LipSyncBus};
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use super::decoder::{AudioDecodeError, DecodedAudio, decode_asset, decode_bytes};
 use crate::state::config::Settings;
@@ -28,6 +32,20 @@ const DEFAULT_CROSSFADE_MS: u32 = 300;
 
 /// Capacity of the lock-free command ring buffer (commands, not frames).
 const COMMAND_CAPACITY: usize = 64;
+
+/// Clips that may wait behind the playing voice clip. A long reply makes a
+/// handful of beats, but old history entries recorded one clip per sentence.
+const VOICE_QUEUE_CAPACITY: usize = 64;
+
+/// Overlap between two queued voice clips, in milliseconds.
+const VOICE_CROSSFADE_MS: u32 = 15;
+
+/// Capacity of the callback's [`VoiceEvent`] ring, and how many starts the
+/// controller remembers.
+const VOICE_EVENT_CAPACITY: usize = 2 * VOICE_QUEUE_CAPACITY;
+
+/// How often [`VoiceSink::wait_voice_started`] looks for its clip.
+const VOICE_START_POLL: Duration = Duration::from_millis(5);
 
 /// Maximum number of simultaneous polyphonic SFX voices.
 const MAX_SFX_VOICES: usize = 8;
@@ -242,6 +260,13 @@ impl Playback {
         self.clip.frames()
     }
 
+    /// Output frames left until a non-looping clip ends.
+    fn frames_left(&self) -> u32 {
+        ((self.frames() as f64 - self.pos) / self.step)
+            .max(0.0)
+            .ceil() as u32
+    }
+
     fn is_finished(&self) -> bool {
         !self.looped && (self.clip.is_empty() || self.pos >= self.frames() as f64)
     }
@@ -378,6 +403,20 @@ impl LoopChannel {
     }
 }
 
+/// What the audio callback reports about queued voice clips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceEvent {
+    /// The clip queued under this id began to play.
+    Started(u64),
+}
+
+/// The end of a voice clip, overlapping the start of the next one.
+struct VoiceFade {
+    outgoing: Playback,
+    done: u32,
+    frames: u32,
+}
+
 /// Pure, allocation-free 4-bus mixing kernel owned by the audio callback.
 struct MixerCore {
     sample_rate: u32,
@@ -390,18 +429,25 @@ struct MixerCore {
     sfx: [Option<Playback>; MAX_SFX_VOICES],
     sfx_cursor: usize,
     voice: Option<Playback>,
+    voice_fade: Option<VoiceFade>,
+    /// Never grows past its initial capacity: the callback must not allocate.
+    voice_queue: VecDeque<(u64, Playback)>,
+    voice_events: HeapProd<VoiceEvent>,
+    crossfade_frames: u32,
     voice_rms: f32,
 }
 
 impl MixerCore {
     /// Creates a silent mixer kernel that publishes the Voice-bus RMS into
-    /// `lipsync` and its activity into `voice_speaking`.
+    /// `lipsync`, its activity into `voice_speaking` and the queued clips it
+    /// starts into `voice_events`.
     fn new(
         sample_rate: u32,
         channels: u16,
         volumes: Arc<BusVolumes>,
         lipsync: LipSyncBus,
         voice_speaking: Arc<AtomicBool>,
+        voice_events: HeapProd<VoiceEvent>,
     ) -> Self {
         let fade_frames = fade_frames_for(sample_rate, DEFAULT_CROSSFADE_MS);
         Self {
@@ -415,6 +461,10 @@ impl MixerCore {
             sfx: std::array::from_fn(|_| None),
             sfx_cursor: 0,
             voice: None,
+            voice_fade: None,
+            voice_queue: VecDeque::with_capacity(VOICE_QUEUE_CAPACITY),
+            voice_events,
+            crossfade_frames: fade_frames_for(sample_rate, VOICE_CROSSFADE_MS),
             voice_rms: 0.0,
         }
     }
@@ -430,16 +480,48 @@ impl MixerCore {
             MixerCommand::AmbientDuck(duck) => self.ambient.duck = sanitize_gain(duck),
             MixerCommand::Sfx(clip) => self.play_sfx(&clip),
             MixerCommand::Voice(Some(clip)) => {
+                self.clear_voice();
                 self.voice = Some(Playback::new(&clip, self.sample_rate, false));
                 self.voice_speaking.store(true, Ordering::Release);
             }
+            MixerCommand::QueueVoice { id, clip } => {
+                if self.voice_queue.len() < VOICE_QUEUE_CAPACITY {
+                    let playback = Playback::new(&clip, self.sample_rate, false);
+                    self.voice_queue.push_back((id, playback));
+                }
+                if self.voice.is_none() {
+                    self.start_queued_voice();
+                }
+                self.voice_speaking.store(true, Ordering::Release);
+            }
             MixerCommand::Voice(None) => {
-                self.voice = None;
+                self.clear_voice();
                 self.voice_rms = 0.0;
                 self.voice_speaking.store(false, Ordering::Release);
                 self.lipsync.set_rms(0.0);
             }
         }
+    }
+
+    /// Drops the playing voice clip and everything queued behind it.
+    fn clear_voice(&mut self) {
+        self.voice = None;
+        self.voice_fade = None;
+        self.voice_queue.clear();
+    }
+
+    /// Starts the next queued voice clip, fading out the one still playing.
+    fn start_queued_voice(&mut self) {
+        let Some((id, next)) = self.voice_queue.pop_front() else {
+            return;
+        };
+        self.voice_fade = self.voice.take().map(|outgoing| VoiceFade {
+            frames: outgoing.frames_left().min(next.frames_left()).max(1),
+            outgoing,
+            done: 0,
+        });
+        self.voice = Some(next);
+        let _ = self.voice_events.try_push(VoiceEvent::Started(id));
     }
 
     /// Triggers a one-shot, replacing the oldest when all slots are busy.
@@ -507,18 +589,42 @@ impl MixerCore {
     }
 
     fn voice_sample(&self, channel: usize) -> f32 {
-        self.voice
+        let voice = self
+            .voice
             .as_ref()
-            .map_or(0.0, |voice| voice.sample(channel))
+            .map_or(0.0, |voice| voice.sample(channel));
+        self.voice_fade.as_ref().map_or(voice, |fade| {
+            let t = (fade.done + 1) as f32 / (fade.frames + 1) as f32;
+            fade.outgoing.sample(channel) * (1.0 - t) + voice * t
+        })
     }
 
     fn advance_voice(&mut self) {
-        let finished = self.voice.as_mut().is_some_and(|voice| {
+        if let Some(fade) = &mut self.voice_fade {
+            fade.outgoing.advance();
+            fade.done += 1;
+            if fade.done >= fade.frames {
+                self.voice_fade = None;
+            }
+        }
+        if let Some(voice) = &mut self.voice {
             voice.advance();
-            voice.is_finished()
-        });
-        if finished {
-            self.voice = None;
+        }
+        // More than one pass only skips clips without any frames.
+        while let Some(voice) = &self.voice {
+            if voice.is_finished() {
+                self.voice = None;
+                self.voice_fade = None;
+                self.start_queued_voice();
+            } else {
+                if self.voice_fade.is_none()
+                    && !self.voice_queue.is_empty()
+                    && voice.frames_left() <= self.crossfade_frames
+                {
+                    self.start_queued_voice();
+                }
+                break;
+            }
         }
     }
 
@@ -562,6 +668,7 @@ enum MixerCommand {
     AmbientDuck(f32),
     Sfx(Clip),
     Voice(Option<Clip>),
+    QueueVoice { id: u64, clip: Clip },
 }
 
 /// Controller half of the command channel.
@@ -577,7 +684,8 @@ impl CommandQueue {
         self.in_flight.retain(|audio| Arc::strong_count(audio) > 1);
         if let MixerCommand::Loop(_, Some(clip))
         | MixerCommand::Sfx(clip)
-        | MixerCommand::Voice(Some(clip)) = &command
+        | MixerCommand::Voice(Some(clip))
+        | MixerCommand::QueueVoice { clip, .. } = &command
         {
             self.in_flight.push(Arc::clone(&clip.audio));
         }
@@ -597,11 +705,35 @@ pub trait VoiceSink: Send + Sync {
     /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
     fn play_voice(&self, clip: Clip) -> AudioMixerResult<()>;
 
-    /// Stops the active voice clip immediately.
+    /// Plays `clip` right after the voice clips already playing or queued, or
+    /// at once when there are none. `id` names it for
+    /// [`Self::wait_voice_started`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioMixerError::QueueFull`] when the command queue is full.
+    fn queue_voice(&self, id: u64, clip: Clip) -> AudioMixerResult<()>;
+
+    /// Resolves `true` once queued clip `id` has begun to play, or `false`
+    /// when `cancel` fires or the output device is lost before that.
+    fn wait_voice_started<'a>(
+        &'a self,
+        id: u64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, bool>;
+
+    /// Stops the active voice clip and drops the queued ones immediately.
     fn stop_voice(&self);
 
     /// True while a voice clip is playing.
     fn is_voice_speaking(&self) -> bool;
+}
+
+/// Controller half of the [`VoiceEvent`] channel.
+struct VoiceStarts {
+    events: HeapCons<VoiceEvent>,
+    /// The latest clips that began to play, oldest first.
+    ids: VecDeque<u64>,
 }
 
 /// Controller-side handle for the live mixer.
@@ -614,6 +746,7 @@ pub struct MixerControl {
     lipsync: LipSyncBus,
     voice_speaking: Arc<AtomicBool>,
     queue: Mutex<CommandQueue>,
+    voice_started: Mutex<VoiceStarts>,
     sample_rate: u32,
     /// Set once the output stream died (device unplugged, audio server gone).
     lost: AtomicBool,
@@ -659,6 +792,21 @@ impl MixerControl {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(command)
+    }
+
+    /// Moves the callback's start events into the remembered ids.
+    fn collect_started(&self) -> MutexGuard<'_, VoiceStarts> {
+        let mut guard = self
+            .voice_started
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while let Some(VoiceEvent::Started(id)) = guard.events.try_pop() {
+            if guard.ids.len() >= VOICE_EVENT_CAPACITY {
+                guard.ids.pop_front();
+            }
+            guard.ids.push_back(id);
+        }
+        guard
     }
 
     /// Crossfades a looping bus to `clip` (`None` fades it out).
@@ -709,6 +857,38 @@ impl VoiceSink for MixerControl {
         Ok(())
     }
 
+    fn queue_voice(&self, id: u64, mut clip: Clip) -> AudioMixerResult<()> {
+        // Nobody may be waiting (a replay), so make room for the new event.
+        drop(self.collect_started());
+        // Queued clips are synthesized speech and move the mouth by loudness;
+        // the callback must also never free an envelope.
+        clip.envelope = None;
+        self.send(MixerCommand::QueueVoice { id, clip })?;
+        self.lipsync.clear_envelope();
+        Ok(())
+    }
+
+    fn wait_voice_started<'a>(
+        &'a self,
+        id: u64,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            loop {
+                if self.collect_started().ids.contains(&id) {
+                    return true;
+                }
+                if cancel.is_cancelled() || self.lost.load(Ordering::Acquire) {
+                    return false;
+                }
+                tokio::select! {
+                    () = cancel.cancelled() => return false,
+                    () = tokio::time::sleep(VOICE_START_POLL) => {}
+                }
+            }
+        })
+    }
+
     fn stop_voice(&self) {
         self.lipsync.clear_envelope();
         let _ = self.send(MixerCommand::Voice(None));
@@ -729,12 +909,14 @@ fn create_mixer(
     let (sample_rate, channels) = (sample_rate.max(1), channels.max(1));
     let volumes = Arc::new(BusVolumes::new());
     let (producer, consumer) = HeapRb::<MixerCommand>::new(COMMAND_CAPACITY).split();
+    let (event_producer, events) = HeapRb::<VoiceEvent>::new(VOICE_EVENT_CAPACITY).split();
     let core = MixerCore::new(
         sample_rate,
         channels,
         Arc::clone(&volumes),
         lipsync.clone(),
         Arc::clone(&voice_speaking),
+        event_producer,
     );
     let control = Arc::new(MixerControl {
         volumes,
@@ -743,6 +925,10 @@ fn create_mixer(
         queue: Mutex::new(CommandQueue {
             producer,
             in_flight: Vec::new(),
+        }),
+        voice_started: Mutex::new(VoiceStarts {
+            events,
+            ids: VecDeque::with_capacity(VOICE_EVENT_CAPACITY),
         }),
         sample_rate,
         lost: AtomicBool::new(false),
@@ -1249,6 +1435,133 @@ mod tests {
         control.play_voice(recorded()).expect("recorded");
         control.stop_voice();
         assert_eq!(control.lipsync.envelope_rms_at(0), None);
+    }
+
+    fn queue(core: &mut MixerCore, id: u64, frames: usize, value: f32) {
+        let clip = constant_clip(1_000, 1, frames, value);
+        core.apply(MixerCommand::QueueVoice { id, clip });
+    }
+
+    /// The clip ids the callback reported since the last call.
+    fn started(control: &MixerControl) -> Vec<u64> {
+        control.collect_started().ids.drain(..).collect()
+    }
+
+    #[test]
+    fn queued_voice_clips_play_gaplessly_with_crossfade_and_emit_started_events() {
+        let (control, _consumer, mut core) = test_mixer(1_000, 1);
+        queue(&mut core, 1, 50, 0.2);
+        queue(&mut core, 2, 50, 0.8);
+        assert_eq!(started(&control), [1], "the first clip starts at once");
+
+        let mut out = render_frames(&mut core, 34);
+        assert_eq!(started(&control), [0; 0]);
+        out.extend(render_frames(&mut core, 1));
+        assert_eq!(started(&control), [2], "reported where the fade begins");
+        out.extend(render_frames(&mut core, 49));
+        assert!(speaking(&core));
+        out.extend(render_frames(&mut core, 16));
+
+        assert!(out[..35].iter().all(|s| (s - 0.2).abs() < 1.0e-5));
+        assert!(
+            out[34..51].windows(2).all(|pair| pair[0] < pair[1]),
+            "{:?}",
+            &out[34..51]
+        );
+        assert!(out[50..85].iter().all(|s| (s - 0.8).abs() < 1.0e-5));
+        assert!(out[85..].iter().all(|s| *s == 0.0));
+        assert!(!speaking(&core));
+    }
+
+    #[test]
+    fn queued_clip_after_idle_starts_immediately_and_emits_started() {
+        let (control, _consumer, mut core) = test_mixer(1_000, 1);
+        queue(&mut core, 1, 20, 0.5);
+        render_frames(&mut core, 30);
+        assert!(!speaking(&core));
+        queue(&mut core, 2, 20, 0.5);
+        assert!(speaking(&core));
+        assert_eq!(started(&control), [1, 2]);
+        let out = render_frames(&mut core, 25);
+        assert!(out[..20].iter().all(|s| (s - 0.5).abs() < 1.0e-5));
+        assert!(out[20..].iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn interrupt_voice_or_stop_clears_pending_voice_queue() {
+        // Once before the crossfade and once in the middle of it.
+        for frames in [5, 40] {
+            for next in [None, Some(constant_clip(1_000, 1, 10, 0.3))] {
+                let (control, _consumer, mut core) = test_mixer(1_000, 1);
+                queue(&mut core, 1, 50, 0.2);
+                queue(&mut core, 2, 50, 0.8);
+                queue(&mut core, 3, 50, 0.8);
+                render_frames(&mut core, frames);
+                started(&control);
+
+                let expected = if next.is_some() { 0.3 } else { 0.0 };
+                core.apply(MixerCommand::Voice(next));
+                let out = render_frames(&mut core, 120);
+                assert!(
+                    out[..10].iter().all(|s| (s - expected).abs() < 1.0e-5),
+                    "{:?}",
+                    &out[..10]
+                );
+                assert!(out[10..].iter().all(|s| *s == 0.0));
+                assert_eq!(started(&control), [0; 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn ultra_short_queued_clips_clamp_crossfade_without_underflow() {
+        let (control, _consumer, mut core) = test_mixer(1_000, 1);
+        for (id, frames) in [(1, 5), (2, 5), (3, 1), (4, 0), (5, 5)] {
+            queue(&mut core, id, frames, 0.5);
+        }
+        let out = render_frames(&mut core, 40);
+        assert!(out.iter().all(|s| s.is_finite() && *s <= 0.5 + 1.0e-5));
+        assert_eq!(started(&control), [1, 2, 3, 4, 5]);
+        assert!(!speaking(&core));
+    }
+
+    #[tokio::test]
+    async fn a_queued_clip_reaches_its_waiter_even_after_unread_starts() {
+        let (control, mut consumer, mut core) = test_mixer(1_000, 1);
+        let cancel = CancellationToken::new();
+        // Replays never read their events; they must not crowd out later ones.
+        for id in 0..200 {
+            control
+                .queue_voice(id, constant_clip(1_000, 1, 2, 0.5))
+                .expect("queued");
+            core.apply(consumer.try_pop().expect("command"));
+            render_frames(&mut core, 4);
+        }
+        assert!(control.wait_voice_started(199, &cancel).await);
+
+        control
+            .queue_voice(200, constant_clip(1_000, 1, 2, 0.5))
+            .expect("queued");
+        let stop = cancel.clone();
+        let (started, ()) = tokio::join!(control.wait_voice_started(200, &cancel), async move {
+            stop.cancel();
+        });
+        assert!(!started, "cancelled before it played");
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_clip_ends_when_the_output_device_is_lost() {
+        let (control, _consumer, _core) = test_mixer(1_000, 1);
+        control
+            .queue_voice(1, constant_clip(1_000, 1, 10, 0.5))
+            .expect("queued");
+        let cancel = CancellationToken::new();
+        let (started, ()) = tokio::join!(control.wait_voice_started(1, &cancel), async {
+            tokio::task::yield_now().await;
+            control.mark_lost();
+        });
+        assert!(!started);
+        assert!(!cancel.is_cancelled());
     }
 
     #[test]
