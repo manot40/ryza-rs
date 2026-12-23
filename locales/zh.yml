@@ -982,6 +982,7 @@ shell:
   stamina: '体力'
   show_hud: '显示 HUD'
   time_of_day: '时段: %{tod}'
+  toggle_dialogue: '切换对话框'
 skinview:
   active: '当前'
   equipped: '已穿戴'

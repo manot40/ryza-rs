@@ -982,6 +982,7 @@ shell:
   stamina: 'スタミナ'
   show_hud: 'HUD を表示'
   time_of_day: '時間帯: %{tod}'
+  toggle_dialogue: '会話ボックスを切り替え'
 skinview:
   active: '現在'
   equipped: '着用中'

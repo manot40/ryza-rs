@@ -13,7 +13,15 @@ import {
   type Easing,
   type ViewStyle,
 } from 'nsh';
-import { closeView, hudHidden, modePopoverOpen, sidebarOpen, studioOpen, studioTab } from '../../state/views';
+import {
+  closeView,
+  hudHidden,
+  modePopoverOpen,
+  photoDialogueOpen,
+  sidebarOpen,
+  studioOpen,
+  studioTab,
+} from '../../state/views';
 
 /**
  * Frosted glass style for HUD chips (`backdrop-blur-md`). Disabled on Android
@@ -48,13 +56,19 @@ export const photoMotion: AnimatedValue = createAnimatedValue(0);
 export const HUD_EASING: Easing = [0.22, 1, 0.36, 1];
 export const HUD_DURATION_MS = 350;
 
+/** Whether the bottom dialogue box is currently shown (normal HUD or toggled on in photo mode, unless studio is open). */
+export function dialogueVisible(): boolean {
+  return (!hudHidden() || photoDialogueOpen()) && !studioOpen();
+}
+
 /** Moves every layer toward the state the signals describe. */
 function syncHudMotion(): void {
   const hidden = untracked(hudHidden);
   const studio = untracked(studioOpen);
+  const dialogue = untracked(dialogueVisible);
   const timing = { duration: HUD_DURATION_MS, easing: HUD_EASING };
   void hudMotion.timing(hidden ? 1 : 0, timing);
-  void dialogueMotion.timing(hidden || studio ? 1 : 0, timing);
+  void dialogueMotion.timing(dialogue ? 0 : 1, timing);
   void studioMotion.timing(studio ? 1 : 0, timing);
   void photoMotion.timing(
     hidden ? 1 : 0,
@@ -62,21 +76,22 @@ function syncHudMotion(): void {
   );
 }
 
-/** Hides the HUD (photo mode): closes the sidebar and mode popover; the studio dock stays as it was. */
+/** Hides the HUD (photo mode): closes the sidebar, mode popover and photo dialogue; the studio dock stays as it was. */
 export function hideHud(): void {
   batch(() => {
     hudHidden.set(true);
+    photoDialogueOpen.set(false);
     sidebarOpen.set(false);
     modePopoverOpen.set(false);
   });
   syncHudMotion();
 }
 
-/** Restores the whole HUD, closing the studio dock with it. */
+/** Restores the HUD, clearing the photo dialogue toggle; the studio dock stays as it was. */
 export function showHud(): void {
   batch(() => {
     hudHidden.set(false);
-    studioOpen.set(false);
+    photoDialogueOpen.set(false);
   });
   syncHudMotion();
 }
@@ -85,9 +100,32 @@ export function showHud(): void {
 export function setStudioOpen(open: boolean): void {
   batch(() => {
     studioOpen.set(open);
-    if (open) modePopoverOpen.set(false);
+    if (open) {
+      photoDialogueOpen.set(false);
+      modePopoverOpen.set(false);
+    }
   });
   syncHudMotion();
+}
+
+/** Shows or hides the dialogue box while in photo mode (swaps with the studio dock). */
+export function setPhotoDialogueOpen(open: boolean): void {
+  batch(() => {
+    photoDialogueOpen.set(open);
+    if (open) studioOpen.set(false);
+    else modePopoverOpen.set(false);
+  });
+  syncHudMotion();
+}
+
+/** Flips the dialogue box while in photo mode. */
+export function togglePhotoDialogue(): void {
+  setPhotoDialogueOpen(!untracked(photoDialogueOpen));
+}
+
+/** Closes the photo-mode dialogue box. */
+export function closePhotoDialogue(): void {
+  setPhotoDialogueOpen(false);
 }
 
 /** Opens the studio dock on its costume tab, clearing the sidebar and any view sheet out of the way. */
@@ -146,7 +184,7 @@ export const hudRightRailStyle = (): ViewStyle => railStyle(80);
 /** Style for the dialogue box: slides down 320 pt and fades (reactive: read it in a binding). */
 export function hudBottomStyle(): ViewStyle {
   return {
-    pointerEvents: pointerEventsWhen(!hudHidden() && !studioOpen()),
+    pointerEvents: pointerEventsWhen(dialogueVisible()),
     ...slideOut(dialogueMotion, 0, 320),
   };
 }
@@ -160,11 +198,14 @@ export function studioDockStyle(): ViewStyle {
   };
 }
 
-/** Style for the photo controls: drop 16 pt, grow from 92 % and fade in (reactive: read it in a binding). */
+/** Style for the photo controls: slide diagonally from the top-right, grow from 92 % and fade in (reactive: read it in a binding). */
 export function photoControlsStyle(): ViewStyle {
   return {
     pointerEvents: pointerEventsWhen(hudHidden()),
-    translate: [0, photoMotion.interpolate({ inputRange: [0, 1], outputRange: [-16, 0] })],
+    translate: [
+      photoMotion.interpolate({ inputRange: [0, 1], outputRange: [24, 0] }),
+      photoMotion.interpolate({ inputRange: [0, 1], outputRange: [-16, 0] }),
+    ],
     scale: photoMotion.interpolate({ inputRange: [0, 1], outputRange: [0.92, 1] }),
     opacity: photoMotion,
   };

@@ -41,6 +41,8 @@ export type AppView = (typeof VIEWS)[number];
 export const sidebarOpen = signal(false);
 /** Whether the HUD chrome is hidden for unobstructed stage viewing. */
 export const hudHidden = signal(false);
+/** Whether the dialogue box is toggled visible while `hudHidden` is active. */
+export const photoDialogueOpen = signal(false);
 /** Whether the character studio dock (expression, motion, display, posture) replaces the dialogue box. */
 export const studioOpen = signal(false);
 /** The studio dock's tabs. */

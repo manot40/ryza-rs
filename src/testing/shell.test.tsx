@@ -334,7 +334,36 @@ test('photo mode opens the studio dock; back closes it before restoring the HUD'
   await app.waitFor('text:hud:false');
 });
 
-test('Show HUD closes an open studio dock', async () => {
+test('photo mode toggles the dialogue box, swaps with studio, and back closes it before restoring the HUD', async () => {
+  const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'android' });
+  await app.waitFor('id:rail-hide-hud');
+  await app.press('id:rail-hide-hud');
+  await app.waitFor('text:hud:true');
+  await app.waitFor('text:photo-dialogue:false');
+
+  // Toggle the dialogue box on while HUD stays hidden.
+  await app.press('id:photo-dialogue');
+  await app.waitFor('text:photo-dialogue:true');
+  expect(app.accessibility('id:photo-dialogue')?.selected).toBe(true);
+  expect(app.texts()).toContain('hud:true');
+
+  // Opening studio swaps out the photo dialogue box; toggling dialogue back swaps studio out.
+  await app.press('id:photo-studio');
+  await app.waitFor('text:studio:true');
+  await app.waitFor('text:photo-dialogue:false');
+  await app.press('id:photo-dialogue');
+  await app.waitFor('text:photo-dialogue:true');
+  await app.waitFor('text:studio:false');
+
+  // Hardware back closes the dialogue box first, then restores the HUD.
+  await app.back();
+  await app.waitFor('text:photo-dialogue:false');
+  expect(app.texts()).toContain('hud:true');
+  await app.back();
+  await app.waitFor('text:hud:false');
+});
+
+test('Show HUD keeps an open studio dock until closed manually', async () => {
   const app = await open('./harness.tsx', { width: 390, height: 844, platform: 'windows' });
   await app.waitFor('id:rail-studio');
   await app.press('id:rail-studio');
@@ -344,6 +373,8 @@ test('Show HUD closes an open studio dock', async () => {
   expect(app.texts()).toContain('studio:true');
   await app.press('id:photo-show-hud');
   await app.waitFor('text:hud:false');
+  expect(app.texts()).toContain('studio:true');
+  await app.press('id:rail-studio');
   await app.waitFor('text:studio:false');
 });
 

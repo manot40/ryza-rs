@@ -9,7 +9,7 @@ import { PhotoControls } from '../components/shell/PhotoControls';
 import { RailMenu } from '../components/shell/RailMenu';
 import { bindCoreState } from '../state/game-loop';
 import { confirmDialog } from '../state/confirm';
-import { hudHidden, modePopoverOpen, sidebarOpen, studioOpen } from '../state/views';
+import { hudHidden, modePopoverOpen, photoDialogueOpen, sidebarOpen, studioOpen } from '../state/views';
 import { stageMounts } from '../state/stage-handle';
 import { toast } from '../state/toast';
 import { Button } from '../ui';
@@ -67,6 +67,9 @@ function Harness() {
         </Text>
         <Text testID="probe-studio" class="text-xs text-foreground">
           {`studio:${studioOpen() ? 'true' : 'false'}`}
+        </Text>
+        <Text testID="probe-photo-dialogue" class="text-xs text-foreground">
+          {`photo-dialogue:${photoDialogueOpen() ? 'true' : 'false'}`}
         </Text>
         <Text testID="probe-mode-popover" class="text-xs text-foreground">
           {`mode-popover:${modePopoverOpen() ? 'true' : 'false'}`}

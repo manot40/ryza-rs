@@ -17,6 +17,7 @@ import {
   closeView,
   hudHidden,
   modePopoverOpen,
+  photoDialogueOpen,
   sidebarOpen,
   studioOpen,
   worldBackHandler,
@@ -29,7 +30,7 @@ import { ChatLog } from '../talk/ChatLog';
 import { DialogueBox } from '../talk/DialogueBox';
 import { ConfirmOverlay } from '../overlays/ConfirmOverlay';
 import { OverlayHost } from '../overlays/OverlayHost';
-import { closeStudio, HUD_GLASS, hudBottomStyle, showHud } from './hud';
+import { closePhotoDialogue, closeStudio, dialogueVisible, HUD_GLASS, hudBottomStyle, showHud } from './hud';
 import { PhotoControls } from './PhotoControls';
 import { QuickSheetHost } from './QuickSheetHost';
 import { Sidebar } from './Sidebar';
@@ -66,6 +67,7 @@ const BACK_STACK: readonly { open: () => boolean; close: () => void }[] = [
   { open: () => activeView() !== null, close: closeView },
   { open: sidebarOpen, close: () => sidebarOpen.set(false) },
   { open: studioOpen, close: closeStudio },
+  { open: photoDialogueOpen, close: closePhotoDialogue },
   { open: hudHidden, close: showHud },
 ];
 
@@ -135,21 +137,22 @@ export function AppShell() {
           void RyzaRpg.recordTouch().catch(() => undefined);
         }}
       />
-      {/* Hidden HUD: taps reach the stage and screen readers skip the layers. */}
-      <View
-        class="absolute inset-0 flex-col"
-        style={{ pointerEvents: hudHidden() ? 'none' : 'box-none' }}
-        accessibilityElementsHidden={hudHidden()}
-        importantForAccessibility={hudHidden() ? 'no-hide-descendants' : 'auto'}>
-        <TopBar />
-        <RailMenu />
+      {/* Hidden HUD: taps reach the stage and screen readers skip the hidden layers. */}
+      <View class="absolute inset-0 flex-col" style={PASS_THROUGH}>
+        <View
+          style={{ pointerEvents: hudHidden() ? 'none' : 'box-none' }}
+          accessibilityElementsHidden={hudHidden()}
+          importantForAccessibility={hudHidden() ? 'no-hide-descendants' : 'auto'}>
+          <TopBar />
+          <RailMenu />
+        </View>
         {/* Empty stage surface above the dialogue box: taps pass through. */}
         <View class="flex-1" style={PASS_THROUGH} />
-        {/* The studio dock takes its place while open; screen readers skip it then. */}
+        {/* The studio dock or hidden-HUD mode slides it out; screen readers skip it then. */}
         <View
           style={hudBottomStyle()}
-          accessibilityElementsHidden={studioOpen()}
-          importantForAccessibility={studioOpen() ? 'no-hide-descendants' : 'auto'}>
+          accessibilityElementsHidden={!dialogueVisible()}
+          importantForAccessibility={dialogueVisible() ? 'auto' : 'no-hide-descendants'}>
           <DialogueBox />
         </View>
       </View>

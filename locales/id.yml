@@ -982,6 +982,7 @@ shell:
   stamina: 'Stamina'
   show_hud: 'Tampilkan HUD'
   time_of_day: 'Waktu: %{tod}'
+  toggle_dialogue: 'Tampilkan/sembunyikan dialog'
 skinview:
   active: 'Aktif'
   equipped: 'Digunakan'

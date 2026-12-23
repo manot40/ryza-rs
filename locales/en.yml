@@ -982,6 +982,7 @@ shell:
   stamina: 'Stamina'
   show_hud: 'Show HUD'
   time_of_day: 'Time of day: %{tod}'
+  toggle_dialogue: 'Toggle dialogue'
 skinview:
   active: 'Active'
   equipped: 'Equipped'
