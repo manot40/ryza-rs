@@ -4,6 +4,7 @@
 //! with length-prefixed fields so distinct tuples can never collide by
 //! concatenation. Entries live in `cache_dir()/voice/<digest>.audio`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -154,6 +155,19 @@ impl VoiceCache {
     #[must_use]
     pub fn contains_digest(&self, digest: &str) -> bool {
         self.path_for_digest(digest).is_file()
+    }
+
+    /// The hex digests of every cached entry; empty when the directory cannot
+    /// be read.
+    #[must_use]
+    pub fn digests(&self) -> HashSet<String> {
+        std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(is_audio_entry)
+            .filter_map(|entry| Some(entry.path().file_stem()?.to_str()?.to_owned()))
+            .collect()
     }
 
     /// Loads cached audio bytes; `Ok(None)` on a miss.

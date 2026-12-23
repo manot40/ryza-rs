@@ -707,7 +707,7 @@ test('turn-next is disabled on the newest turn', async () => {
   });
 });
 
-test('regenerate is busy until the voice plays and toasts when it fails', async () => {
+test('regenerate is busy in the dialogue box and the chat log until the voice plays, and toasts when it fails', async () => {
   const attempts: { id: string; resolve: (spoken: boolean) => void; reject: (error: Error) => void }[] = [];
   const regenerateEntry = (id: string) =>
     new Promise<boolean>((resolve, reject) => attempts.push({ id, resolve, reject }));
@@ -730,8 +730,15 @@ test('regenerate is busy until the voice plays and toasts when it fails', async 
       await press1;
       await app.waitUntil(() => app.enabled('id:regenerate-voice'), { timeout: 5000 });
 
-      const press2 = app.press('id:regenerate-voice');
+      // The chat log offers the same regenerate, and both show it working.
+      const inLog = `id:chat-log-replay-${attempts[0]!.id}`;
+      await app.press('id:open-chat-log');
+      await app.waitFor(inLog);
+      expect(app.accessibility(inLog)?.label).toBe('Regenerate voice');
+      const press2 = app.press(inLog);
       await app.waitUntil(() => attempts.length === 2, { timeout: 5000 });
+      expect(app.enabled(inLog)).toBe(false);
+      expect(app.enabled('id:regenerate-voice')).toBe(false);
       attempts[1]!.reject(new Error('voice-failed'));
       await press2;
       await app.waitFor('text:Voice failed. Tap regenerate to try again.');

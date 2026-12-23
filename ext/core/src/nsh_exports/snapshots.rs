@@ -1,10 +1,13 @@
 //! Snapshot types TSX reads through the `RyzaCore` state signals, built from
 //! the domain stores.
 
+use std::collections::HashSet;
+
 use nsh_core::prelude::*;
 use shared::TimeOfDay;
 
 use super::game_content::localize_canonical;
+use super::tts_cache_dir;
 use crate::state::alarm::{AlarmItem, AlarmState};
 use crate::state::config::Settings;
 use crate::state::game::{BagOwner, BagSize, GameState, ItemStack, item_def};
@@ -14,7 +17,7 @@ use crate::state::misc::{DailyState, NsfwState, OnboardingStage, OnboardingState
 use crate::state::quests::QuestState;
 use crate::state::session::{HistoryEntry, SessionState};
 use crate::state::world::StageLocation;
-use crate::tts::{ProbedTtsModel, TtsProbeResult};
+use crate::tts::{ProbedTtsModel, TtsProbeResult, VoiceCache};
 
 /// One inventory stack.
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
@@ -535,20 +538,22 @@ pub struct HistoryEntrySnapshot {
     pub text: String,
     /// Timestamp, epoch milliseconds.
     pub at_ms: i64,
-    /// Recorded voice clips exist for this line.
+    /// This line's recorded voice is still on disk, so it replays as it was.
     pub has_voice: bool,
     /// Marked as a favorite.
     pub favorite: bool,
 }
 
-impl From<&HistoryEntry> for HistoryEntrySnapshot {
-    fn from(entry: &HistoryEntry) -> Self {
+impl HistoryEntrySnapshot {
+    /// Snapshot of `entry`, given the digests of the clips on disk.
+    fn new(entry: &HistoryEntry, cached: &HashSet<String>) -> Self {
         Self {
             id: entry.id.clone(),
             role: entry.role.clone(),
             text: entry.text.clone(),
             at_ms: entry.at_ms,
-            has_voice: !entry.voice_clips.is_empty(),
+            has_voice: !entry.voice_clips.is_empty()
+                && entry.voice_clips.iter().all(|clip| cached.contains(clip)),
             favorite: entry.favorite,
         }
     }
@@ -580,8 +585,13 @@ pub struct SessionSnapshot {
 
 impl From<&SessionState> for SessionSnapshot {
     fn from(session: &SessionState) -> Self {
+        let cached = VoiceCache::new(tts_cache_dir()).digests();
         Self {
-            history: session.history.iter().map(Into::into).collect(),
+            history: session
+                .history
+                .iter()
+                .map(|entry| HistoryEntrySnapshot::new(entry, &cached))
+                .collect(),
             slots: session
                 .slots
                 .iter()
@@ -830,6 +840,9 @@ mod tests {
             "only claimed groups are listed"
         );
 
+        // The session snapshot looks up the runtime's voice cache.
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
         let session = SessionState::default();
         let session_snapshot = SessionSnapshot::from(&session);
         assert_eq!(session_snapshot.slots.len(), 3, "three save slots");

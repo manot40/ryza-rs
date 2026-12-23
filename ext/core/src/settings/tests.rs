@@ -679,3 +679,29 @@ fn llm_requests_use_the_stored_key_of_the_connection_they_name() {
     assert_eq!(resolve("", ""), "");
     assert_eq!(resolve(" sk-typed ", "llm"), "sk-typed");
 }
+
+#[test]
+fn a_reply_offers_replay_only_while_its_clip_is_on_disk() {
+    let _engine = Engine::start();
+    let mut cx = ModuleCx::default();
+    let key = VoiceCacheKey::new("openai", "Chloe", "happy", "Hello");
+    VoiceCache::new(tts_cache_dir())
+        .put(&key, &[1_u8; 10])
+        .expect("put clip");
+    crate::nsh_exports::transact(|stores| {
+        let id = stores.session.push_history("assistant", "Hello", 1, "");
+        stores
+            .session
+            .attach_voice_clips(&id, vec![key.digest_hex()]);
+        Ok(())
+    })
+    .expect("seed history");
+    let has_voice = || {
+        global::<crate::nsh_exports::SessionSnapshot>()
+            .with(|session| session.history.last().is_some_and(|entry| entry.has_voice))
+    };
+    assert!(has_voice(), "the clip is cached");
+
+    assert_eq!(RyzaSettings::clear_tts_cache(&mut cx), Ok(1));
+    assert!(!has_voice(), "clearing the cache republishes the session");
+}

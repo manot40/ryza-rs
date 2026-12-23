@@ -39,7 +39,7 @@ use crate::audio::decoder::decode_bytes;
 use crate::audio::mixer::{Clip, PlaybackFx, VoiceSink, mixer_control};
 use crate::nsh_exports::{
     MemorySnapshot, NsfwSnapshot, QuestSnapshot, SessionSnapshot, ensure_initialized, now_ms,
-    publish_derived, snapshot_all, store, sync_quests,
+    publish_derived, republish_session, snapshot_all, store, sync_quests,
 };
 use crate::state::config::Settings;
 use crate::state::game::GameState;
@@ -628,14 +628,13 @@ fn speech_failed(on_start: Option<SpeechStarted>) {
     }
 }
 
-async fn play_audio(
+/// Decodes `audio` and starts it on the Voice bus; returns its playback
+/// duration, or `None` when it cannot play.
+fn start_audio(
     audio: &[u8],
-    digest: &str,
     output: &SpeechOutput,
-    cancel: &CancellationToken,
-    played: &mut Vec<String>,
     on_start: Option<SpeechStarted>,
-) -> bool {
+) -> Option<Duration> {
     let clip = match decode_bytes(audio, None, output.sample_rate) {
         Ok(decoded) => Clip::new(decoded).with_fx(output.fx),
         Err(error) => {
@@ -645,20 +644,23 @@ async fn play_audio(
                 &error.to_string(),
             );
             speech_failed(on_start);
-            return true;
+            return None;
         }
     };
     let duration_ms = clip.playback_duration_ms();
-    let wait = Duration::from_millis(duration_ms);
     if let Err(error) = output.sink.play_voice(clip) {
         tracing::warn!(%error, "voice bus rejected sentence");
         speech_failed(on_start);
-        return true;
+        return None;
     }
     if let Some(tx) = on_start {
         let _ = tx.send(Ok(u32::try_from(duration_ms).unwrap_or(u32::MAX)));
     }
-    played.push(digest.to_owned());
+    Some(Duration::from_millis(duration_ms))
+}
+
+/// Waits until the clip of length `wait` has played; `false` when cancelled.
+async fn clip_played(wait: Duration, output: &SpeechOutput, cancel: &CancellationToken) -> bool {
     let completed = tokio::select! {
         () = cancel.cancelled() => false,
         () = tokio::time::sleep(wait) => true,
@@ -773,19 +775,23 @@ pub async fn play_cached_clips(
                 continue;
             }
         };
-        if !play_audio(&audio, &digest, &output, &cancel, &mut played, None).await {
+        let Some(wait) = start_audio(&audio, &output, None) else {
+            continue;
+        };
+        played.push(digest);
+        if !clip_played(wait, &output, &cancel).await {
             break;
         }
     }
     played
 }
 
-/// Prepares, synthesizes, and plays one full reply on the Voice bus,
-/// returning its cache digest when played (or `None` when cancelled, blank,
-/// or failed). `on_start` hears the moment playback starts on the Voice bus,
+/// Prepares and synthesizes one full reply and starts it on the Voice bus,
+/// returning its cache digest once it plays, not when it ends, so the reply is
+/// replayable at once (or `None` when cancelled, blank, or failed). `on_start` hears the moment playback starts on the Voice bus,
 /// or that the line failed.
 ///
-/// `cancel` stops preparation, synthesis, or playback; the caller silences
+/// `cancel` stops preparation or synthesis; the caller silences
 /// the Voice bus synchronously through the active speech sink before
 /// cancelling so a cancelled task cannot silence a newer replay.
 #[expect(
@@ -833,24 +839,16 @@ pub async fn run_reply_speech(
     if cancel.is_cancelled() {
         return None;
     }
-    let mut played = Vec::with_capacity(1);
-    let _ = play_audio(
-        &clip.audio,
-        &clip.digest,
-        &output,
-        &cancel,
-        &mut played,
-        on_start,
-    )
-    .await;
-    if played.is_empty()
-        && let Some(cache) = synth.cache()
+    if start_audio(&clip.audio, &output, on_start).is_some() {
+        return Some(clip.digest);
+    }
+    if let Some(cache) = synth.cache()
         && let Err(error) = cache.remove_digest(&clip.digest)
     {
         // An unplayable clip left in the cache would fail every retry.
         tracing::warn!(%error, "failed to drop an unplayable clip");
     }
-    played.pop()
+    None
 }
 
 /// The speech task currently playing on the Voice bus.
@@ -1116,6 +1114,10 @@ async fn speak_entry(entry_id: &str, fresh: bool) -> Result<bool, TalkError> {
         && let ReplayPlan::Clips(digests) = replay_plan(&entry, |d| cache.contains_digest(d))
     {
         return Ok(play_recorded(cache, digests));
+    }
+    if !fresh && !entry.voice_clips.is_empty() {
+        // The clips were deleted behind the app's back: the UI still offers a replay.
+        republish_session();
     }
     let emotion = Some(entry.emotion.as_str()).filter(|value| !value.is_empty());
     let Some(started_rx) = start_reply_speech(

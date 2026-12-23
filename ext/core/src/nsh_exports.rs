@@ -272,6 +272,12 @@ pub(crate) fn tts_cache_dir() -> std::path::PathBuf {
     root.join("tts-cache")
 }
 
+/// Rebuilds the session signal after voice clips left the disk.
+pub(crate) fn republish_session() {
+    let snapshot = global::<SessionState>().with(|session| SessionSnapshot::from(session));
+    global::<SessionSnapshot>().set(snapshot);
+}
+
 /// Deletes the voice clips no chat entry or save slot refers to (left by
 /// regenerated, rewound or cleared replies) and returns how many. Does nothing
 /// unless `session.json` reads cleanly and no `.bad` copy awaits recovery:

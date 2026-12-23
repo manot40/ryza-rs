@@ -495,7 +495,8 @@ fn short_wav() -> Vec<u8> {
     pcm_to_wav(&vec![0_u8; 640], 16_000, 1, 16)
 }
 
-/// Returns a short WAV for every request, recording the spoken texts.
+/// Returns a one-minute WAV for every request, recording the spoken texts: a
+/// test that waited for the clip to end would time out.
 struct WavBackend {
     texts: Arc<Mutex<Vec<String>>>,
 }
@@ -513,7 +514,7 @@ impl TtsBackend for WavBackend {
                 TtsRequest::Voicevox { text, .. } => text,
             };
             self.texts.lock().expect("texts").push(text);
-            Ok(short_wav())
+            Ok(pcm_to_wav(&vec![0_u8; 60 * 32_000], 16_000, 1, 16))
         })
     }
 }
@@ -569,7 +570,7 @@ fn speech_settings() -> SpeechSettings {
 }
 
 #[tokio::test]
-async fn run_reply_speech_prepares_synthesizes_and_plays_one_clip() {
+async fn run_reply_speech_returns_the_clip_as_soon_as_it_plays() {
     let texts = Arc::new(Mutex::new(Vec::new()));
     let synth = SpeechSynth::new(Arc::new(WavBackend {
         texts: Arc::clone(&texts),

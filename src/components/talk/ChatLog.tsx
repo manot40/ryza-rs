@@ -12,7 +12,7 @@ import { confirmDialog } from '../../state/confirm';
 import { chatLogOpen } from '../../state/views';
 import { toast } from '../../state/toast';
 import { Button, Icon, Markdown, PANEL_RISE, Segmented, TextField } from '../../ui';
-import { replayReply } from './replay';
+import { VoiceButton } from './VoiceButton';
 import { SAFE_OFFSET } from '../shell/hud';
 
 type Filter = 'all' | 'favorites';
@@ -76,16 +76,14 @@ function ChatLogRow(props: ChatLogRowProps) {
               <Icon name="rotate-ccw" size={12} color="muted-foreground" />
             </Button>
           </If>
-          <Button
+          <VoiceButton
             testID={`chat-log-replay-${props.row().id}`}
+            entryId={props.row().id}
+            hasVoice={props.row().hasVoice}
             size="sm"
-            variant="ghost"
-            accessibilityLabel={t('talkview.replay_voice')}
-            onPress={() => {
-              void replayReply(props.row().id);
-            }}>
-            <Icon name="volume-2" size={12} color="muted-foreground" />
-          </Button>
+            iconSize={12}
+            color="muted-foreground"
+          />
           <Button
             testID={`chat-log-favorite-${props.row().id}`}
             size="sm"
