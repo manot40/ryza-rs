@@ -110,9 +110,9 @@ pub fn get_cam_params(
     let mut world_h = REF_H / tight.max(0.45);
     if asmr_pack.is_none() {
         if posture_key == POSTURE_STANDING {
-            world_h *= 1.85;
-        } else if posture_key == POSTURE_SITTING || posture_key == POSTURE_SITTING_AGURA {
             world_h *= 1.75;
+        } else if posture_key == POSTURE_SITTING || posture_key == POSTURE_SITTING_AGURA {
+            world_h *= 1.65;
         }
     }
 
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(p.pan_x, 0.0);
         assert_eq!(p.pan_y, 900.0);
         assert!(
-            (p.world_h - REF_H * 1.75).abs() < 0.1,
+            (p.world_h - REF_H * 1.65).abs() < 0.1,
             "world_h {}",
             p.world_h
         );
@@ -525,7 +525,7 @@ mod tests {
     fn cam_params_standing_scales_world_height() {
         let p = get_cam_params(POSTURE_STANDING, false, None, 1000.0, 2000.0);
         assert!(
-            (p.world_h - REF_H * 1.85).abs() < 0.1,
+            (p.world_h - REF_H * 1.75).abs() < 0.1,
             "world_h {}",
             p.world_h
         );
