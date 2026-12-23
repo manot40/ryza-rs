@@ -598,6 +598,7 @@ fn js_request_parses_history_and_detects_provider() {
                 .to_owned(),
         temperature: 0.0,
         max_tokens: 0,
+        reasoning: "high".to_owned(),
     };
     let parsed = js.clone().into_chat_request().expect("parse");
     assert_eq!(parsed.kind, ProviderKind::Ollama);
@@ -605,6 +606,7 @@ fn js_request_parses_history_and_detects_provider() {
     assert_eq!(parsed.history[1].content, "b");
     assert_eq!(parsed.effective_temperature(), DEFAULT_TEMPERATURE);
     assert_eq!(parsed.effective_max_tokens(), DEFAULT_MAX_TOKENS);
+    assert_eq!(parsed.reasoning, Reasoning::High);
 
     let bad_history = JsChatRequest {
         history_json: "not json".to_owned(),

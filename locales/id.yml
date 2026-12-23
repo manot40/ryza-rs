@@ -866,6 +866,7 @@ settings:
   no_models: 'Model tidak ditemukan — ketik manual.'
   reasoning_effort: 'Tingkat Penalaran'
   reasoning_high: 'Tinggi'
+  llm_reasoning_hint: 'Seberapa lama model berpikir sebelum menjawab. Berlaku untuk OpenRouter, Gemini, dan Ollama.'
   reasoning_hint: 'Seberapa lama penerjemah berpikir sebelum tiap kalimat suara. Lebih tinggi bisa membuat emosi lebih pas, tetapi suara lebih lambat. Berlaku untuk OpenRouter, Gemini, dan Ollama.'
   reasoning_low: 'Rendah'
   reasoning_medium: 'Sedang'

@@ -156,7 +156,8 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'text', turnId: 'turn-a', text: 'Ready?' });
   loop.handle({ kind: 'state', turnId: 'turn-a', stateJson: '{"quest":{"step_add":1}}' });
   await settle();
-  expect(stagePatches).toEqual(['happy/agree']);
+  // Tags are held until done + speakReply resolves.
+  expect(stagePatches).toEqual([]);
   expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual([]);
   expect(loop.live()?.thinking).toBe('hmm');
 
@@ -165,6 +166,7 @@ test('a scripted turn drives the stage, typewriter, speech and history record', 
   loop.handle({ kind: 'done', turnId: 'turn-a' });
   await settle();
   await settle();
+  expect(stagePatches).toEqual(['happy/agree']);
   expect(fake.calls.filter((call) => call.startsWith('speak:'))).toEqual(['speak:Hi! Ready?']);
   expect(fake.records).toEqual([
     {
@@ -225,17 +227,22 @@ test('a reply changes only the avatar tags it names and keeps the picked ones', 
   expect(await reply({ emotion: 'angry', attitude: 'deny' })).toBe('angry/deny angry');
 });
 
-test('typewriter stays deferred until speakReply resolves and reveals once audio starts', async () => {
+test('typewriter and avatar tags stay deferred until speakReply resolves and fire once audio starts', async () => {
   const fake = fakeBackend();
   const speechGate = deferred<number>();
   const intervals: number[] = [];
+  const stagePatches: string[] = [];
+  const gestures: (string | null)[] = [];
   const clock = manualClock();
   const loop = new TalkLoop({
     backend: {
       ...fake.backend,
       speakReply: () => speechGate.promise,
     },
-    stage: { set: () => undefined },
+    stage: {
+      set: (patch) => stagePatches.push(`${patch.emotion}/${patch.attitude}`),
+      setGesture: (gesture) => gestures.push(gesture),
+    },
     typewriter: {
       clock: {
         setInterval: (handler, ms) => {
@@ -248,17 +255,22 @@ test('typewriter stays deferred until speakReply resolves and reveals once audio
     nextTurnId: () => 'turn-sync',
   });
   await loop.send('hi');
+  loop.handle({ kind: 'tags', turnId: 'turn-sync', emotion: 'happy', attitude: 'agree', gesture: 'wave' });
   loop.handle({ kind: 'text', turnId: 'turn-sync', text: 'Hello!' });
   loop.handle({ kind: 'done', turnId: 'turn-sync' });
   await settle();
-  // Still awaiting TTS: thinking indicator stays up and nothing has typed.
+  // Still awaiting translator/TTS: thinking indicator stays up and nothing has typed or animated.
   expect(loop.busy()).toBe(true);
   expect(loop.typewriter.shown()).toBe('');
+  expect(stagePatches).toEqual([]);
+  expect(gestures).toEqual([]);
 
   speechGate.resolve(300);
   await settle();
   await settle();
   expect(loop.busy()).toBe(false);
+  expect(stagePatches).toEqual(['happy/agree']);
+  expect(gestures).toEqual(['wave']);
   expect(intervals).toEqual([45]);
   clock.tick(6);
   expect(loop.live()).toBe(null);
@@ -487,11 +499,15 @@ test('a failing state delta still finishes and records the turn', async () => {
 
 test('a throwing event handler ends the turn as an error instead of hanging', async () => {
   const fake = fakeBackend();
+  let calls = 0;
   const loop = new TalkLoop({
     backend: fake.backend,
     stage: {
-      set: () => {
-        throw new Error('stage gone');
+      set: () => undefined,
+      state: () => {
+        calls += 1;
+        if (calls > 1) throw new Error('stage gone');
+        return { emotion: 'neutral', attitude: '' };
       },
     },
     typewriter: { clock: manualClock().clock },

@@ -226,6 +226,7 @@ pub fn build_chat_request(
         history_json,
         temperature: llm.temperature,
         max_tokens: llm.max_tokens,
+        reasoning: llm.reasoning.clone(),
     })
 }
 

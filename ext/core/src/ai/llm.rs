@@ -349,6 +349,9 @@ pub struct JsChatRequest {
     pub temperature: f64,
     /// Max output tokens (`0` = default `400`).
     pub max_tokens: u32,
+    /// Reasoning effort (`provider-default`, `none`, `minimal`, `low`,
+    /// `medium`, `high`; empty = `provider-default`).
+    pub reasoning: String,
 }
 
 impl JsChatRequest {
@@ -378,7 +381,7 @@ impl JsChatRequest {
             user_text: self.user_text,
             temperature: self.temperature,
             max_tokens: self.max_tokens,
-            reasoning: Reasoning::ProviderDefault,
+            reasoning: Reasoning::parse(&self.reasoning),
         })
     }
 }

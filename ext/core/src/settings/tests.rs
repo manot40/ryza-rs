@@ -50,6 +50,7 @@ fn base_llm_input() -> LlmSettingsInput {
         max_tokens: 800,
         history_turns: 16,
         context_window: 32_000,
+        reasoning: "medium".to_owned(),
         translator_reasoning: "high".to_owned(),
         translator_base_url: " https://translate.example/v1 ".to_owned(),
         translator_api_key: " sk-trans ".to_owned(),
@@ -74,6 +75,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
     assert_eq!(settings.llm.max_tokens, 800);
     assert_eq!(settings.llm.history_turns, 16);
     assert_eq!(settings.llm.context_window, 32_000);
+    assert_eq!(settings.llm.reasoning, "medium");
     assert_eq!(settings.translator_llm.reasoning, "high");
     assert_eq!(settings.translator_llm.api_key, "sk-trans");
     assert!(!settings.memory.enabled);
@@ -91,6 +93,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
         memory_turns_per_session: 0,
         memory_session_cap: 0,
         memory_summary_cap: 500,
+        reasoning: "xhigh".to_owned(),
         translator_reasoning: "xhigh".to_owned(),
         ..base_llm_input()
     };
@@ -106,6 +109,7 @@ fn llm_save_clamps_bounds_and_preserves_or_clears_keys() {
     assert_eq!(settings.memory.turns_per_session, 2);
     assert_eq!(settings.memory.session_cap, 1);
     assert_eq!(settings.memory.summary_cap, 50);
+    assert_eq!(settings.llm.reasoning, "provider-default");
     assert_eq!(settings.translator_llm.reasoning, "low");
 
     let clamp_high = LlmSettingsInput {

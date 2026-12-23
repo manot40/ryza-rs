@@ -101,13 +101,17 @@ test('llm tab saves connection fields, preserves a stored key and clears it on r
   expect(form.hasApiKey).toBe(true);
   expect(Math.abs(form.temperature - savedTemperature)).toBeLessThan(0.001);
 
+  expect(form.reasoning).toBe('provider-default');
   expect(form.translatorReasoning).toBe('low');
+  await app.press('id:settings-llm-reasoning');
+  await app.press('text:High');
   await app.press('id:settings-translator-toggle');
   await app.press('id:settings-translator-reasoning');
   await app.press('text:Medium');
   await app.press('id:settings-llm-api-key-clear');
   await app.press('id:settings-llm-save');
   form = await readForm(app);
+  expect(form.reasoning).toBe('high');
   expect(form.translatorReasoning).toBe('medium');
   expect(form.hasApiKey).toBe(false);
   expect(form.model).toBe('local/other');

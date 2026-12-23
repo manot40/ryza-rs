@@ -224,6 +224,9 @@ pub struct LlmConfig {
     pub history_turns: u32,
     /// Provider context window (`0` = provider default).
     pub context_window: u32,
+    /// Reasoning effort (`provider-default`, `none`, `minimal`, `low`,
+    /// `medium`, `high`).
+    pub reasoning: String,
     /// Reply language (`auto` or a UI/LLM locale code).
     pub lang: String,
 }
@@ -238,6 +241,7 @@ impl Default for LlmConfig {
             max_tokens: 600,
             history_turns: 12,
             context_window: 0,
+            reasoning: "provider-default".to_owned(),
             lang: "auto".to_owned(),
         }
     }

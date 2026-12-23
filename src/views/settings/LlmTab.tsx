@@ -26,6 +26,7 @@ export function LlmTab(props: SettingsTabProps) {
   const maxTokens = linkedSignal(() => String(props.form()?.maxTokens ?? 600));
   const historyTurns = linkedSignal(() => String(props.form()?.historyTurns ?? 12));
   const contextWindow = linkedSignal(() => String(props.form()?.contextWindow ?? 0));
+  const reasoning = linkedSignal(() => props.form()?.reasoning ?? 'provider-default');
   const translatorReasoning = linkedSignal(() => props.form()?.translatorReasoning ?? 'low');
   const translatorOpen = signal(false);
   const memoryEnabled = linkedSignal(() => props.form()?.memoryEnabled ?? true);
@@ -43,6 +44,7 @@ export function LlmTab(props: SettingsTabProps) {
       maxTokens: parseInteger(maxTokens(), 600),
       historyTurns: parseInteger(historyTurns(), 12),
       contextWindow: parseInteger(contextWindow(), 0),
+      reasoning: reasoning(),
       translatorBaseUrl: translator.baseUrl().trim(),
       translatorApiKey: translator.key.value(),
       translatorClearApiKey: translator.key.clearing(),
@@ -102,6 +104,18 @@ export function LlmTab(props: SettingsTabProps) {
           placeholder="0"
           draft={contextWindow}
         />
+        <Field label={t('settings.reasoning_effort')} hint={t('settings.llm_reasoning_hint')}>
+          <Select
+            testID="settings-llm-reasoning"
+            accessibilityLabel={t('settings.reasoning_effort')}
+            value={reasoning()}
+            onChange={(v) => v && reasoning.set(v)}
+            items={REASONING.map((option) => ({
+              value: option.value,
+              title: t(option.key),
+            }))}
+          />
+        </Field>
       </Section>
 
       <View class="rounded-(--radius) border border-border/60 bg-card/60 p-3">

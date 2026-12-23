@@ -866,6 +866,7 @@ settings:
   no_models: 'モデルが見つかりません — 手動で入力してください。'
   reasoning_effort: '推論の強さ'
   reasoning_high: '高'
+  llm_reasoning_hint: '返信する前にモデルが考える長さです。OpenRouter・Gemini・Ollamaで有効です。'
   reasoning_hint: '音声セリフごとに翻訳モデルが考える長さです。高いほど感情が合いやすくなりますが、音声が遅れます。OpenRouter・Gemini・Ollamaで有効です。'
   reasoning_low: '低'
   reasoning_medium: '中'

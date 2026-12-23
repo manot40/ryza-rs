@@ -866,6 +866,7 @@ settings:
   no_models: 'No models found — type one manually.'
   reasoning_effort: 'Reasoning Effort'
   reasoning_high: 'High'
+  llm_reasoning_hint: 'How long the model thinks before replying. Works with OpenRouter, Gemini and Ollama.'
   reasoning_hint: 'How long the translator thinks before each voice line. Higher can match emotions better but delays the voice. Works with OpenRouter, Gemini and Ollama.'
   reasoning_low: 'Low'
   reasoning_medium: 'Medium'

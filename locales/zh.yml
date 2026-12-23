@@ -866,6 +866,7 @@ settings:
   no_models: '未找到模型 — 请手动输入。'
   reasoning_effort: '推理强度'
   reasoning_high: '高'
+  llm_reasoning_hint: '模型回复前思考的程度。适用于 OpenRouter、Gemini 和 Ollama。'
   reasoning_hint: '翻译模型在每句语音前思考的程度。越高情感可能越贴切，但语音会延迟。适用于 OpenRouter、Gemini 和 Ollama。'
   reasoning_low: '低'
   reasoning_medium: '中'

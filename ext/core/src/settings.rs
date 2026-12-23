@@ -60,6 +60,8 @@ pub struct SettingsFormSnapshot {
     pub history_turns: u32,
     /// Primary LLM context window (`0` = provider default).
     pub context_window: u32,
+    /// Primary LLM reasoning effort (`provider-default`, `none`, `minimal`, `low`, `medium`, `high`).
+    pub reasoning: String,
     /// Optional translator LLM base URL.
     pub translator_base_url: String,
     /// A translator LLM API key is stored.
@@ -195,6 +197,7 @@ impl From<&Settings> for SettingsFormSnapshot {
             max_tokens: settings.llm.max_tokens,
             history_turns: settings.llm.history_turns,
             context_window: settings.llm.context_window,
+            reasoning: settings.llm.reasoning.clone(),
             translator_base_url: settings.translator_llm.base_url.clone(),
             has_translator_api_key: has(&settings.translator_llm.api_key),
             translator_model: settings.translator_llm.model.clone(),
@@ -279,6 +282,8 @@ pub struct LlmSettingsInput {
     pub history_turns: u32,
     /// Provider context window (`0` = provider default).
     pub context_window: u32,
+    /// Primary LLM reasoning effort (unknown values become `provider-default`).
+    pub reasoning: String,
     /// Translator LLM base URL.
     pub translator_base_url: String,
     /// A new translator API key (empty keeps the stored key).
@@ -471,11 +476,11 @@ fn unit_gain(value: f64) -> f32 {
     }
 }
 
-fn normalize_reasoning(raw: &str) -> String {
+fn normalize_reasoning(raw: &str, fallback: &str) -> String {
     let value = raw.trim().to_ascii_lowercase();
     match value.as_str() {
         "provider-default" | "none" | "minimal" | "low" | "medium" | "high" => value,
-        _ => "low".to_owned(),
+        _ => fallback.to_owned(),
     }
 }
 
@@ -524,6 +529,7 @@ fn apply_llm(settings: &mut Settings, input: &LlmSettingsInput) {
     llm.max_tokens = input.max_tokens.clamp(64, 32_768);
     llm.history_turns = input.history_turns.clamp(1, 100);
     llm.context_window = input.context_window;
+    llm.reasoning = normalize_reasoning(&input.reasoning, "provider-default");
 
     let translator = &mut settings.translator_llm;
     input
@@ -539,7 +545,7 @@ fn apply_llm(settings: &mut Settings, input: &LlmSettingsInput) {
         .translator_model
         .trim()
         .clone_into(&mut translator.model);
-    translator.reasoning = normalize_reasoning(&input.translator_reasoning);
+    translator.reasoning = normalize_reasoning(&input.translator_reasoning, "low");
 
     let memory = &mut settings.memory;
     memory.enabled = input.memory_enabled;

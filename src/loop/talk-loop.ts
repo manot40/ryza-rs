@@ -9,8 +9,9 @@
 // - A turn outlives the talk view: switching away leaves it streaming in the
 //   background (and recorded to history), with text revealed at once while no
 //   view is mounted.
-// - Line-1 tags reach the avatar the moment they stream (`tags`), not after
-//   the whole reply arrives.
+// - Line-1 tags (`emotion`, `attitude`, `gesture`) are held until the reply
+//   finishes and `RyzaTalk.speakReply` resolves (or voice is off/failed), so
+//   expression, gesture, voice and text begin together.
 // - Once the reply finishes (`done`), `RyzaTalk.speakReply` prepares and
 //   synthesizes the full reply as one clip on the Voice bus; the typewriter
 //   waits until playback starts (or voice is off/failed) so voice and text
@@ -331,13 +332,10 @@ export class TalkLoop {
             const current = this.#screen();
             const emotion = event.emotion || current.emotion;
             const attitude = event.attitude || current.attitude;
-            this.#lastEmotion = emotion;
-            this.#lastAttitude = attitude;
-            this.#stage.set({ emotion, attitude });
-            // Every reply takes over the gesture: without one, even a studio pick is reset.
+            // Held until `speakReply` resolves (translator/enrichment + TTS ready)
+            // so emotion, gesture, voice and text begin together.
             turn.gesture = event.gesture && event.gesture !== 'auto' ? event.gesture : null;
             turn.sawTags = true;
-            this.#stage.setGesture?.(turn.gesture);
             turn.patch({ status: 'streaming', emotion, attitude });
             break;
           }
@@ -381,16 +379,24 @@ export class TalkLoop {
               return 0;
             })
         : 0;
+      if (turn.sawTags) {
+        this.#lastEmotion = live.emotion;
+        this.#lastAttitude = live.attitude;
+        this.#stage.set({ emotion: live.emotion, attitude: live.attitude });
+        // Every reply takes over the gesture: without one, even a studio pick is reset.
+        this.#stage.setGesture?.(turn.gesture);
+        if (turn.gesture !== null) {
+          this.#scheduleGestureRelease(Math.max(0, durationMs) + this.#gestureHoldMs);
+        }
+      } else {
+        this.#stage.setGesture?.(null);
+      }
       turn.patch({ status: 'done' });
       if (turn.reply) {
         const pace = syncedIntervalMs(turn.reply, durationMs);
         if (pace !== undefined) this.typewriter.setIntervalMs(pace);
         this.typewriter.push(turn.reply);
         if (this.#away) this.typewriter.flush();
-      }
-      if (!turn.sawTags) this.#stage.setGesture?.(null);
-      else if (turn.gesture !== null) {
-        this.#scheduleGestureRelease(Math.max(0, durationMs) + this.#gestureHoldMs);
       }
     } else {
       turn.patch({ status: end.kind, failure, error: end.error || undefined });
