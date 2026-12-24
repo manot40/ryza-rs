@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use super::chunker::word_units;
+use super::cues::strip_cues;
 use super::emotion::{
     EmotionAdaptation, EmotionContext, combine_instruction, emotion_prompt, format_drama3_text,
     is_fish_drama3_model, is_fish_s2_model, is_irodori_model, is_minimax_model,
@@ -159,14 +161,31 @@ fn irodori_v5_options(input: &SpeechOptionInput<'_>) -> Map<String, Value> {
     options
 }
 
+/// Spoken units (see [`word_units`]) Irodori v5 says per second.
+const IRODORI_V5_UNITS_PER_SEC: f64 = 13.0;
+/// Room for the 0.6-1.5 s pause Irodori v5 begins a continuation with.
+const IRODORI_V5_JOIN_SECS: f64 = 1.2;
+
+/// `duration_scale` for a continued clip. The engine predicts a clip's length
+/// from its own words alone but also puts the pause after the previous beat
+/// into it, so at `1.0` the last words fall off the end.
+fn irodori_v5_continued_scale(text: &str) -> f64 {
+    let units = u32::try_from(word_units(&strip_cues(text))).unwrap_or(u32::MAX);
+    let speech_secs = f64::from(units.max(1)) / IRODORI_V5_UNITS_PER_SEC;
+    let scale = (1.0 + IRODORI_V5_JOIN_SECS / speech_secs).min(3.0);
+    (scale * 1000.0).round() / 1000.0
+}
+
 /// `audio.cpp` opens the previous clip itself, by path.
-const AUDIO_CPP_CONTINUATION: Continuation = Continuation {
+const IRODORI_V5_CONTINUATION: Continuation = Continuation {
     available: |resolved| {
         resolved.wire_style == TtsWireStyle::AudioCpp && shares_our_files(&resolved.base_url)
     },
     apply: |body, prefix| {
         body["options"]["continuation_audio"] = json!(prefix.path.to_string_lossy());
         body["options"]["continuation_text"] = json!(prefix.text);
+        let scale = irodori_v5_continued_scale(body["input"].as_str().unwrap_or_default());
+        body["options"]["duration_scale"] = json!(scale);
     },
 };
 
@@ -215,7 +234,7 @@ pub const TTS_MODEL_PROFILES: &[TtsModelProfile] = &[
         audio_cpp_options: irodori_v5_options,
         omit_reference_text: true,
         include_mode_style: true,
-        continuation: Some(AUDIO_CPP_CONTINUATION),
+        continuation: Some(IRODORI_V5_CONTINUATION),
     },
     TtsModelProfile {
         id: "irodori-v4",

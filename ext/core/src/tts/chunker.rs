@@ -109,6 +109,14 @@ fn is_clause_end(c: char) -> bool {
     matches!(c, ',' | ';' | ':' | '、' | '；' | '：')
 }
 
+/// Spoken units of `text`, punctuation aside.
+pub(super) fn word_units(text: &str) -> usize {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(units)
+        .sum()
+}
+
 fn units(c: char) -> usize {
     if c.is_whitespace() {
         0

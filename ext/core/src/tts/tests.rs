@@ -1175,6 +1175,44 @@ fn irodori_v5_sends_the_continuation_options_and_keys_the_clip_by_its_prefix() {
 }
 
 #[test]
+fn a_continued_clip_gets_room_for_the_pause_before_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("beat0.audio");
+    std::fs::write(&path, b"RIFF").expect("write prefix");
+    let tts = irodori_v5_config();
+    let scale = |text: &str, continued: bool| {
+        let prefix = continued.then_some(ContinuationPrefix {
+            path: &path,
+            text: "first",
+            digest: "d0",
+        });
+        let prepared =
+            prepare_tts_request_with_prefix(&tts, text, "ja", "chat", None, None, prefix)
+                .expect("prepare");
+        http_body(&prepared)["options"]["duration_scale"]
+            .as_f64()
+            .expect("duration_scale")
+    };
+    // Lengths at which the local server spoke these lines to the end; at 1.0
+    // it dropped `何してたの？`.
+    let line = "ま、あたしらしいでしょ？で、あんたはさ、今日は何してたの？";
+    let cued = format!("[cheerful and bright, upbeat tone]{line}");
+    assert!(
+        (scale(line, true) - 1.325).abs() < 0.01,
+        "{}",
+        scale(line, true)
+    );
+    assert!(
+        (scale(&cued, true) - scale(line, true)).abs() < 1e-9,
+        "cues are not spoken"
+    );
+    assert!((scale(line, false) - 1.0).abs() < 1e-9);
+    // The pause is as long before a short line, so that needs a larger share.
+    assert!(scale("ねえ、君はどうだった？", true) > 1.8);
+    assert!(scale("ね", true) <= 3.0);
+}
+
+#[test]
 fn a_prefix_the_engine_cannot_open_gives_the_plain_request() {
     let dir = tempfile::tempdir().expect("tempdir");
     let existing = dir.path().join("beat0.audio");

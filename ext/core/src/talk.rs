@@ -27,12 +27,13 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use futures_util::stream::{FuturesOrdered, StreamExt};
 use nsh_core::prelude::*;
 use shared::{Attitude, Emotion, StageId, TimeOfDay};
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::SaveSnapshot;
@@ -710,6 +711,34 @@ pub struct SpeechSession {
     pub preparer: Arc<dyn LinePreparer>,
 }
 
+/// How long a beat waits to learn how the ones before it were translated. A
+/// quick translator answers in time; behind one that thinks for 10-25 s the
+/// voice would run out of speech and fall silent mid-reply.
+const PRIOR_WAIT: Duration = Duration::from_millis(1_500);
+
+/// The reply as prepared so far.
+#[derive(Debug, Clone, Default)]
+struct Said {
+    /// Spoken beats prepared, in order.
+    beats: usize,
+    /// The first one's feeling, kept for the whole reply.
+    emotion: Option<String>,
+    prepared: String,
+}
+
+impl Said {
+    /// Adds the next beat's `line` and gives it the reply's feeling.
+    fn add(&mut self, line: &mut PreparedLine) {
+        let emotion = self.emotion.get_or_insert_with(|| line.emotion.clone());
+        line.emotion.clone_from(emotion);
+        if !self.prepared.is_empty() {
+            self.prepared.push(' ');
+        }
+        self.prepared.push_str(&line.text);
+        self.beats += 1;
+    }
+}
+
 /// A beat with what to synthesize for it, or `None` when it stays silent.
 struct PreparedBeat {
     beat: SpeechBeat,
@@ -781,55 +810,89 @@ pub async fn run_speech_session(
 }
 
 impl SpeechSession {
-    /// Prepares the beats in order, each knowing what was said before it and
-    /// all with the first one's feeling.
+    /// Prepares the beats and passes them on in order, all with the first
+    /// one's feeling. A beat waits only [`PRIOR_WAIT`] for the ones before it,
+    /// so a slow translator works on them at the same time.
     async fn prepare_beats(
         &self,
         mut beats: mpsc::UnboundedReceiver<SpeechBeat>,
         out: mpsc::UnboundedSender<Result<PreparedBeat, String>>,
     ) {
-        let mut locked_emotion: Option<String> = None;
+        let said = watch::Sender::new(Said::default());
+        let mut preparing = FuturesOrdered::new();
         let mut source_so_far = String::new();
-        let mut prepared_so_far = String::new();
-        while let Some(beat) = beats.recv().await {
-            let mut line = None;
-            let spoken = strip_actions(&beat.raw_text);
-            // A tail like `😊` or the `.` after an action closes a reply that
-            // was already spoken: it is not worth a pause and a request.
-            let worth_saying = if locked_emotion.is_some() {
-                spoken.contains(char::is_alphanumeric)
-            } else {
-                !spoken.is_empty()
+        let mut spoken_beats = 0;
+        let mut open = true;
+        while open || !preparing.is_empty() {
+            let (beat, prepared) = tokio::select! {
+                beat = beats.recv(), if open => {
+                    let Some(beat) = beat else {
+                        open = false;
+                        continue;
+                    };
+                    let spoken = strip_actions(&beat.raw_text);
+                    // A tail like `😊` or the `.` after an action closes a reply
+                    // that was already spoken: it is not worth a pause and a
+                    // request.
+                    let worth_saying = if spoken_beats > 0 {
+                        spoken.contains(char::is_alphanumeric)
+                    } else {
+                        !spoken.is_empty()
+                    };
+                    let source = source_so_far.clone();
+                    source_so_far.push_str(&beat.raw_text);
+                    let position = worth_saying.then_some(spoken_beats);
+                    spoken_beats += usize::from(worth_saying);
+                    preparing.push_back(self.prepare_one(beat, position, source, said.subscribe()));
+                    continue;
+                }
+                Some(done) = preparing.next() => done,
             };
-            if worth_saying {
-                let prior = locked_emotion.as_deref().map(|locked_emotion| BeatPrior {
-                    locked_emotion,
-                    source_so_far: &source_so_far,
-                    prepared_so_far: &prepared_so_far,
-                });
-                let prepared = self
-                    .preparer
-                    .prepare_beat(beat.raw_text.trim(), &self.emotion, prior)
-                    .await;
-                let Some(mut prepared) = prepared else {
+            let line = match prepared {
+                None => None,
+                Some(None) => {
                     let _ = out.send(Err("the line could not be translated".to_owned()));
                     return;
-                };
-                match &locked_emotion {
-                    Some(locked) => prepared.emotion.clone_from(locked),
-                    None => locked_emotion = Some(prepared.emotion.clone()),
                 }
-                if !prepared_so_far.is_empty() {
-                    prepared_so_far.push(' ');
+                Some(Some(mut line)) => {
+                    said.send_modify(|said| said.add(&mut line));
+                    Some(line).filter(|line| !line.text.trim().is_empty())
                 }
-                prepared_so_far.push_str(&prepared.text);
-                line = Some(prepared).filter(|line| !line.text.trim().is_empty());
-            }
-            source_so_far.push_str(&beat.raw_text);
+            };
             if out.send(Ok(PreparedBeat { beat, line })).is_err() {
                 return;
             }
         }
+    }
+
+    /// Prepares one beat, `position`th of the spoken ones. The outer `None`
+    /// means it has nothing to say, the inner one that preparing it failed.
+    async fn prepare_one(
+        &self,
+        beat: SpeechBeat,
+        position: Option<usize>,
+        source_so_far: String,
+        mut said: watch::Receiver<Said>,
+    ) -> (SpeechBeat, Option<Option<PreparedLine>>) {
+        let Some(position) = position else {
+            return (beat, None);
+        };
+        let known = said.wait_for(|said| said.beats == position);
+        // Too slow is fine: the beat is then prepared from what is known.
+        drop(tokio::time::timeout(PRIOR_WAIT, known).await);
+        let Said {
+            emotion, prepared, ..
+        } = said.borrow().clone();
+        let prior = (position > 0).then(|| BeatPrior {
+            locked_emotion: emotion.as_deref().unwrap_or(&self.emotion),
+            source_so_far: &source_so_far,
+            prepared_so_far: &prepared,
+        });
+        let line = self
+            .preparer
+            .prepare_beat(beat.raw_text.trim(), &self.emotion, prior)
+            .await;
+        (beat, Some(line))
     }
 
     /// Synthesizes the beats one after another and queues each clip at once.

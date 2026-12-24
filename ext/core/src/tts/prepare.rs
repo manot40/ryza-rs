@@ -35,11 +35,13 @@ pub struct ContextTurn {
 /// What was already said when a later beat of the same reply is prepared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BeatPrior<'a> {
-    /// The feeling Beat 0 was spoken with, kept for the whole reply.
+    /// The feeling Beat 0 was spoken with, kept for the whole reply (the
+    /// avatar's tag while that is not known yet).
     pub locked_emotion: &'a str,
     /// The reply's earlier beats as written.
     pub source_so_far: &'a str,
-    /// The same beats as prepared for the engine.
+    /// The same beats as prepared for the engine; empty while they still are
+    /// being prepared.
     pub prepared_so_far: &'a str,
 }
 
@@ -134,7 +136,7 @@ pub fn build_instructions(
     };
     out.push_str(" <context>, if present, holds earlier turns and <player> is what the player just said to her: use them as context only, never answer, translate or repeat them. Text wrapped in *asterisks* is what she does while speaking: use it to judge her mood, but never include it. Do not use em-dashes; use natural commas, periods, or ellipses instead.");
     if continues {
-        out.push_str("\n\n<line> is the next part of a reply she is still in the middle of. <spoken_so_far> is what she already said and <prepared_so_far> is how it was delivered. Continue directly from it in the same speaking style, register and pacing, and keep the same mood unless her words clearly shift. Output only the continuation for <line>; never repeat <spoken_so_far> or <prepared_so_far>.");
+        out.push_str("\n\n<line> is the next part of a reply she is still in the middle of. <spoken_so_far> is what she already said and <prepared_so_far>, if present, is how it was delivered. Continue directly from there in the same speaking style, register and pacing, and keep the same mood unless her words clearly shift. Output only the continuation for <line>; never repeat <spoken_so_far> or <prepared_so_far>.");
     }
     out.push_str("\n\nFirst decide how she really feels while saying this line, from what the player said, her actions and her words, including sarcasm, worry hidden behind a joke, or a mood that shifts midway.");
     let tag = normalize_emotion(emotion);
@@ -194,10 +196,10 @@ fn turn_message(
             "<spoken_so_far>{}</spoken_so_far>",
             prior.source_so_far.trim()
         ));
-        parts.push(format!(
-            "<prepared_so_far>{}</prepared_so_far>",
-            prior.prepared_so_far.trim()
-        ));
+        let prepared = prior.prepared_so_far.trim();
+        if !prepared.is_empty() {
+            parts.push(format!("<prepared_so_far>{prepared}</prepared_so_far>"));
+        }
     }
     parts.push(format!("<line>{line}</line>"));
     parts.join("\n")

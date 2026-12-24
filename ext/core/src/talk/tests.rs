@@ -643,6 +643,8 @@ struct ScriptedPreparer {
     later_beat: Arc<Notify>,
     /// Never answers.
     stuck: bool,
+    /// Beat 0 is answered only once a later beat is being prepared.
+    slow_first: bool,
 }
 
 impl LinePreparer for ScriptedPreparer {
@@ -670,6 +672,9 @@ impl LinePreparer for ScriptedPreparer {
         Box::pin(async move {
             if self.stuck {
                 std::future::pending::<()>().await;
+            }
+            if self.slow_first && prior.is_none() {
+                self.later_beat.notified().await;
             }
             if text.contains("untranslatable") {
                 return None;
@@ -869,6 +874,41 @@ async fn speech_session_overlaps_beat1_prepare_with_beat0_tts_and_locks_emotion(
         ]
     );
     assert_eq!(clips_ready(&events).concat().len(), 2);
+}
+
+#[tokio::test]
+async fn a_slow_first_translation_does_not_hold_back_the_next_one() {
+    // Beat 0's translation outlasts Beat 1's start, as with a reasoning model:
+    // one after the other would leave silence between the beats.
+    let preparer = Arc::new(ScriptedPreparer {
+        slow_first: true,
+        ..ScriptedPreparer::default()
+    });
+    let backend = Arc::new(ToneBackend::default());
+    let mut session = Session::new(backend.clone(), preparer.clone(), RecordingSink::new(9));
+    session.speech.settings = continuing_settings();
+    let events = session.speak(&BEATS).await;
+
+    let calls = preparer.calls.lock().expect("calls").clone();
+    let [_, source, prepared] = calls[1].1.clone().expect("prior");
+    assert_eq!(source, BEATS[0], "what she said is known");
+    assert_eq!(prepared, "", "how it was prepared is not yet");
+    assert_eq!(
+        spoken(&events),
+        [
+            beat_started(0, BEATS[0], 60_000),
+            beat_started(1, BEATS[1], 60_700),
+            SpeechSessionEvent::Done
+        ],
+        "still in order"
+    );
+    let bodies = backend.bodies.lock().expect("bodies");
+    let style = |body: &Value| body["options"]["style_instruct"].clone();
+    assert_eq!(
+        style(&bodies[0]),
+        style(&bodies[1]),
+        "one feeling per reply"
+    );
 }
 
 #[tokio::test]

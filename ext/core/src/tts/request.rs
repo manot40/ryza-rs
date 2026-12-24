@@ -263,7 +263,8 @@ pub fn prepare_tts_request_with_prefix(
     {
         (continuation.apply)(&mut request.body, &prefix);
         // The clip depends on what it continues, so its cache key does too.
-        prepared.emotion_params = format!("{}|cont:{}", prepared.emotion_params, prefix.digest);
+        // `cont2`: clips keyed `cont` may lack their last words.
+        prepared.emotion_params = format!("{}|cont2:{}", prepared.emotion_params, prefix.digest);
         prepared.continued = true;
     }
     Ok(prepared)

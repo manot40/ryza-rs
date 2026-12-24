@@ -117,7 +117,7 @@ const BEAT_PAUSE_MS: u32 = 700;
 /// A leading pause from here on is the engine's own and is kept...
 const MIN_OWN_PAUSE_MS: u32 = 300;
 /// ...up to this length.
-const MAX_OWN_PAUSE_MS: u32 = 1_500;
+const MAX_OWN_PAUSE_MS: u32 = 1_000;
 
 /// Trims or pads the silence around beat `index` of a reply, so that beats
 /// played back to back keep a natural pause between them. A clip without any
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn shape_beat_gives_later_beats_a_natural_pause() {
-        for (lead, expected) in [(10, 700), (1_000, 1_000), (2_000, 1_500)] {
+        for (lead, expected) in [(10, 700), (1_000, 1_000), (2_000, 1_000)] {
             assert_eq!(
                 shaped(beat(1, lead, 200, 0), 1),
                 (expected, 200, 0),
