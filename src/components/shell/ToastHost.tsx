@@ -22,6 +22,7 @@ export function ToastHost() {
           {(entry) => (
             <Toast
               transitionStatus={entry().status}
+              accessibilityLabel={toastValue(entry()).message}
               startingClass="opacity-0 -translate-y-2.5 scale-95"
               endingClass="opacity-0 scale-95"
               onDismissRequest={() => toast.dismiss(entry().id)}

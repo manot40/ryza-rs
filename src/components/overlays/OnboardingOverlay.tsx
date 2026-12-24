@@ -98,6 +98,7 @@ export function OnboardingOverlay() {
           </Text>
           <TextField
             testID="onboarding-interests"
+            autoCorrect
             value={interests()}
             placeholder={t('overlay.interests_placeholder')}
             accessibilityLabel={t('onboardingoverlay.hobbies_and_pastimes')}

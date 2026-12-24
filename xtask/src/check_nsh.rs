@@ -137,7 +137,7 @@ pub fn run() -> Result<()> {
     }
     bail!(
         "NSH crates disagree with the `nsh` CLI ({cli}):\n  {}\n\nFix: run `nsh upgrade` so the CLI is the newest release, then set the workspace pins \
-         (`nsh-core` in Cargo.toml, `nsh-platform-*` in ext/avatar/Cargo.toml) to `=<that version>`, \
+         (`nsh-core` in Cargo.toml, `nsh-gpu` in ext/avatar/Cargo.toml) to `=<that version>`, \
          run `cargo update -p nsh-core`, and delete `.nsh/rust-describe/Cargo.lock` if it still lists another version.",
         problems.join("\n  ")
     )

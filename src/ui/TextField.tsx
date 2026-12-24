@@ -11,6 +11,11 @@ export interface TextFieldProps {
   accessibilityLabel?: string;
   returnKeyType?: InputProps['returnKeyType'];
   disabled?: boolean;
+  /**
+   * Lets the system correct spelling; for prose only. Off by default: most fields hold keys, URLs,
+   * model ids and names, and Windows replaces misspelled words as they are typed.
+   */
+  autoCorrect?: boolean;
   testID?: string;
   /** Extra layout classes (width, flex); never colors or radii. */
   class?: string;
@@ -34,6 +39,7 @@ export function TextField(props: TextFieldProps) {
       accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
       returnKeyType={props.returnKeyType}
       readonly={props.disabled}
+      autoCorrect={props.autoCorrect ?? false}
       submitBehavior="submit"
       onChange={(event) => props.onChange(event.value)}
       onSubmit={(event) => props.onSubmit?.(event.text)}

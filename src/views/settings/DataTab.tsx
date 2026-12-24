@@ -2,7 +2,7 @@
 // file, inspect and clear the on-device TTS voice cache (in KB/MB/GB), and
 // factory-reset all data behind a destructive confirmation.
 import { Clipboard, Picker, platform, signal, Text, View } from 'nsh';
-import { pickSavePath } from 'nsh/desktop';
+import { FileDialog } from 'nsh/desktop';
 import { RyzaCore, RyzaSettings } from 'core';
 import { t } from '../../i18n';
 import { confirmDialog } from '../../state/confirm';
@@ -69,7 +69,7 @@ export function DataTab(props: SettingsTabProps) {
         toast.show(t('settings.data_exported_clipboard'));
         return;
       }
-      const path = await pickSavePath({
+      const path = await FileDialog.saveFile({
         fileName: bundleFileName(),
         filters: [{ name: 'JSON', extensions: ['json'] }],
         title: t('settings.data_export'),

@@ -322,7 +322,7 @@ test('data tab exports and imports bundle files, shows cache stats in KB and res
   const saveCalls: unknown[] = [];
   const app = await openSettings('data', {
     'nsh/desktop': {
-      pickSavePath: async (options: unknown) => {
+      'FileDialog.saveFile': async (options: unknown) => {
         saveCalls.push(options);
         return exportPath;
       },

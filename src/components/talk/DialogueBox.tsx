@@ -195,6 +195,7 @@ function Composer(props: { loop: TalkLoop; voice?: VoiceListener; onSend: () => 
       />
       <TextField
         testID="talk-input"
+        autoCorrect
         class="h-10 flex-1 rounded-full border-white/15 bg-black/65 px-3.5 text-xs text-white pl-10"
         value={draft()}
         placeholder={t('talkview.say_something_to_ryza')}

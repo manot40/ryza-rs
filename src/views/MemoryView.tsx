@@ -263,6 +263,7 @@ export function MemoryView() {
         <View class="gap-2">
           <TextField
             testID="memory-edit-input"
+            autoCorrect
             value={text()}
             placeholder={t('rpg.memory_text')}
             onChange={(value) => text.set(value)}

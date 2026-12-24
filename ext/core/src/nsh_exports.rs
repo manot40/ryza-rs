@@ -660,13 +660,6 @@ impl RyzaCore {
             Ok(())
         })
     }
-
-    /// Announces `message` to the platform screen reader.
-    pub fn announce(message: String, _cx: &mut ModuleCx) {
-        if !message.trim().is_empty() {
-            announce_for_accessibility(message);
-        }
-    }
 }
 
 #[cfg(test)]

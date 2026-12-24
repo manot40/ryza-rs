@@ -9,7 +9,7 @@ description = "Dual Spine 4.2 + wgpu avatar"
 shared = { path = "../shared" }
 nsh-core.workspace = true
 # Exact: must equal `nsh --version` (`cargo xtask check-nsh`).
-nsh-gpu = "=0.10.1"
+nsh-gpu = "=0.11.0"
 # Forked rusty_spine heap-buffer-overflow fix plus the allocation-free combined draw buffer.
 rusty_spine = { git = "https://github.com/manot40/rusty_spine", branch = "main", features = ["draw_functions"] }
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "metal", "vulkan", "gles"] }
