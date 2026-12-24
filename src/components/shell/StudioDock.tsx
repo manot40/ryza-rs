@@ -10,6 +10,7 @@ import {
   createMotion,
   effect,
   LayoutAnimation,
+  linkedSignal,
   reduceMotion,
   Scroll,
   safeArea,
@@ -155,28 +156,25 @@ export function StudioDock() {
   const resetSpin = createMotion();
   /** The tab the highlight is on (moves at once). */
   const tab = studioTab;
-  /** The tab whose items the row shows: it follows `tab` once the old items have faded out. */
-  const shown = signal<StudioTab>(untracked(studioTab));
+  /**
+   * The tab whose items the row shows. While the dock is open, `swapRow` sets it once the old
+   * items have faded out; closed (or with less motion) there is nothing to fade, so it is `tab`.
+   */
+  const shown = linkedSignal<StudioTab>(() => (studioOpen() && !reduceMotion() ? untracked(tab) : tab()));
   let swapping = false;
   /** Fades the old items out, then swaps in the new ones: never both at once. */
   const swapRow = async () => {
     swapping = true;
-    if (!reduceMotion()) await row.play(LINE_LEAVE);
+    await row.play(LINE_LEAVE);
     // Only the dock's height (pills to taller costume cards) animates: the old items are
     // already gone, so no removal ghost can overlap the new ones.
-    if (!reduceMotion()) {
-      LayoutAnimation.configureNext({ duration: DURATION.base, update: { type: 'easeInEaseOut' } });
-    }
+    LayoutAnimation.configureNext({ duration: DURATION.base, update: { type: 'easeInEaseOut' } });
     shown.set(untracked(tab));
     swapping = false;
     void row.play(LINE_REVEAL);
   };
   effect(() => {
-    const next = tab();
-    if (untracked(shown) === next) return;
-    // Opened already on another tab (the sidebar's Costumes row): nothing to leave.
-    if (!untracked(studioOpen)) shown.set(next);
-    else if (!swapping) void swapRow();
+    if (tab() !== untracked(shown) && !swapping) void swapRow();
   });
   /** Manually pinned idle pose (`null` = automatic idle cycling). */
   const pinnedPose = signal<string | null>(null);

@@ -95,7 +95,10 @@ export function AppShell() {
   effect(() => {
     if (!shell().stage) return;
     const ready = shell().mainQuestReady;
-    if (ready && questWasReady === false) toast.show(t('rpg.quest_goal_reached'));
+    if (ready && questWasReady === false) {
+      // After the effect: showing a toast writes a signal.
+      queueMicrotask(() => toast.show(t('rpg.quest_goal_reached')));
+    }
     questWasReady = ready;
   });
 
